@@ -1,0 +1,181 @@
+# Knet-O-MatI – allgemeiner Materialkatalog (Beispiel, ohne Spielbezug)
+#
+# Dies ist die unterste Ebene. Darüber legen sich (später überschreibend, Feld für Feld):
+#   Werkstatt:  <werkstatt>/daten/wissen/materialien.toml      (+ materialien_gelernt.toml)
+#   Projekt:    projekte/<id>/wissen/materialien.toml          (+ materialien_gelernt.toml)
+# Die Dateien *_gelernt.toml schreibt das Programm selbst (Lernen aus Korrekturen);
+# die Dateien materialien.toml gehören dem Menschen und behalten ihre Kommentare.
+#
+# Gruppen fassen Materialien zusammen und geben Standardwerte weiter (toleranz, rauheit, metall, rolle).
+# Gruppen können eine übergruppe haben (Vererbung nach oben). Ein Material erbt, was es nicht selbst setzt.
+#
+# Material-Felder
+#   gruppe        Name einer Gruppe
+#   aliase        andere Namen (Groß/Klein, Leerzeichen, _ und - spielen keine Rolle)
+#   rolle         fest | umfaerbbar_team | umfaerbbar_fraktion | leuchtend
+#   farbe         Standardfarbe (sRGB). Bei umfärbbaren Plätzen die neutrale Blankofarbe.
+#   erkennung     Farbbereiche zum Erkennen im Modell: [{ farbe = "#rrggbb", toleranz = 20 }]
+#                 (toleranz = Abstand im Lab-Farbraum; ohne Angabe: Standardfarbe mit Gruppentoleranz)
+#   Geometrie-Hinweise (alle optional; auch in Gruppen setzbar und vererbt). Sie verschieben die Zuordnung
+#   nur bei knappen Farbabständen, die Farbe bleibt das Hauptmerkmal:
+#     bevorzugt_duenn = true     dünne Teile (Stangen, Geländer, Abdeckbleche) werden bevorzugt
+#     flaechig = true            massige Flächen (Wände, Rumpf) werden bevorzugt
+#     hoehe = [0.0, 0.15]        bevorzugte Lage, relativ zur Modellhöhe (0 = Boden, 1 = oben)
+#     normale = "oben"           "oben" | "seite" | "unten": bevorzugte Flächenrichtung
+#     geo_gewicht = 1.0          Stärke aller Hinweise dieses Eintrags (0 = aus)
+#   rauheit, metall            0..1 (glTF)
+#   emission, emission_staerke Leuchtfarbe und Stärke (nur rolle = leuchtend)
+#   herkunft      woher der Eintrag stammt ("standard", "auftrag …", "korrektur …")
+
+[meta]
+version = 1
+
+[gruppe.stein]
+name = "Stein und Beton"
+toleranz = 20
+flaechig = true
+rauheit = 0.9
+metall = 0.0
+
+[gruppe.beton]
+name = "Beton"
+uebergruppe = "stein"
+
+[gruppe.metall]
+name = "Metall"
+toleranz = 22
+rauheit = 0.5
+metall = 0.9
+
+[gruppe.stahl]
+name = "Stahl"
+uebergruppe = "metall"
+bevorzugt_duenn = true
+
+[gruppe.rost]
+name = "Rost"
+toleranz = 26
+rauheit = 0.95
+metall = 0.2
+
+[gruppe.schmutz]
+name = "Schmutz und Alterung"
+toleranz = 22
+rauheit = 1.0
+metall = 0.0
+
+[gruppe.warnung]
+name = "Warnmarkierung"
+toleranz = 34
+rauheit = 0.7
+
+[gruppe.licht]
+name = "Licht"
+toleranz = 30
+rolle = "leuchtend"
+
+[gruppe.team]
+name = "Team und Fraktion (umfärbbar)"
+toleranz = 40
+rauheit = 0.6
+
+[gruppe.holz]
+name = "Holz"
+toleranz = 24
+rauheit = 0.85
+
+[gruppe.glas]
+name = "Glas und Kunststoff"
+toleranz = 24
+rauheit = 0.2
+
+[material.Beton]
+gruppe = "beton"
+aliase = ["Concrete"]
+farbe = "#9b9a96"
+erkennung = [{ farbe = "#9b9a96", toleranz = 20 }, { farbe = "#c9c8c4", toleranz = 18 }]
+herkunft = "standard"
+
+[material.BetonDunkel]
+gruppe = "beton"
+aliase = ["ConcreteDark"]
+hoehe = [0.0, 0.4]          # dunkler Beton: Fuß, Sockel, Fundament
+farbe = "#5f5e5c"
+erkennung = [{ farbe = "#5f5e5c", toleranz = 20 }]
+herkunft = "standard"
+
+[material.Stahl]
+gruppe = "stahl"
+aliase = ["Steel"]
+farbe = "#8a9099"
+erkennung = [{ farbe = "#8a9099", toleranz = 22 }]
+herkunft = "standard"
+
+[material.StahlDunkel]
+gruppe = "stahl"
+aliase = ["SteelDark"]
+farbe = "#3b3e43"
+erkennung = [{ farbe = "#3b3e43", toleranz = 22 }]
+herkunft = "standard"
+
+[material.Rost]
+gruppe = "rost"
+aliase = ["Rust"]
+farbe = "#8a4a2a"
+erkennung = [{ farbe = "#8a4a2a", toleranz = 26 }, { farbe = "#6a3626", toleranz = 22 }]
+herkunft = "standard"
+
+[material.Schmutz]
+gruppe = "schmutz"
+aliase = ["Dirt"]
+farbe = "#3a332d"
+erkennung = [{ farbe = "#3a332d", toleranz = 22 }, { farbe = "#1b1715", toleranz = 18 }]
+herkunft = "standard"
+
+[material.Warnung]
+gruppe = "warnung"
+aliase = ["Hazard"]
+farbe = "#d9a21a"
+erkennung = [{ farbe = "#d9a21a", toleranz = 34 }, { farbe = "#e0701a", toleranz = 34 }]
+herkunft = "standard"
+
+[material.Licht]
+gruppe = "licht"
+aliase = ["Light", "Lampe"]
+farbe = "#fff1c8"
+emission = "#fff1c8"
+emission_staerke = 3.0
+erkennung = [{ farbe = "#fff1c8", toleranz = 22 }]
+herkunft = "standard"
+
+# Umfärbbare Plätze: neutrale Blankofarbe; im GLB steht extras.knetomati.umfaerbbar = "team" bzw. "fraktion".
+[material.Team]
+gruppe = "team"
+aliase = ["Teamfarbe", "Teamstreifen"]
+rolle = "umfaerbbar_team"
+farbe = "#c8c8c8"
+erkennung = [{ farbe = "#2f6fd0", toleranz = 40 }, { farbe = "#d03030", toleranz = 40 }, { farbe = "#30a040", toleranz = 40 }]
+herkunft = "standard"
+
+[material.Fraktion]
+gruppe = "team"
+aliase = ["Faction", "Fraktionsfarbe"]
+rolle = "umfaerbbar_fraktion"
+farbe = "#c8c8c8"
+erkennung = [{ farbe = "#8a3fd0", toleranz = 40 }, { farbe = "#d09a30", toleranz = 40 }]
+herkunft = "standard"
+
+[material.Holz]
+gruppe = "holz"
+aliase = ["Wood"]
+farbe = "#7a5a3a"
+erkennung = [{ farbe = "#7a5a3a", toleranz = 24 }]
+herkunft = "standard"
+
+[material.Glas]
+gruppe = "glas"
+aliase = ["Glass"]
+farbe = "#9fc4d6"
+rauheit = 0.1
+erkennung = [{ farbe = "#9fc4d6", toleranz = 24 }]
+herkunft = "standard"

@@ -1,0 +1,157 @@
+"""Versionen: Manifest, Markierungen, Prüfliste."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from core.dienste import _datei as d
+from core.dienste import glb, projekte
+
+_TOL = 0.02
+_FAKTOR = {"m": 1.0, "cm": 0.01, "mm": 0.001}
+
+
+def manifest_schreiben(version_dir, daten: dict) -> None:
+    d.json_schreiben(Path(version_dir) / "manifest.json", daten)
+
+
+def manifest_lesen(version_dir) -> dict:
+    return d.json_lesen(Path(version_dir) / "manifest.json")
+
+
+def manifest_aendern(version_dir, **felder) -> dict:
+    m = manifest_lesen(version_dir)
+    m.update(felder)
+    manifest_schreiben(version_dir, m)
+    return m
+
+
+def markierungen_lesen(version_dir) -> list:
+    return d.json_lesen(Path(version_dir) / "markierungen.json", [])
+
+
+def markierung_hinzu(version_dir, text: str, punkt, kamera) -> dict:
+    liste = markierungen_lesen(version_dir)
+    eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text,
+               "punkt": [float(x) for x in punkt],
+               "kamera": {"pos": list(kamera.get("pos", [])), "ziel": list(kamera.get("ziel", []))},
+               "erledigt": False}
+    liste.append(eintrag)
+    d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    return eintrag
+
+
+def markierung_erledigt(version_dir, nr: int, erledigt: bool = True, notiz: str = "") -> bool:
+    liste = markierungen_lesen(version_dir)
+    gefunden = False
+    for m in liste:
+        if m["nr"] == nr:
+            m["erledigt"] = erledigt
+            if notiz:
+                m["notiz"] = notiz
+            gefunden = True
+    d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    return gefunden
+
+
+def _achsen(masse: list[float]) -> dict:
+    x, y, z = masse
+    return {"hoehe": y, "breite": x, "tiefe": z, "laenge": max(x, z)}
+
+
+def _passt(ist: float, soll: float, soll2, art: str) -> bool:
+    if art == "hoechstens":
+        return ist <= soll * (1 + _TOL)
+    if art == "mindestens":
+        return ist >= soll * (1 - _TOL)
+    if art == "bereich" and soll2 is not None:
+        lo, hi = sorted((soll, soll2))
+        return lo * (1 - _TOL) <= ist <= hi * (1 + _TOL)
+    return abs(ist - soll) <= soll * _TOL
+
+
+def _auftrag(projekt_id, auftrag):
+    if isinstance(auftrag, str):
+        from core.dienste import auftraege
+        return auftraege.lade(projekt_id, auftrag)
+    return auftrag
+
+
+def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
+    vd = Path(version_dir)
+    auftrag = _auftrag(projekt_id, auftrag_or_None)
+    out = []
+    glb_pfad = vd / "modell.glb"
+    vorhanden = glb_pfad.is_file()
+    out.append({"punkt": "GLB vorhanden", "ok": vorhanden,
+                "text": "modell.glb gefunden" if vorhanden else "modell.glb fehlt"})
+    try:
+        man = manifest_lesen(vd)
+    except FileNotFoundError:
+        man = {}
+    gi = None
+    if vorhanden:
+        try:
+            gi = glb.info(glb_pfad)
+        except Exception as e:  # noqa: BLE001
+            out.append({"punkt": "GLB lesbar", "ok": False, "text": f"GLB nicht lesbar: {e}"})
+
+    # Budget
+    bereich = vd.parent.parent.parent.name if vd.parent.name == "versionen" else None
+    budget = auftrag.get("max_dreiecke") if auftrag else None
+    if not budget and bereich:
+        try:
+            budget = projekte.budget(projekt_id, bereich)
+        except FileNotFoundError:
+            budget = None
+    dreiecke = gi["dreiecke"] if gi else man.get("dreiecke")
+    if budget and dreiecke is not None:
+        ok = dreiecke <= budget
+        out.append({"punkt": "Dreiecke im Budget", "ok": ok, "text": f"{dreiecke} von höchstens {budget}"})
+    elif dreiecke is not None:
+        out.append({"punkt": "Dreiecke im Budget", "ok": None, "text": f"{dreiecke} Dreiecke, kein Budget festgelegt"})
+    else:
+        out.append({"punkt": "Dreiecke im Budget", "ok": None, "text": "Dreiecke unbekannt"})
+
+    # Maße
+    masse = gi["masse"] if gi else man.get("masse_m")
+    forderungen = (auftrag or {}).get("masse") or []
+    if forderungen and masse:
+        ist = _achsen(masse)
+        for f in forderungen:
+            fak = _FAKTOR.get(f.get("einheit", "m"), 1.0)
+            soll, soll2 = f["wert"] * fak, (f["wert2"] * fak if f.get("wert2") is not None else None)
+            art = f.get("art", "genau")
+            if f["was"] == "grundriss":
+                a, b = sorted((ist["breite"], ist["tiefe"]), reverse=True)
+                s = sorted((soll, soll2 if soll2 is not None else soll), reverse=True)
+                ok = _passt(a, s[0], None, art) and _passt(b, s[1], None, art)
+                txt = f"Grundriss {a:.3f} × {b:.3f} m, verlangt {s[0]:.3f} × {s[1]:.3f} m"
+            elif f["was"] in ist:
+                ok = _passt(ist[f["was"]], soll, soll2, art)
+                txt = f"{f['was']} {ist[f['was']]:.3f} m, verlangt {soll:.3f} m ({art})"
+            else:
+                out.append({"punkt": f"Maß {f['was']}", "ok": None, "text": "unbekannte Maßangabe"})
+                continue
+            out.append({"punkt": f"Maß {f['was']}", "ok": ok, "text": txt})
+    elif forderungen:
+        out.append({"punkt": "Maße laut Auftrag", "ok": None, "text": "Maße des Modells unbekannt"})
+    else:
+        out.append({"punkt": "Maße laut Auftrag", "ok": None, "text": "keine Maße im Auftrag"})
+
+    # Einzelne Achsen angepasst (höchstens 10 % vom gleichmäßigen Faktor) oder Soll nicht erreichbar
+    anp = man.get("massanpassung") or {}
+    if anp.get("verzerrt"):
+        out.append({"punkt": "Maße verzerrt", "ok": False,
+                    "text": "Die genauen Maße waren nur mit starker Verzerrung zu erreichen. Es wurde höchstens um 10 % "
+                            "angepasst: " + " ".join(anp.get("hinweise") or [])})
+    elif anp.get("einzeln"):
+        f = anp.get("achsenfaktoren") or []
+        out.append({"punkt": "Achsen einzeln angepasst", "ok": True,
+                    "text": "Breite, Höhe und Tiefe wurden einzeln skaliert (höchstens 10 % Abweichung vom "
+                            "gleichmäßigen Faktor)" + (f": {' / '.join(f'{v:.3f}' for v in f)}" if f else "")})
+
+    # Lizenz
+    lic = (man.get("lizenz") or {}).get("art")
+    out.append({"punkt": "Lizenz gesetzt", "ok": bool(lic) and lic != "unbekannt",
+                "text": f"Lizenz: {lic}" if lic else "keine Lizenz im Manifest"})
+    return out

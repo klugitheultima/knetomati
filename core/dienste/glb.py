@@ -1,0 +1,139 @@
+"""GLB (glTF-Binär) lesen, nur Standardbibliothek."""
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+
+_MAGIC = 0x46546C67  # "glTF"
+_JSON = 0x4E4F534A
+
+
+def _json_chunk(pfad: Path) -> dict:
+    with open(pfad, "rb") as f:
+        kopf = f.read(12)
+        if len(kopf) < 12:
+            raise ValueError("Keine GLB-Datei (zu kurz)")
+        magic, version, _laenge = struct.unpack("<III", kopf)
+        if magic != _MAGIC:
+            raise ValueError("Keine GLB-Datei (Kennung fehlt)")
+        if version != 2:
+            raise ValueError(f"GLB-Version {version} nicht unterstützt")
+        while True:
+            ch = f.read(8)
+            if len(ch) < 8:
+                raise ValueError("GLB ohne JSON-Abschnitt")
+            laenge, typ = struct.unpack("<II", ch)
+            if typ == _JSON:
+                return json.loads(f.read(laenge).decode("utf-8"))
+            f.seek(laenge, 1)
+
+
+def _matrix(knoten: dict) -> list[float]:
+    """Spaltenweise 4x4 (glTF) aus matrix oder TRS."""
+    if "matrix" in knoten:
+        return list(knoten["matrix"])
+    tx, ty, tz = knoten.get("translation", (0, 0, 0))
+    qx, qy, qz, qw = knoten.get("rotation", (0, 0, 0, 1))
+    sx, sy, sz = knoten.get("scale", (1, 1, 1))
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    return [
+        (1 - 2 * (yy + zz)) * sx, (2 * (xy + wz)) * sx, (2 * (xz - wy)) * sx, 0,
+        (2 * (xy - wz)) * sy, (1 - 2 * (xx + zz)) * sy, (2 * (yz + wx)) * sy, 0,
+        (2 * (xz + wy)) * sz, (2 * (yz - wx)) * sz, (1 - 2 * (xx + yy)) * sz, 0,
+        tx, ty, tz, 1,
+    ]
+
+
+def _mul(a: list[float], b: list[float]) -> list[float]:
+    """a * b (beide spaltenweise)."""
+    return [sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4)) for c in range(4) for r in range(4)]
+
+
+def _punkt(m: list[float], p) -> tuple[float, float, float]:
+    x, y, z = p
+    return (m[0] * x + m[4] * y + m[8] * z + m[12],
+            m[1] * x + m[5] * y + m[9] * z + m[13],
+            m[2] * x + m[6] * y + m[10] * z + m[14])
+
+
+def _dreiecke_prim(j: dict, prim: dict) -> int:
+    modus = prim.get("mode", 4)
+    if "indices" in prim:
+        n = j["accessors"][prim["indices"]]["count"]
+    else:
+        n = j["accessors"][prim["attributes"]["POSITION"]]["count"]
+    if modus == 4:
+        return n // 3
+    if modus in (5, 6):
+        return max(n - 2, 0)
+    return 0  # Punkte/Linien
+
+
+def info(pfad) -> dict:
+    """{dreiecke, vertices, materialien, bbox_min, bbox_max, masse} aus GLB-JSON und Accessoren."""
+    j = _json_chunk(Path(pfad))
+    meshes = j.get("meshes", [])
+    nodes = j.get("nodes", [])
+
+    # Instanzen: (mesh, Matrix) über die Szene
+    instanzen: list[tuple[int, list[float]]] = []
+    ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+    def gehe(i: int, eltern: list[float], tiefe=0):
+        if tiefe > 64 or i >= len(nodes):
+            return
+        n = nodes[i]
+        m = _mul(eltern, _matrix(n))
+        if "mesh" in n:
+            instanzen.append((n["mesh"], m))
+        for kind in n.get("children", []):
+            gehe(kind, m, tiefe + 1)
+
+    if nodes:
+        szenen = j.get("scenes", [])
+        wurzeln = szenen[j.get("scene", 0)].get("nodes", []) if szenen else []
+        if not wurzeln:
+            kinder = {c for n in nodes for c in n.get("children", [])}
+            wurzeln = [i for i in range(len(nodes)) if i not in kinder]
+        for w in wurzeln:
+            gehe(w, ident)
+    if not instanzen:
+        instanzen = [(i, ident) for i in range(len(meshes))]
+
+    dreiecke = vertices = 0
+    mn = [math.inf] * 3
+    mx = [-math.inf] * 3
+    for mesh_i, m in instanzen:
+        if mesh_i >= len(meshes):
+            continue
+        for prim in meshes[mesh_i].get("primitives", []):
+            dreiecke += _dreiecke_prim(j, prim)
+            pos = prim.get("attributes", {}).get("POSITION")
+            if pos is None:
+                continue
+            acc = j["accessors"][pos]
+            vertices += acc["count"]
+            if "min" in acc and "max" in acc:
+                lo, hi = acc["min"], acc["max"]
+                for ix in (0, 1):
+                    for iy in (0, 1):
+                        for iz in (0, 1):
+                            p = _punkt(m, ((hi if ix else lo)[0], (hi if iy else lo)[1], (hi if iz else lo)[2]))
+                            for a in range(3):
+                                mn[a] = min(mn[a], p[a])
+                                mx[a] = max(mx[a], p[a])
+    if mn[0] == math.inf:
+        mn, mx = [0.0] * 3, [0.0] * 3
+    materialien = [m.get("name", f"Material_{i}") for i, m in enumerate(j.get("materials", []))]
+    return {
+        "dreiecke": dreiecke,
+        "vertices": vertices,
+        "materialien": materialien,
+        "bbox_min": [round(v, 6) for v in mn],
+        "bbox_max": [round(v, 6) for v in mx],
+        "masse": [round(mx[a] - mn[a], 6) for a in range(3)],
+    }

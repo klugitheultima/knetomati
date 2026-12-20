@@ -1,0 +1,85 @@
+"""Rendert Vorschaubilder (EEVEE, headless). Aufruf: blender -b --python vorschau.py -- <glb> <ziel_prefix> [winkel,winkel,…]
+Dateien: <ziel_prefix>_<i>.png"""
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _gemeinsam as g
+
+
+def _linear(hexfarbe: str):
+    h = hexfarbe.lstrip("#")
+    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    c = [(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for v in c]
+    return (*c, 1.0)
+
+
+def main():
+    import bpy
+    import mathutils
+    a = g.argumente()
+    glb, prefix = a[0], a[1]
+    winkel = [float(w) for w in a[2].split(",")] if len(a) > 2 and a[2] else [30, 150]
+    px = int(a[3]) if len(a) > 3 else 768
+    oben = a[4] if len(a) > 4 else "+Y"
+    objs = g.szene_leeren_und_laden(glb, oben)
+    mn, mx = g.bbox(objs)
+    mn, mx = mathutils.Vector(mn), mathutils.Vector(mx)
+    ctr = (mn + mx) / 2
+    r = max((mx - mn).length, 1e-6)
+    sc = bpy.context.scene
+    sc.render.engine = "BLENDER_EEVEE"
+    sc.render.resolution_x = sc.render.resolution_y = px
+    # Dunkler Violett-Grau-Verlauf (um #15121f), passend zur dunklen Oberfläche
+    sc.view_settings.view_transform = "Standard"
+    w = bpy.data.worlds.new("w")
+    sc.world = w
+    w.use_nodes = True
+    nt = w.node_tree
+    bg = nt.nodes["Background"]
+    bg.inputs[1].default_value = 1.0
+    tk = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    rampe = nt.nodes.new("ShaderNodeValToRGB")
+    rampe.color_ramp.elements[0].position = 0.0
+    rampe.color_ramp.elements[0].color = _linear("#0d0b15")   # unten dunkler
+    rampe.color_ramp.elements[1].position = 1.0
+    rampe.color_ramp.elements[1].color = _linear("#241f33")   # oben etwas heller
+    nt.links.new(tk.outputs["Window"], sep.inputs[0])
+    nt.links.new(sep.outputs["Y"], rampe.inputs[0])
+    nt.links.new(rampe.outputs[0], bg.inputs[0])
+    cam = bpy.data.objects.new("c", bpy.data.cameras.new("c"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    L = bpy.data.objects.new("l", bpy.data.lights.new("l", "SUN"))
+    sc.collection.objects.link(L)
+    L.data.energy = 3
+    L.rotation_euler = (0.8, 0.2, 0.6)
+    # Rim-Licht von hinten/seitlich (kühles Violett), damit dunkle Modelle Kontur behalten
+    R = bpy.data.objects.new("rim", bpy.data.lights.new("rim", "SUN"))
+    sc.collection.objects.link(R)
+    R.data.energy = 4
+    R.data.color = (0.75, 0.7, 1.0)
+    R.rotation_euler = (math.radians(65), 0, math.radians(200))
+    F = bpy.data.objects.new("fuell", bpy.data.lights.new("fuell", "SUN"))
+    sc.collection.objects.link(F)
+    F.data.energy = 1.2
+    F.rotation_euler = (math.radians(70), 0, math.radians(-120))
+    dateien = []
+    for i, ang in enumerate(winkel):
+        t = math.radians(ang)
+        cam.location = ctr + mathutils.Vector((math.sin(t) * r * 1.3, -math.cos(t) * r * 1.3, r * 0.5))
+        cam.rotation_euler = (ctr - cam.location).to_track_quat("-Z", "Y").to_euler()
+        pfad = f"{prefix}_{i}.png"
+        sc.render.filepath = pfad
+        bpy.ops.render.render(write_still=True)
+        dateien.append(pfad)
+    g.ergebnis({"dateien": dateien, "dreiecke": g.dreiecke(objs),
+                "masse_m": [round(v, 5) for v in g.dateiachsen(g.ausdehnung(objs))]})
+
+
+try:
+    main()
+except Exception as e:
+    g.fehler_beenden(e)

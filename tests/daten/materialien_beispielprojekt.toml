@@ -1,0 +1,36 @@
+# Projekt-Katalog eines Beispielprojekts als Testdaten (Projektbezug nur hier, nicht im Programm-Katalog)
+[gruppe.licht_warm]
+name = "Warmes Licht"
+uebergruppe = "licht"
+
+[material.Hazard]
+gruppe = "warnung"
+farbe = "#d9661a"
+erkennung = [{ farbe = "#d9661a", toleranz = 34 }, { farbe = "#1c1c1c", toleranz = 12 }]
+herkunft = "auftrag segment_4m (Warnorange #D9661A)"
+
+[material.LightWarm]
+gruppe = "licht_warm"
+rolle = "leuchtend"
+farbe = "#ffd9a0"
+emission = "#ffd9a0"
+emission_staerke = 3.0
+erkennung = [{ farbe = "#ffd9a0", toleranz = 28 }]
+herkunft = "auftrag wall_8m"
+
+[material.Grime]
+gruppe = "schmutz"
+aliase = ["Verschmutzung"]
+farbe = "#2e2a26"
+erkennung = [{ farbe = "#2e2a26", toleranz = 20 }, { farbe = "#14100e", toleranz = 14 }]
+herkunft = "auftrag storage_tank_11m"
+
+[material.Rust]
+gruppe = "rost"
+farbe = "#8a4a2a"
+erkennung = [{ farbe = "#8a4a2a", toleranz = 28 }, { farbe = "#6a3626", toleranz = 24 }]
+herkunft = "auftrag storage_tank_11m"
+
+# Projektwissen zur Lage: Stahl sitzt oben (Geländer, Abdeckung), Geometrie-Hinweis (siehe materialsystem.md)
+[material.Stahl]
+hoehe = [0.8, 1.0]

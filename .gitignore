@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Tests
+.pytest_cache/
+
+# Ausgaben im Projektordner
+/tmp/
+
+# 3D-Modelle: nur Testbeispiele werden versioniert
+*.glb
+!tests/beispiele/
+!tests/beispiele/**/*.glb

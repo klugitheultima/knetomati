@@ -1,0 +1,305 @@
+"""Ansicht3D: GLB anzeigen, Darstellungsmodi, Markieren per Raycast.
+
+Python <-> JavaScript über QWebChannel (Objekt „bruecke“). Alles lokal, kein Netz.
+Fehlt WebGL (oder three.js), wird stattdessen ein Vorschaubild gezeigt.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QFile, QIODevice, QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QApplication, QLabel, QStackedLayout, QWidget
+
+WEB = Path(__file__).resolve().parent / "web"
+
+
+SCHEMA = b"knet"
+_MIME = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".glb": "model/gltf-binary",
+         ".css": "text/css", ".json": "application/json", ".png": "image/png"}
+
+
+def vorbereiten() -> None:
+    """Muss VOR der QApplication laufen: meldet das lokale Schema knet:// an.
+
+    Über knet://app/… werden die Web-Dateien und das aktuelle GLB ausgeliefert
+    (fetch() und ES-Module funktionieren auf file:// in Chromium nicht zuverlässig).
+    """
+    try:
+        from PySide6.QtWebEngineCore import QWebEngineUrlScheme
+        if QWebEngineUrlScheme.schemeByName(SCHEMA).name():
+            return
+        sch = QWebEngineUrlScheme(SCHEMA)
+        sch.setSyntax(QWebEngineUrlScheme.Syntax.Host)
+        sch.setFlags(QWebEngineUrlScheme.Flag.SecureScheme | QWebEngineUrlScheme.Flag.LocalAccessAllowed
+                     | QWebEngineUrlScheme.Flag.CorsEnabled | QWebEngineUrlScheme.Flag.FetchApiAllowed)
+        QWebEngineUrlScheme.registerScheme(sch)
+    except Exception:
+        pass
+
+
+_LIEFERANT = None
+
+
+def _handler_klasse():
+    from PySide6.QtCore import QBuffer, QByteArray
+    from PySide6.QtWebEngineCore import QWebEngineUrlRequestJob, QWebEngineUrlSchemeHandler
+
+    class Lieferant(QWebEngineUrlSchemeHandler):
+        """Liefert web/… und das aktuell gewählte GLB (/modell.glb)."""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.glb: Path | None = None
+            self.zaehler = 0
+
+        def requestStarted(self, job):
+            pfad = job.requestUrl().path().lstrip("/") or "index.html"
+            datei = None
+            if pfad.startswith("modell"):
+                datei = self.glb
+            else:
+                kandidat = (WEB / pfad).resolve()
+                if WEB.resolve() in kandidat.parents:
+                    datei = kandidat
+            if datei is None or not Path(datei).is_file():
+                job.fail(QWebEngineUrlRequestJob.Error.UrlNotFound)
+                return
+            puffer = QBuffer(job)
+            puffer.setData(QByteArray(Path(datei).read_bytes()))
+            puffer.open(QBuffer.ReadOnly)
+            mime = _MIME.get(Path(datei).suffix.lower(), "application/octet-stream")
+            job.reply(QByteArray(mime.encode()), puffer)
+    return Lieferant
+
+
+def _bruecke_klasse():
+    class Bruecke(QObject):
+        sig_bereit = Signal()
+        sig_geladen = Signal(int)
+        sig_fehler = Signal(str)
+        sig_markiert = Signal(str)
+        sig_kein_webgl = Signal()
+        sig_gewaehlt = Signal(int)
+        sig_bild = Signal(str)
+
+        @Slot()
+        def bereit(self): self.sig_bereit.emit()
+
+        @Slot(int)
+        def geladen(self, n): self.sig_geladen.emit(n)
+
+        @Slot(str)
+        def fehler(self, t): self.sig_fehler.emit(t)
+
+        @Slot(str)
+        def markiert(self, t): self.sig_markiert.emit(t)
+
+        @Slot()
+        def kein_webgl(self): self.sig_kein_webgl.emit()
+
+        @Slot(int)
+        def markierungGewaehlt(self, nr): self.sig_gewaehlt.emit(nr)
+    return Bruecke
+
+
+class Ansicht3D(QWidget):
+    """Signale: markiert(punkt, kamera), markierung_gewaehlt(nr), geladen(dreiecke), webgl_status(bool)."""
+
+    markiert = Signal(list, dict)
+    markierung_gewaehlt = Signal(int)
+    geladen = Signal(int)
+    webgl_status = Signal(bool, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._bereit = False
+        self._webgl = None            # None = noch unbekannt
+        self._wartend: list[str] = []
+        self._glb: Path | None = None
+        self._vorschau: Path | None = None
+        self._modus = "textur"
+        self._markieren = False
+        self._marken: list = []
+        self._ansicht = None
+        self._stapel = QStackedLayout(self)
+        self._stapel.setContentsMargins(0, 0, 0, 0)
+        self._stapel.setStackingMode(QStackedLayout.StackAll)
+        self._fallback = QLabel("", self)
+        self._fallback.setAlignment(Qt.AlignCenter)
+        self._fallback.setObjectName("ansichtFallback")
+        self._fallback.setWordWrap(True)
+        self._fallback.hide()
+        try:
+            self._baue_web()
+        except Exception as e:  # WebEngine fehlt o. ä.
+            self._webgl = False
+            self._zeige_fallback(f"3D-Ansicht nicht verfügbar: {e}")
+            return
+        self._stapel.addWidget(self._fallback)
+
+    # ---------- Aufbau ----------
+    def _baue_web(self):
+        from PySide6.QtWebChannel import QWebChannel
+        from PySide6.QtWebEngineCore import QWebEngineScript, QWebEngineSettings
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+
+        self._ansicht = QWebEngineView(self)
+        s = self._ansicht.settings()
+        s.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
+        s.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
+        s.setAttribute(QWebEngineSettings.WebGLEnabled, True)
+        s.setAttribute(QWebEngineSettings.Accelerated2dCanvasEnabled, True)
+        self._ansicht.page().setBackgroundColor(Qt.transparent)
+        profil = self._ansicht.page().profile()
+        global _LIEFERANT
+        if _LIEFERANT is None:      # ein Lieferant je Prozess (Schema darf nur einmal angemeldet werden)
+            _LIEFERANT = _handler_klasse()(QApplication.instance())
+            profil.installUrlSchemeHandler(SCHEMA, _LIEFERANT)
+        self._lieferant = _LIEFERANT
+        self._br = _bruecke_klasse()()
+        self._br.sig_bereit.connect(self._js_bereit)
+        self._br.sig_geladen.connect(self.geladen)
+        self._br.sig_fehler.connect(lambda t: self._zeige_hinweis("Modell konnte nicht geladen werden: " + t))
+        self._br.sig_markiert.connect(self._js_markiert)
+        self._br.sig_kein_webgl.connect(lambda: self._kein_webgl("WebGL ist auf diesem Rechner nicht verfügbar."))
+        self._br.sig_gewaehlt.connect(self.markierung_gewaehlt)
+        self._kanal = QWebChannel(self._ansicht.page())
+        self._kanal.registerObject("bruecke", self._br)
+        self._ansicht.page().setWebChannel(self._kanal)
+        # qwebchannel.js aus den Qt-Ressourcen einspritzen (file:// darf qrc: nicht laden)
+        datei = QFile(":/qtwebchannel/qwebchannel.js")
+        if datei.open(QIODevice.ReadOnly):
+            skript = QWebEngineScript()
+            skript.setName("qwebchannel")
+            skript.setSourceCode(bytes(datei.readAll()).decode("utf-8"))
+            skript.setInjectionPoint(QWebEngineScript.DocumentCreation)
+            skript.setWorldId(QWebEngineScript.MainWorld)
+            self._ansicht.page().scripts().insert(skript)
+            datei.close()
+        self._stapel.addWidget(self._ansicht)
+        self._ansicht.load(QUrl("knet://app/index.html"))
+
+    # ---------- JS-Aufrufe ----------
+    def _js(self, code: str):
+        if self._ansicht is None:
+            return
+        if not self._bereit:
+            self._wartend.append(code)
+            return
+        self._ansicht.page().runJavaScript(code)
+
+    def _js_bereit(self):
+        self._bereit = True
+        self._webgl = True
+        self.webgl_status.emit(True, "WebGL aktiv")
+        self._fallback.hide()
+        for c in self._wartend:
+            self._ansicht.page().runJavaScript(c)
+        self._wartend.clear()
+        if self._glb:
+            self._js(self._lade_js())
+
+    def _lade_js(self) -> str:
+        self._lieferant.glb = self._glb
+        self._lieferant.zaehler += 1
+        return f"viewer.laden('knet://app/modell.glb?v={self._lieferant.zaehler}')"
+
+    def _js_markiert(self, text: str):
+        try:
+            d = json.loads(text)
+        except ValueError:
+            return
+        self.markiert.emit(d["punkt"], d["kamera"])
+
+    def _kein_webgl(self, grund: str):
+        self._webgl = False
+        self.webgl_status.emit(False, grund)
+        self._zeige_fallback(grund)
+
+    # ---------- Öffentliche Methoden ----------
+    def laden(self, glb_pfad, vorschau_png=None):
+        """Lädt ein GLB. vorschau_png wird gezeigt, falls WebGL fehlt."""
+        self._glb = Path(glb_pfad) if glb_pfad else None
+        self._vorschau = Path(vorschau_png) if vorschau_png else None
+        if self._webgl is False:
+            self._zeige_fallback("WebGL fehlt – Vorschaubild statt 3D.")
+            return
+        if self._glb is None or not self._glb.exists():
+            self._js("viewer.leeren()")
+            self._zeige_hinweis("Noch kein Modell in dieser Version.")
+            return
+        self._fallback.hide()
+        if self._bereit:   # sonst lädt _js_bereit() das GLB
+            self._js(self._lade_js())
+        self.setze_markierungen(self._marken)
+
+    def leeren(self):
+        self._glb = None
+        self._js("viewer.leeren()")
+
+    def modus(self, name: str):
+        """name: textur | draht | ohne_farbe"""
+        self._modus = name
+        self._js(f"viewer.modus({json.dumps(name)})")
+
+    def markier_modus(self, an: bool):
+        self._markieren = bool(an)
+        self._js(f"viewer.markieren({'true' if an else 'false'})")
+
+    def setze_markierungen(self, marken: list):
+        """marken: [{nr, text, punkt:[x,y,z], erledigt}]"""
+        self._marken = list(marken or [])
+        self._js(f"viewer.setzeMarkierungen({json.dumps(self._marken)})")
+
+    def kamera_setzen(self, pos, ziel):
+        self._js(f"viewer.kamera({json.dumps(list(pos))},{json.dumps(list(ziel))})")
+
+    def rts_kamera(self):
+        self._js("viewer.rts()")
+
+    def masstab(self, an: bool):
+        self._js(f"viewer.masstab({'true' if an else 'false'})")
+
+    def bild_speichern(self, ziel: Path, fertig=None):
+        """Speichert den aktuellen Bildausschnitt als PNG."""
+        if self._ansicht is None or not self._bereit:
+            return False
+
+        def rueck(daten):
+            if not daten or "," not in daten:
+                return
+            Path(ziel).write_bytes(base64.b64decode(daten.split(",", 1)[1]))
+            if fertig:
+                fertig(Path(ziel))
+        self._ansicht.page().runJavaScript("viewer.bild()", rueck)
+        return True
+
+    def hat_webgl(self):
+        return self._webgl
+
+    def view(self):
+        return self._ansicht
+
+    # ---------- Fallback ----------
+    def _zeige_hinweis(self, text: str):
+        self._fallback.setPixmap(QPixmap())
+        self._fallback.setText(text)
+        self._fallback.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._fallback.show()
+        self._fallback.raise_()
+
+    def _zeige_fallback(self, text: str):
+        if self._vorschau and self._vorschau.exists():
+            pm = QPixmap(str(self._vorschau))
+            self._fallback.setText("")
+            self._fallback.setPixmap(pm.scaled(self.size() * 0.9, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self._fallback.setPixmap(QPixmap())
+            self._fallback.setText(text)
+        self._fallback.show()
+        self._fallback.raise_()

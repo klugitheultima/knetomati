@@ -1,0 +1,69 @@
+"""Lieferung: abgenommene Versionen eingefroren bereitstellen."""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from core.dienste import _datei as d
+from core.dienste import auftraege, projekte, versionen
+
+
+def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> Path:
+    vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
+    man = versionen.manifest_lesen(vd)
+    if man.get("status") != "abgenommen":
+        raise PermissionError(f"Version nicht abgenommen (Status: {man.get('status')})")
+    ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
+    if ziel.exists():
+        shutil.rmtree(ziel)
+    ziel.mkdir(parents=True)
+    zeilen = []
+    for name in ("modell.glb", "manifest.json", "bericht.md"):
+        if (vd / name).is_file():
+            d.kopieren(vd / name, ziel / name)
+            zeilen.append(f"{d.sha256_datei(ziel / name)}  {name}")
+    if (vd / "vorschau").is_dir():
+        for p in sorted((vd / "vorschau").iterdir()):
+            if p.is_file():
+                d.kopieren(p, ziel / "vorschau" / p.name)
+                zeilen.append(f"{d.sha256_datei(ziel / 'vorschau' / p.name)}  vorschau/{p.name}")
+    d.schreiben(ziel / "pruefsummen.sha256", "\n".join(zeilen) + "\n")
+    projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "bereitgestellt"})
+    for a in auftraege.liste(projekt_id):
+        if a.get("modell") == modell_id and a.get("status") == "abnahme":
+            auftraege.status_setzen(projekt_id, a["id"], "bereitgestellt", f"Lieferung {ziel.name}")
+    credits = projekte.projekt_pfad(projekt_id) / "CREDITS.md"
+    lic = man.get("lizenz", {})
+    zusatz = f"- {modell_id} v{n}: Lizenz {lic.get('art', '?')}" + \
+        ("; " + "; ".join(lic.get("hinweise", [])) if lic.get("hinweise") else "") + "\n"
+    alt = credits.read_text(encoding="utf-8") if credits.is_file() else "# Credits\n\n"
+    if zusatz not in alt:
+        d.schreiben(credits, alt + zusatz)
+    return ziel
+
+
+def zuruecknehmen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> None:
+    """Macht eine Abnahme rückgängig: Version wieder „abnahme“, Lieferpaket weg, Auftrag wieder „abnahme“."""
+    vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
+    versionen.manifest_aendern(vd, status="abnahme")
+    ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
+    if ziel.exists():
+        shutil.rmtree(ziel)
+    projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "abnahme"})
+    for a in reversed(auftraege.liste(projekt_id)):
+        if a.get("modell") == modell_id and a.get("status") == "bereitgestellt":
+            auftraege.status_setzen(projekt_id, a["id"], "abnahme", "Abnahme zurückgenommen")
+            break
+
+
+def liste(projekt_id: str) -> list[dict]:
+    wurzel = projekte.projekt_pfad(projekt_id) / "lieferungen"
+    out = []
+    if wurzel.is_dir():
+        for p in sorted(wurzel.iterdir()):
+            if p.is_dir() and "_v" in p.name:
+                modell, _, n = p.name.rpartition("_v")
+                g = p / "modell.glb"
+                out.append({"name": p.name, "modell": modell, "version": int(n) if n.isdigit() else None,
+                            "pfad": str(p), "groesse": g.stat().st_size if g.is_file() else 0})
+    return out

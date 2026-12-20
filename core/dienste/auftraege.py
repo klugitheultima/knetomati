@@ -1,0 +1,210 @@
+"""Aufträge: auftrag.json ist die Wahrheit, auftrag.md die lesbare Fassung."""
+from __future__ import annotations
+
+import re
+from datetime import date
+from pathlib import Path
+
+from core.dienste import _datei as d
+from core.dienste import projekte
+
+STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen")
+WEGE = ("ki", "skript", "hand", "fremd")
+ARTEN = ("genau", "hoechstens", "mindestens", "bereich")
+_ART_TEXT = {"genau": "", "hoechstens": "höchstens", "mindestens": "mindestens", "bereich": "Bereich"}
+
+
+def _dir(projekt_id: str) -> Path:
+    return projekte.projekt_pfad(projekt_id) / "auftraege"
+
+
+def _finde(projekt_id: str, auftrag_id: str) -> Path:
+    wurzel = _dir(projekt_id)
+    if wurzel.is_dir():
+        for p in sorted(wurzel.iterdir()):
+            if p.is_dir() and p.name.split("_", 1)[-1] == auftrag_id and (p / "auftrag.json").is_file():
+                return p
+    raise FileNotFoundError(f"Auftrag nicht gefunden: {auftrag_id}")
+
+
+def _zahl(v) -> str:
+    return f"{v:g}" if isinstance(v, (int, float)) else str(v)
+
+
+def _md(a: dict) -> str:
+    z = [f"# {a['titel']}", "",
+         f"id: {a['id']}", f"projekt: {a.get('projekt', '')}", f"bereich: {a.get('bereich', '')}",
+         f"modell: {a.get('modell', '')}", f"status: {a['status']}", f"weg: {a.get('weg', 'ki')}",
+         f"absender: {a.get('absender', 'timo')}", f"erstellt: {a['erstellt']}",
+         f"nacht: {'ja' if a.get('nacht') else 'nein'}", "",
+         "## Was", "", a.get("beschreibung", ""), "", "## Maße", ""]
+    for m in a.get("masse", []):
+        w = _zahl(m["wert"]) + (f"–{_zahl(m['wert2'])}" if m.get("wert2") is not None else "")
+        art = m.get("art", "genau")
+        z.append(f"- {m['was']}: {w} {m.get('einheit', 'm')}" + (f" ({art})" if art != "genau" else ""))
+    z += ["", "## Vorgaben", ""]
+    if a.get("max_dreiecke"):
+        z.append(f"- max_dreiecke: {a['max_dreiecke']}")
+    z += ["", "## Lieferung", ""]
+    z.append("- anhaenge: " + ", ".join(a.get("anhaenge", [])) if a.get("anhaenge") else "")
+    if a.get("notiz"):
+        z += ["", "## Notiz", "", a["notiz"]]
+    return "\n".join(z).rstrip() + "\n"
+
+
+def _speichern(p: Path, a: dict) -> dict:
+    d.json_schreiben(p / "auftrag.json", a)
+    d.schreiben(p / "auftrag.md", _md(a))
+    return a
+
+
+def liste(projekt_id: str, status=None) -> list[dict]:
+    out = []
+    wurzel = _dir(projekt_id)
+    if wurzel.is_dir():
+        for p in sorted(wurzel.iterdir()):
+            if p.is_dir() and (p / "auftrag.json").is_file():
+                a = d.json_lesen(p / "auftrag.json")
+                if status is None or a.get("status") == status:
+                    out.append(a)
+    return out
+
+
+def anlegen(projekt_id: str, daten: dict) -> dict:
+    projekte.projekt_pfad(projekt_id)
+    titel = daten.get("titel") or daten.get("id") or "Auftrag"
+    wurzel = _dir(projekt_id)
+    vorhanden = {p.name.split("_", 1)[-1] for p in wurzel.iterdir()} if wurzel.is_dir() else set()
+    aid = d.eindeutig(d.slug(daten.get("id") or titel), lambda k: k in vorhanden)
+    weg = daten.get("weg", "ki")
+    if weg not in WEGE:
+        raise ValueError(f"Unbekannter Weg: {weg}")
+    masse = []
+    for m in daten.get("masse", []) or []:
+        art = m.get("art", "genau")
+        if art not in ARTEN:
+            raise ValueError(f"Unbekannte Maßart: {art}")
+        masse.append({"was": m["was"], "wert": m["wert"], "wert2": m.get("wert2"),
+                      "einheit": m.get("einheit", "m"), "art": art})
+    a = {"id": aid, "titel": titel, "projekt": projekt_id, "bereich": daten.get("bereich", ""),
+         "modell": daten.get("modell") or d.slug(titel), "status": "eingang", "weg": weg,
+         "absender": daten.get("absender", "timo"), "erstellt": d.jetzt(),
+         "nacht": bool(daten.get("nacht", False)), "masse": masse,
+         "max_dreiecke": daten.get("max_dreiecke"), "beschreibung": daten.get("beschreibung", ""),
+         "anhaenge": list(daten.get("anhaenge", []))}
+    p = wurzel / f"{date.today().isoformat()}_{aid}"
+    (p / "anhaenge").mkdir(parents=True, exist_ok=True)
+    return _speichern(p, a)
+
+
+def lade(projekt_id: str, auftrag_id: str) -> dict:
+    return d.json_lesen(_finde(projekt_id, auftrag_id) / "auftrag.json")
+
+
+def markdown(projekt_id: str, auftrag_id: str) -> str:
+    return (_finde(projekt_id, auftrag_id) / "auftrag.md").read_text(encoding="utf-8")
+
+
+def aendern(projekt_id: str, auftrag_id: str, **felder) -> dict:
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    a.update(felder)
+    return _speichern(p, a)
+
+
+def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = "") -> dict:
+    if status not in STATUS:
+        raise ValueError(f"Unbekannter Status: {status}")
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    a["status"] = status
+    a.setdefault("verlauf", []).append({"zeit": d.jetzt(), "status": status, "notiz": notiz})
+    if notiz:
+        a["notiz"] = notiz
+    return _speichern(p, a)
+
+
+# ---- Einlesen fremd abgelegter .md ------------------------------------------------------
+
+_KOPF = re.compile(r"^([A-Za-zÄÖÜäöüß_]+)\s*:\s*(.*)$")
+_MASS = re.compile(r"^-?\s*([a-zäöüß]+)\s*:\s*([\d.,]+)(?:\s*[–-]\s*([\d.,]+))?\s*(mm|cm|m)?\s*(?:\((\w+)\))?\s*$",
+                   re.I)
+
+
+def _f(s: str) -> float:
+    return float(s.replace(",", "."))
+
+
+def _parse_md(text: str, fallback_titel: str) -> dict:
+    kopf: dict = {}
+    abschnitte: dict[str, list[str]] = {}
+    titel = None
+    akt = None
+    for zeile in text.splitlines():
+        if zeile.startswith("## "):
+            akt = zeile[3:].strip().lower().replace("ß", "ss")
+            abschnitte[akt] = []
+        elif zeile.startswith("# ") and titel is None and akt is None:
+            titel = zeile[2:].strip()
+        elif akt is None:
+            m = _KOPF.match(zeile.strip())
+            if m:
+                kopf[m.group(1).lower()] = m.group(2).strip()
+        else:
+            abschnitte[akt].append(zeile)
+    daten = {"titel": kopf.get("titel") or titel or fallback_titel}
+    for k in ("id", "bereich", "modell", "weg", "absender"):
+        if kopf.get(k):
+            daten[k] = kopf[k]
+    daten["nacht"] = kopf.get("nacht", "").lower() in ("ja", "true", "1")
+    if kopf.get("max_dreiecke", "").isdigit():
+        daten["max_dreiecke"] = int(kopf["max_dreiecke"])
+    daten["beschreibung"] = "\n".join(abschnitte.get("was", [])).strip()
+    masse = []
+    for zeile in abschnitte.get("masse", []):
+        m = _MASS.match(zeile.strip())
+        if m:
+            art = (m.group(5) or "genau").lower()
+            art = {"höchstens": "hoechstens"}.get(art, art)
+            masse.append({"was": m.group(1).lower().replace("ö", "oe").replace("ü", "ue").replace("ä", "ae"),
+                          "wert": _f(m.group(2)), "wert2": _f(m.group(3)) if m.group(3) else None,
+                          "einheit": (m.group(4) or "m").lower(), "art": art if art in ARTEN else "genau"})
+    daten["masse"] = masse
+    for zeile in abschnitte.get("vorgaben", []):
+        m = re.match(r"-?\s*max_dreiecke\s*:\s*(\d+)", zeile.strip())
+        if m:
+            daten["max_dreiecke"] = int(m.group(1))
+    return daten
+
+
+def einlesen(projekt_id: str) -> int:
+    """Übernimmt .md-Aufträge ohne JSON (lose Dateien oder Ordner ohne auftrag.json)."""
+    wurzel = _dir(projekt_id)
+    if not wurzel.is_dir():
+        return 0
+    n = 0
+    for p in sorted(wurzel.iterdir()):
+        if p.is_file() and p.suffix == ".md":
+            text = p.read_text(encoding="utf-8", errors="replace")
+            daten = _parse_md(text, p.stem)
+            a = anlegen(projekt_id, daten)
+            neu = _finde(projekt_id, a["id"])
+            d.schreiben(neu / "auftrag_original.md", text)
+            p.unlink()
+            n += 1
+        elif p.is_dir() and (p / "auftrag.md").is_file() and not (p / "auftrag.json").is_file():
+            text = (p / "auftrag.md").read_text(encoding="utf-8", errors="replace")
+            daten = _parse_md(text, p.name.split("_", 1)[-1])
+            vorhanden = {q.name.split("_", 1)[-1] for q in wurzel.iterdir() if (q / "auftrag.json").is_file()}
+            aid = d.eindeutig(d.slug(daten.get("id") or daten["titel"]), lambda k: k in vorhanden)
+            weg = daten.get("weg", "ki") if daten.get("weg") in WEGE else "ki"
+            a = {"id": aid, "titel": daten["titel"], "projekt": projekt_id, "bereich": daten.get("bereich", ""),
+                 "modell": daten.get("modell") or d.slug(daten["titel"]), "status": "eingang", "weg": weg,
+                 "absender": daten.get("absender", "fremd"), "erstellt": d.jetzt(),
+                 "nacht": daten["nacht"], "masse": daten["masse"], "max_dreiecke": daten.get("max_dreiecke"),
+                 "beschreibung": daten["beschreibung"],
+                 "anhaenge": sorted(x.name for x in (p / "anhaenge").iterdir()) if (p / "anhaenge").is_dir() else []}
+            d.schreiben(p / "auftrag_original.md", text)
+            _speichern(p, a)
+            n += 1
+    return n

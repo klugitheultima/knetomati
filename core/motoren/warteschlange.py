@@ -1,0 +1,365 @@
+"""Job-Warteschlange (Threads, ohne Qt). Ein Arbeiter, Aufträge nacheinander, GPU exklusiv."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from . import blender, gpu
+from .comfyui import (STANDARD_AUFLOESUNG, Abgebrochen, ComfyFehler, ComfyUI, ZeitgrenzeFehler, klartext_fehler,
+                      naechste_stufe, rueckfall_hinweis, sonde_stufen, waehle_stufe)
+
+ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau")
+GPU_WARTE_S = 5
+STANDARD_DREIECKE = 50000
+FREMD_MB = 2048
+
+
+def _dienste():
+    """Dienste von W1 (spät importiert, in Tests ersetzbar)."""
+    from types import SimpleNamespace
+    from core.dienste import auftraege, projekte, versionen
+    return SimpleNamespace(projekte=projekte, versionen=versionen, auftraege=auftraege)
+
+
+def _jetzt() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class Warteschlange:
+    def __init__(self, werkstatt: Path, beobachter=None, comfy: ComfyUI | None = None):
+        self.werkstatt = Path(werkstatt)
+        self.beobachter = beobachter
+        self.dir = self.werkstatt / "daten" / "jobs"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.comfy = comfy or ComfyUI(self.werkstatt)
+        self._jobs: dict[str, dict] = {}
+        self._abbruch: set[str] = set()
+        self._sperre = threading.RLock()
+        self._wecker = threading.Condition(self._sperre)
+        self._ende = False
+        self._laedt()
+        self._thread = threading.Thread(target=self._arbeiter, name="knetomati-queue", daemon=True)
+        self._thread.start()
+
+    # ---------- Ablage ----------
+    def _laedt(self) -> None:
+        for p in sorted(self.dir.glob("*.json")):
+            try:
+                j = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if j.get("status") in ("wartend", "laeuft", "wartet_gpu"):
+                j["status"] = "unterbrochen"
+                j["meldung"] = "Programm wurde beendet, bevor der Auftrag fertig war."
+                self._schreibe(j)
+            self._jobs[j["id"]] = j
+
+    def _schreibe(self, job: dict) -> None:
+        p = self.dir / f"{job['id']}.json"
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+
+    def _aendere(self, job: dict, **felder) -> None:
+        with self._sperre:
+            job.update(felder)
+            self._schreibe(job)
+            kopie = json.loads(json.dumps(job))
+        if self.beobachter:
+            try:
+                self.beobachter({"typ": "job", "job": kopie})
+            except Exception:
+                pass
+
+    # ---------- Außenschnittstelle ----------
+    def einreihen(self, art: str, daten: dict) -> str:
+        if art not in ARTEN:
+            raise ValueError(f"Unbekannte Job-Art: {art}")
+        job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        job = {"id": job_id, "art": art, "daten": daten, "status": "wartend", "meldung": "Wartet …",
+               "anteil": 0.0, "erstellt": _jetzt()}
+        with self._wecker:
+            self._jobs[job_id] = job
+            self._schreibe(job)
+            self._wecker.notify_all()
+        self._aendere(job)
+        return job_id
+
+    def liste(self) -> list[dict]:
+        with self._sperre:
+            return [json.loads(json.dumps(j)) for j in sorted(self._jobs.values(), key=lambda j: j["id"])]
+
+    def abbrechen(self, job_id: str) -> None:
+        with self._wecker:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            if job["status"] in ("wartend", "wartet_gpu", "laeuft"):
+                self._abbruch.add(job_id)
+                if job["status"] == "wartend":
+                    self._aendere(job, status="abgebrochen", meldung="Abgebrochen", beendet=_jetzt())
+            self._wecker.notify_all()
+
+    def beenden(self) -> None:
+        """Arbeiter stoppen und ComfyUI beenden."""
+        with self._wecker:
+            self._ende = True
+            self._wecker.notify_all()
+        self._thread.join(timeout=30)
+        self.comfy.stoppen()
+
+    # ---------- Arbeiter ----------
+    def _naechster(self):
+        for j in sorted(self._jobs.values(), key=lambda j: j["id"]):
+            if j["status"] == "wartend":
+                return j
+        return None
+
+    def _arbeiter(self) -> None:
+        while True:
+            with self._wecker:
+                while not self._ende and self._naechster() is None:
+                    self._wecker.wait(timeout=2)
+                if self._ende:
+                    return
+                job = self._naechster()
+                if job["id"] in self._abbruch:
+                    self._aendere(job, status="abgebrochen", meldung="Abgebrochen", beendet=_jetzt())
+                    continue
+            self._aendere(job, status="laeuft", meldung="Startet …", gestartet=_jetzt())
+            try:
+                ergebnis = getattr(self, "_job_" + job["art"])(job)
+                self._aendere(job, status="fertig", meldung="Fertig", anteil=1.0, ergebnis=ergebnis, beendet=_jetzt())
+            except Abgebrochen:
+                self._aendere(job, status="abgebrochen", meldung="Abgebrochen", beendet=_jetzt())
+            except Exception as e:
+                traceback.print_exc()
+                text = klartext_fehler(e)
+                self._protokoll(job, f"Fehler: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+                self._aendere(job, status="fehler", meldung=text, technik=f"{type(e).__name__}: {e}"[:2000], beendet=_jetzt())
+                self._auftrag_status(job, "zurueck", text)
+            finally:
+                with self._sperre:
+                    noch_ki = any(j["status"] == "wartend" and j["art"] == "kneten" for j in self._jobs.values())
+                if not noch_ki and self.comfy.pid is not None:
+                    self.comfy.stoppen()   # GPU wieder freigeben
+
+    def _protokoll(self, job: dict, text: str) -> None:
+        """Technik-Text ins Protokoll (werkstatt/logs/knetomati.log), nicht in die Oberfläche."""
+        try:
+            logdir = self.werkstatt / "logs"
+            logdir.mkdir(parents=True, exist_ok=True)
+            with open(logdir / "knetomati.log", "a", encoding="utf-8") as f:
+                f.write(f"{_jetzt()} [{job['id']}] {text}\n")
+        except OSError:
+            pass
+
+    def _soll_abbrechen(self, job: dict) -> bool:
+        return job["id"] in self._abbruch or self._ende
+
+    def _fortschritt(self, job: dict, von: float, bis: float):
+        def cb(text: str, anteil: float):
+            self._aendere(job, meldung=text, anteil=round(von + (bis - von) * anteil, 3))
+        return cb
+
+    def _auftrag_status(self, job: dict, status: str, notiz: str = "") -> None:
+        d = job["daten"]
+        if d.get("auftrag") and d.get("projekt"):
+            try:
+                _dienste().auftraege.status_setzen(d["projekt"], d["auftrag"], status, notiz)
+            except Exception:
+                pass
+
+    # ---------- Jobarten ----------
+    def _job_reduzieren(self, job):
+        d = job["daten"]
+        self._aendere(job, meldung="Dreiecke werden reduziert …", anteil=0.1)
+        return blender.reduzieren(d["glb_ein"], d["glb_aus"], d["ziel_dreiecke"], d.get("oben", "+Y"))
+
+    def _job_anpassen(self, job):
+        d = job["daten"]
+        self._aendere(job, meldung="Maße werden angepasst …", anteil=0.1)
+        return blender.anpassen(d["glb_ein"], d["glb_aus"], d.get("masse", []), d.get("oben", "+Y"), d.get("einheit", "m"))
+
+    def _job_vorschau(self, job):
+        d = job["daten"]
+        self._aendere(job, meldung="Vorschau wird gerendert …", anteil=0.1)
+        dateien = blender.vorschau(d["glb"], d["ziel_prefix"], tuple(d.get("winkel", (30, 150))), d.get("oben", "+Y"))
+        return {"dateien": [str(p) for p in dateien]}
+
+    def _warte_auf_gpu(self, job: dict) -> None:
+        while True:
+            if self._soll_abbrechen(job):
+                raise Abgebrochen("Abgebrochen")
+            fremd = gpu.fremde_prozesse([self.comfy.pid] if self.comfy.pid else [], FREMD_MB)
+            if not fremd:
+                return
+            namen = ", ".join(f"{p['name'].rsplit('/', 1)[-1]} ({p['mb']} MB)" for p in fremd)
+            self._aendere(job, status="wartet_gpu", meldung=f"GPU belegt durch: {namen}. Wartet …")
+            time.sleep(GPU_WARTE_S)
+            if job["status"] == "wartet_gpu":
+                self._aendere(job, status="laeuft")
+
+    @staticmethod
+    def _eingabebild(ds, d: dict, mj: dict):
+        """Reihenfolge: daten["bild"] -> modell.json „eingabe“ (Dateiname in quellen/) -> letzter
+        quellen.json-Eintrag mit art „ki_eingabe“."""
+        if d.get("bild"):
+            return Path(d["bild"])
+        qdir = ds.projekte.modell_pfad(d["projekt"], d["bereich"], d["modell"]) / "quellen"
+        if mj.get("eingabe"):
+            return qdir / mj["eingabe"]
+        try:
+            eintraege = json.loads((qdir / "quellen.json").read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        for e in reversed(eintraege):
+            if e.get("art") == "ki_eingabe":
+                return qdir / e["datei"]
+        return None
+
+    def _job_kneten(self, job):
+        d = job["daten"]
+        ds = _dienste()
+        projekt, bereich, modell = d["projekt"], d["bereich"], d["modell"]
+        try:
+            mj = ds.projekte.modell_lade(projekt, bereich, modell) or {}
+        except Exception:
+            mj = {}
+        einst = mj.get("einstellungen") or {}
+        aufl = int(d.get("aufloesung") or einst.get("aufloesung") or STANDARD_AUFLOESUNG)
+        seed = int(d.get("seed", 42))
+        varianten = max(1, int(d.get("varianten") or einst.get("varianten") or 1))
+        masse = d.get("masse") or []
+        ziel_tris = d.get("max_dreiecke") or einst.get("max_dreiecke")
+        if not ziel_tris:
+            try:
+                ziel_tris = ds.projekte.budget(projekt, bereich)
+            except Exception:
+                ziel_tris = None
+        ziel_tris = int(ziel_tris or STANDARD_DREIECKE)
+        bild = self._eingabebild(ds, d, mj)
+        oben = d.get("oben") or ds.projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
+        if bild is None or not bild.is_file():
+            raise FileNotFoundError(f"Eingabebild fehlt: {bild}")
+
+        self._auftrag_status(job, "in_arbeit")
+        self._warte_auf_gpu(job)
+        ergebnisse = []
+        for i in range(varianten):   # Prototyp: Varianten = nur anderer Seed, je eine eigene Version
+            von, bis = i / varianten, (i + 1) / varianten
+            ergebnisse.append(self._eine_variante(job, ds, d, bild, seed + i, aufl, ziel_tris, masse, oben, von, bis))
+        self.comfy.freigeben()   # Modelle aus der GPU entladen
+        letzte = dict(ergebnisse[-1])
+        self._auftrag_status(job, "abnahme", "Version " + ", ".join(f"v{e['version']}" for e in ergebnisse) + " zur Abnahme bereit")
+        try:   # Modellstatus im Baum mitziehen
+            ds.projekte.modell_speichern(d["projekt"], d["bereich"], d["modell"], {"status": "abnahme"})
+        except Exception:  # noqa: BLE001
+            pass
+        letzte["versionen"] = [e["version"] for e in ergebnisse]
+        return letzte
+
+    def _eine_variante(self, job, ds, d, bild, seed, aufl, ziel_tris, masse, oben, von, bis) -> dict:
+        projekt, bereich, modell = d["projekt"], d["bereich"], d["modell"]
+        def stufe(x):
+            return round(von + (bis - von) * x, 3)
+        n, vdir = ds.projekte.neue_version(projekt, bereich, modell)
+        tmp = self.dir / (f"{job['id']}_tmp{n}")
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            if not self.comfy.laeuft():
+                self._aendere(job, meldung="KI-Motor startet …", anteil=stufe(0.02))
+                self.comfy.starten()
+            roh = tmp / "roh.glb"
+            aufl_ist, rueckfall = aufl, []
+            if aufl > 512:   # Vorab prüfen, ob die Zahl aktiver Voxel in den Grafikspeicher passt
+                self._aendere(job, meldung="Prüfe, ob das Motiv in den Grafikspeicher passt …", anteil=stufe(0.04))
+                try:
+                    zahlen = self.comfy.sonde(bild, sonde_stufen(aufl), seed, lambda: self._soll_abbrechen(job))
+                except Abgebrochen:
+                    raise
+                except Exception as e:  # noqa: BLE001 – Vorprüfung ist nur Zusatz
+                    self._protokoll(job, f"Vorprüfung fehlgeschlagen: {e}")
+                    zahlen = {}
+                if zahlen:
+                    aufl_ist, grund = waehle_stufe(aufl, zahlen)
+                    self._protokoll(job, f"Vorprüfung aktive Voxel {zahlen} -> Stufe {aufl_ist}")
+                    if aufl_ist != aufl:
+                        rueckfall.append({"von": aufl, "auf": aufl_ist, "art": "voxel", "grund": grund})
+                        self._aendere(job, meldung=f"Motiv ist sehr detailreich – rechne mit Stufe {aufl_ist} …", anteil=stufe(0.05))
+            while True:
+                try:
+                    ki = self.comfy.bild_zu_3d(bild, roh, aufloesung=aufl_ist, seed=seed,
+                                               fortschritt=self._fortschritt(job, stufe(0.05), stufe(0.75)),
+                                               abbrechen=lambda: self._soll_abbrechen(job))
+                    break
+                except Abgebrochen:
+                    raise
+                except Exception as e:  # noqa: BLE001 – ComfyFehler (u. a. CUDA-OOM, Zeitgrenze) oder Verbindungsabbruch
+                    tiefer = naechste_stufe(aufl_ist)
+                    self._protokoll(job, f"Stufe {aufl_ist} fehlgeschlagen: {e}")
+                    if tiefer is None or not isinstance(e, (ComfyFehler, RuntimeError)):
+                        raise
+                    art = "zeit" if isinstance(e, ZeitgrenzeFehler) else "speicher"
+                    rueckfall.append({"von": aufl_ist, "auf": tiefer, "art": art, "grund": str(e)[:300]})
+                    self._aendere(job, meldung=f"Grafikspeicher reicht nicht – neuer Versuch mit Stufe {tiefer} …", anteil=stufe(0.05))
+                    if art == "zeit":   # ausgelagerter Lauf lässt sich nicht sauber unterbrechen: ComfyUI neu starten
+                        self.comfy.stoppen()
+                    else:
+                        try:
+                            self.comfy.freigeben()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    aufl_ist = tiefer
+                    if not self.comfy.laeuft():
+                        self.comfy.starten()
+            self.comfy.freigeben()
+            self._aendere(job, meldung="Maße werden angepasst …", anteil=stufe(0.78))
+            ang = blender.anpassen(roh, tmp / "angepasst.glb", masse, oben)
+            self._aendere(job, meldung=f"Reduziere auf {ziel_tris} Dreiecke …", anteil=stufe(0.85))
+            blender.reduzieren(tmp / "angepasst.glb", vdir / "modell.glb", ziel_tris, oben)
+            self._aendere(job, meldung="Vorschau wird gerendert …", anteil=stufe(0.93))
+            (vdir / "vorschau").mkdir(exist_ok=True)
+            blender.vorschau(vdir / "modell.glb", vdir / "vorschau" / "ansicht", oben=oben)
+            info = blender.messen(vdir / "modell.glb", oben)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        try:
+            eingabe = str(bild.relative_to(ds.projekte.modell_pfad(projekt, bereich, modell)))
+        except ValueError:
+            eingabe = bild.name
+        manifest = {
+            "modell": modell, "version": n, "quelle": "ki", "erstellt": _jetzt(), "eingaben": [eingabe],
+            "parameter": {"aufloesung": aufl_ist, "aufloesung_gewuenscht": aufl, "seed": seed, "max_dreiecke": ziel_tris, "dauer_s": ki["dauer_s"],
+                          "vram_spitze_mb": ki["vram_spitze_mb"], "skalierfaktor": ang.get("faktor")},
+            "dreiecke": info["dreiecke"], "masse_m": info["masse_m"], "materialien": info["materialien"],
+            "lizenz": {"art": "eigen", "hinweise": ["DINOv3-Lizenz (Meta) für Erzeugung genutzt"]},
+            "anweisung": d.get("anweisung") or "",
+            "hinweise": [h for h in [rueckfall_hinweis(aufl, aufl_ist, rueckfall)] if h] + list(ang.get("hinweise") or []),
+            "massanpassung": {"achsenfaktoren": ang.get("achsenfaktoren"), "einzeln": bool(ang.get("achsen_einzeln")),
+                              "verzerrt": bool(ang.get("verzerrt")), "gedreht_90": bool(ang.get("gedreht_90")),
+                              "hinweise": list(ang.get("hinweise") or [])},
+            "rueckfall": rueckfall,
+            "dateien": {"modell.glb": _sha256(vdir / "modell.glb")}, "status": "abnahme",
+        }
+        ds.versionen.manifest_schreiben(vdir, manifest)
+        return {"version": n, "pfad": str(vdir), "dreiecke": info["dreiecke"], "masse_m": info["masse_m"],
+                "dauer_s": ki["dauer_s"], "vram_spitze_mb": ki["vram_spitze_mb"],
+                "aufloesung": aufl_ist, "hinweis": " ".join(manifest["hinweise"]), "masse_verzerrt": manifest["massanpassung"]["verzerrt"]}

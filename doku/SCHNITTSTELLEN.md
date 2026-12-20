@@ -1,0 +1,192 @@
+# Knet-O-MatI – Schnittstellen für den Prototyp 1 (verbindlich für alle Worker)
+
+Stand 19.12.2026. Diese Datei ist der Vertrag zwischen den Workern. Wenn du eine Signatur ändern musst,
+schreib es in deinen Abschlussbericht und halte die alte Form am Leben (Alias), statt sie still zu ändern.
+
+## 0. Rahmen
+
+- Python 3.13. Umgebung: `"$KIW"/venv-app/bin/python`, nach `source ".../werkstatt/env.sh"`.
+  Pfade enthalten **Leerzeichen**: immer quoten.
+- Repo-Wurzel `programm/` (= PROG). Start: `python main.py`. Tests: `python -m pytest -q tests`.
+- Pakete vorhanden: PySide6 6.12 (mit QtWebEngine), Pillow, numpy, faster-whisper, sounddevice, pytest.
+  **Nichts weiter installieren.** Wenn etwas fehlt: im Bericht melden.
+- Sprache: Oberfläche, Meldungen, Kommentare, Docstrings auf **Deutsch**. Bezeichner deutsch oder englisch, aber einheitlich je Modul.
+- Leitfarbe Orange `#e8833a`, dunkles Theme (Werte siehe `planung/entwurf/oberflaeche.html`, `:root`).
+- Logo/Titel: „**K**net-O-Mat**I**“, K und I orange.
+- `core/` importiert **nie** PySide6. Langlaufendes (ComfyUI, Blender, Whisper) nie im GUI-Thread.
+- Keine Netzwerkzugriffe außer `127.0.0.1` (ComfyUI). Keine Telemetrie.
+- Vorlage für Muster und Stil: Cut-O-Mat unter `~/Claudeprojekte/cut-o-mat/cut-o-mat-app/` (nur lesen, Code darf kopiert/angepasst werden, er gehört Timo).
+
+## 1. Pfade und Einstellungen – `core/pfade.py` (W1)
+
+```python
+def werkstatt() -> Path        # Env KNETOMATI_WERKSTATT, sonst Env KIW, sonst ~/.local/share/knetomati
+def daten() -> Path            # werkstatt()/"daten"
+def projekte_dir() -> Path     # daten()/"projekte"
+def feedback_dir() -> Path     # daten()/"feedback"
+def jobs_dir() -> Path         # daten()/"jobs"
+def comfyui_dir() -> Path      # werkstatt()/"comfyui"
+def blender_bin() -> str       # Env KNETOMATI_BLENDER, sonst shutil.which("blender"), sonst ""
+```
+Tests setzen `KNETOMATI_WERKSTATT` auf ein tmp-Verzeichnis (Pflicht: echte Daten nie anfassen).
+
+## 2. Datenmodell auf der Platte (W1)
+
+```
+projekte/<projekt_id>/
+  projekt.toml                  # [projekt] name, engine ("godot"|"web"|"unreal"|"dateien"), spielordner (nur lesen, optional)
+                                # [einheiten] laenge="m", oben="+Y"   [budgets] <bereich> = max_dreiecke
+  eingang/
+  bereiche/<bereich_id>/<modell_id>/
+    modell.md                   # Kopf als YAML-artige Zeilen "schluessel: wert", dann freier Text
+    modell.json                 # {"id","name","bereich","status","masse":[...],"erstellt"}
+    quellen/<datei> + quellen/quellen.json   # [{datei, art, einheit, herkunft, lizenz, sha256, original, importiert}]
+    versionen/v<n>/
+      modell.glb
+      manifest.json             # siehe unten
+      bericht.md
+      markierungen.json         # [{nr, text, punkt:[x,y,z], kamera:{pos:[..], ziel:[..]}, erledigt:false}]
+      vorschau/*.png
+  auftraege/<YYYY-MM-DD>_<auftrag_id>/
+    auftrag.md                  # menschlich lesbar, Abschnitte "## Was", "## Maße", "## Vorgaben", "## Lieferung"
+    auftrag.json                # maschinenlesbar, Quelle der Wahrheit für Status
+    anhaenge/
+  lieferungen/<modell_id>_v<n>/ # eingefroren: modell.glb, manifest.json, bericht.md, vorschau/, pruefsummen.sha256
+  wissen/
+  CREDITS.md
+```
+IDs: klein, `a-z0-9_`, aus Namen erzeugt (`slug()`), Umlaute → ae/oe/ue/ss.
+Schreiben immer atomar (tmp-Datei + `os.replace`).
+
+### auftrag.json
+```json
+{"id":"solarfeld","titel":"Solarfeld","projekt":"mein_spiel","bereich":"gebaeude","modell":"solarfeld",
+ "status":"eingang|freigegeben|in_arbeit|abnahme|bereitgestellt|zurueck|verworfen",
+ "weg":"ki|skript|hand|fremd","absender":"timo|<session>","erstellt":"ISO","nacht":false,
+ "masse":[{"was":"hoehe|laenge|breite|tiefe|grundriss","wert":8.0,"wert2":null,"einheit":"m|cm|mm","art":"genau|hoechstens|mindestens|bereich"}],
+ "max_dreiecke":8000,"beschreibung":"…","anhaenge":["skizze.png"]}
+```
+`auftrag.md` wird aus dem JSON erzeugt (und umgekehrt: Wenn ein Mensch/KI nur eine .md mit Kopfzeilen ablegt, liest
+`auftraege.einlesen()` sie und erzeugt das JSON).
+
+### manifest.json (Version)
+```json
+{"modell":"wikinger_axt","version":1,"quelle":"ki|skript|hand|fremd","erstellt":"ISO",
+ "eingaben":["quellen/axt.png"],"parameter":{"aufloesung":1024,"seed":42},
+ "dreiecke":8000,"masse_m":[0.15,0.90,0.88],"materialien":["Material_0"],
+ "lizenz":{"art":"eigen","hinweise":["DINOv3-Lizenz (Meta) für Erzeugung genutzt"]},
+ "dateien":{"modell.glb":"<sha256>"},"status":"neu|abnahme|abgenommen|zurueck"}
+```
+
+## 3. Kern-Dienste – `core/dienste/*.py` (W1), reine Funktionen/Klassen ohne GUI
+
+```python
+# projekte.py
+liste() -> list[dict]                                   # [{id,name,engine}]
+anlegen(name, engine, spielordner=None) -> dict
+lade(projekt_id) -> dict                                # projekt.toml als dict
+baum(projekt_id) -> dict                                # {bereiche:[{id,name,modelle:[{id,name,status,versionen:[n…]}]}]}
+bereich_anlegen(projekt_id, name) -> str
+modell_anlegen(projekt_id, bereich_id, name) -> str
+modell_pfad(projekt_id, bereich_id, modell_id) -> Path
+neue_version(projekt_id, bereich_id, modell_id) -> tuple[int, Path]   # legt versionen/v<n>/ an
+version_pfad(projekt_id, bereich_id, modell_id, n) -> Path
+
+# auftraege.py
+liste(projekt_id, status=None) -> list[dict]
+anlegen(projekt_id, daten: dict) -> dict                # schreibt json+md, status "eingang"
+lade(projekt_id, auftrag_id) -> dict
+markdown(projekt_id, auftrag_id) -> str
+status_setzen(projekt_id, auftrag_id, status, notiz="") -> dict
+einlesen(projekt_id) -> int                             # fremd abgelegte .md übernehmen
+
+# import_dateien.py
+ART = ["referenz","ki_eingabe","vorlage","rohform","textur","fremd_asset"]
+vorschlag(pfad) -> dict                                 # {art, einheit, hinweis} nach Dateiendung (STL → einheit "mm", Hinweis)
+importieren(projekt_id, bereich_id, modell_id, pfad, art, einheit=None, herkunft="eigen", lizenz="eigen") -> dict
+                                                        # KOPIERT nach quellen/, sha256, quellen.json; Original bleibt
+
+# bestand.py
+scannen(projekt_id) -> list[dict]                       # GLB im spielordner (nur lesen): {pfad, groesse}
+uebernehmen(projekt_id, bereich_id, pfad) -> dict       # kopiert als neues Modell, Version v0, status "uebernommen"
+
+# versionen.py
+manifest_schreiben(version_dir, daten) ; manifest_lesen(version_dir) -> dict
+markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera) -> dict
+pruefliste(projekt_id, auftrag_or_None, version_dir) -> list[dict]   # [{punkt, ok:bool|None, text}]
+                                                        # prüft: GLB vorhanden, Dreiecke ≤ Budget, Maße laut Auftrag (Toleranz 2 %), Lizenz gesetzt
+
+# lieferung.py
+bereitstellen(projekt_id, bereich_id, modell_id, n) -> Path   # nur wenn manifest.status == "abgenommen"
+liste(projekt_id) -> list[dict]
+
+# feedback.py (lokal, Vorbild Cut-O-Mat core/services/feedback.py, aber OHNE Cloud: Ordner feedback_dir())
+senden(art, text, screenshot_png: bytes|None, protokoll: str) -> str   # legt feedback/<zeit>_<id>/ an (text.md, meta.json, bild.png)
+liste(status=None) -> list[dict] ; holen(id) -> dict ; status_setzen(id, status, antwort="")
+
+# glb.py (stdlib, kein Blender nötig)
+info(pfad) -> dict      # {dreiecke, vertices, materialien:[..], bbox_min, bbox_max, masse:[x,y,z]} aus GLB-JSON/Accessoren
+```
+
+## 4. Motoren – `core/motoren/*.py` und `werkzeuge/blender/*.py` (W2)
+
+```python
+# gpu.py
+status() -> dict        # {belegt_mb, gesamt_mb, prozesse:[{pid,name,mb}], frei:bool}  via nvidia-smi; ohne GPU: {"verfuegbar":False}
+
+# comfyui.py
+class ComfyUI:
+    def __init__(self, werkstatt: Path, port=8188)
+    def starten(self, timeout=120) -> None              # Popen, eigene Prozessgruppe, Log werkstatt/logs/comfyui.log, wartet auf /system_stats
+    def laeuft(self) -> bool
+    def stoppen(self) -> None
+    def freigeben(self) -> None                         # POST /free unload_models+free_memory
+    def bild_zu_3d(self, bild: Path, ziel_glb: Path, aufloesung=1024, seed=42, dreiecke=300000,
+                   fortschritt=None, abbrechen=None) -> dict   # Graph wie werkstatt/skripte/testlauf.py (mit Remesh);
+                                                        # fortschritt(text:str, anteil:float); Ergebnis {dauer_s, vram_spitze_mb, datei}
+    def freistellen(self, bild: Path, ziel_png: Path) -> Path   # BiRefNet → PNG mit Alpha
+
+# blender.py
+def ausfuehren(skript: str, *args, timeout=600) -> dict      # blender -b --python werkzeuge/blender/<skript> -- args; liest letzte Zeile "ERGEBNIS {json}"
+def vorschau(glb, ziel_prefix, winkel=(30,150)) -> list[Path]
+def reduzieren(glb_ein, glb_aus, ziel_dreiecke) -> dict
+def anpassen(glb_ein, glb_aus, masse: list[dict], oben="+Y", einheit="m") -> dict   # skalieren nach Auftrags-Maßen, Ursprung unten mittig
+def messen(glb) -> dict
+
+# diktat.py
+class Diktat:   # faster-whisper "small", CPU int8, Sprache de; Modell lädt beim ersten Gebrauch nach HF_HOME
+    def start(self) -> None ; def stop(self) -> str      # Aufnahme über sounddevice 16 kHz mono
+    def verfuegbar(self) -> tuple[bool, str]
+
+# warteschlange.py  (Thread-basiert, ohne Qt; GUI verbindet per Callback → queued Signal)
+class Warteschlange:
+    def __init__(self, werkstatt: Path, beobachter=None)  # beobachter(ereignis: dict)
+    def einreihen(self, art: str, daten: dict) -> str     # art: "kneten"|"reduzieren"|"anpassen"|"vorschau"; schreibt jobs/<id>.json
+    def liste(self) -> list[dict] ; def abbrechen(self, job_id)
+    # "kneten": daten={projekt,bereich,modell,bild,aufloesung,max_dreiecke,masse}
+    #   → neue_version → bild_zu_3d → anpassen (Maße) → reduzieren → vorschau → manifest (status "abnahme") → Auftrag status "abnahme"
+    # GPU-Schutz: vor KI-Job gpu.status(); fremde Prozesse > 2 GB → Job wartet mit Meldung statt zu starten
+```
+Blender-Skripte drucken als letzte Zeile `ERGEBNIS {json}`. Remesh/Decimate-Erkenntnisse: siehe `planung/technik/phase0_ergebnis.md`.
+
+## 5. Oberfläche – `app/` (W3)
+
+- `main.py` (PROG-Wurzel): QApplication, Theme, `app.hauptfenster.Hauptfenster`; Option `--offscreen-test` (Fenster bauen, alle Ansichten einmal zeigen, Screenshot je Ansicht nach `/tmp/knetomati_<ansicht>.png`, beenden).
+- Aufbau exakt wie Entwurf `planung/entwurf/oberflaeche.html`: Kopfzeile, linke Leiste (Aufträge, Werkstatt, 3D-Ansicht, Abnahme, Projekt & Dateien, Bibliothek, Wissen, Chat später), Projektbaum, Fußzeile Warteschlange.
+- `app/ui/diktat_knopf.py`: `DiktatKnopf(ziel_widget)` 🎤 neben jedem Textfeld; nutzt `core.motoren.diktat` im Thread; fehlt Mikrofon → Tooltip, kein Absturz.
+- `app/ansicht3d/`: `Ansicht3D(QWidget)` mit QWebEngineView, lädt `web/index.html` (three.js lokal, keine CDN), Methoden `laden(glb_pfad)`, `modus(textur|draht|ohne_farbe)`, Markier-Modus: Klick auf Modell → Raycast → Signal `markiert(punkt, kamera)`; vorhandene Markierungen anzeigen. Fallback wenn WebGL fehlt: Vorschau-PNG anzeigen.
+- Import-Dialog, Neuer-Auftrag-Dialog (mit Maßen), Feedback-Dialog (Screenshot des Fensters per `grab()`), Abnahme mit Prüfliste und Knöpfen (Abnehmen nur in der GUI).
+- Werkstatt-Bildbearbeitung im Prototyp: anzeigen, zuschneiden, drehen/spiegeln, freistellen (über ComfyUI, falls läuft), Markierung mit Text. Mehr später.
+
+## 6. MCP-Server – `mcp_server.py` (W1)
+
+stdio JSON-RPC wie Cut-O-Mat `mcp_server.py` (eigene Umsetzung, kein mcp-Paket). Werkzeuge im Prototyp:
+`projekte`, `projekt_baum`, `auftraege`, `auftrag_anlegen`, `auftrag_lesen`, `modell_info`, `lieferungen`, `feedback_liste`, `feedback_holen`, `feedback_status`.
+Kein Werkzeug zum Abnehmen. Schreibt nur über `core/dienste`.
+
+## 7. Arbeitsregeln für alle Worker
+
+- Nur in deinen eigenen Ordnern schreiben (siehe Auftrag). Fremde Dateien lesen ist ok.
+- Kein `git commit`, kein `git push`, keine Installation, kein sudo, keine Änderungen außerhalb `programm/` (Ausnahme W2: darf ComfyUI starten/stoppen und `werkstatt/daten/_test/` beschreiben).
+- Tests mit `KNETOMATI_WERKSTATT=<tmp>`; echte Projekte unter `werkstatt/daten/projekte` nie verändern.
+- Am Ende: kurzer Bericht (was gebaut, wie getestet mit Ausgabe, was offen, Abweichungen von dieser Datei).
