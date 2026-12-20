@@ -22,7 +22,7 @@ class BibliothekAnsicht(QWidget):
         self.suche.setPlaceholderText("Suchen: „Kiste“, „Zaun“ …")
         self.suche.setFixedWidth(240)
         self.lizenz = QComboBox()
-        self.lizenz.addItems(["Alle Lizenzen", "nur CC0", "CC0 + CC-BY", "nur eigene"])
+        self.lizenz.addItems(["Alle Lizenzen", "nur CC0", "CC0 + CC-BY", "nur eigene", "ohne NC/ND (Spiele)", "mit Warnung"])
         l.addWidget(zeile(h2("Bibliothek & fremde Assets"), "|", self.suche, self.lizenz,
                           knopf("⬇ Importieren …", klick=self._importieren)))
         sc = QScrollArea()
@@ -62,7 +62,11 @@ class BibliothekAnsicht(QWidget):
             lic = (man.get("lizenz") or {}).get("art", "unbekannt")
             if such and such not in m["name"].lower():
                 continue
+            lic = kern.wert("lizenzen.normal", lic, standard=lic)
+            stufe = (kern.wert("lizenzen.info", lic, standard={}) or {}).get("stufe", "warnung")
             if lf == 1 and lic != "CC0" or lf == 2 and lic not in ("CC0", "CC-BY") or lf == 3 and lic != "eigen":
+                continue
+            if lf == 4 and ("NC" in lic or "ND" in lic or stufe == "warnung") or lf == 5 and stufe != "warnung":
                 continue
             eintraege.append((m["name"], lic, n, vd))
         for i, (name, lic, n, vd) in enumerate(eintraege):

@@ -27,6 +27,19 @@ def _finde(projekt_id: str, auftrag_id: str) -> Path:
     raise FileNotFoundError(f"Auftrag nicht gefunden: {auftrag_id}")
 
 
+def plaetze_normal(v) -> list[str]:
+    """Materialplätze als saubere Liste: nimmt eine Liste oder Text „A, B und C“; ohne Doppelte, Reihenfolge bleibt."""
+    if not v:
+        return []
+    teile = re.split(r"\s*,\s*|\s+und\s+|;", v) if isinstance(v, str) else [str(x) for x in v]
+    out: list[str] = []
+    for t in teile:
+        t = t.strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
 def _zahl(v) -> str:
     return f"{v:g}" if isinstance(v, (int, float)) else str(v)
 
@@ -45,6 +58,8 @@ def _md(a: dict) -> str:
     z += ["", "## Vorgaben", ""]
     if a.get("max_dreiecke"):
         z.append(f"- max_dreiecke: {a['max_dreiecke']}")
+    if a.get("materialplaetze"):
+        z.append("- materialplaetze: " + ", ".join(a["materialplaetze"]))
     z += ["", "## Lieferung", ""]
     z.append("- anhaenge: " + ", ".join(a.get("anhaenge", [])) if a.get("anhaenge") else "")
     if a.get("notiz"):
@@ -90,7 +105,8 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
          "modell": daten.get("modell") or d.slug(titel), "status": "eingang", "weg": weg,
          "absender": daten.get("absender", "timo"), "erstellt": d.jetzt(),
          "nacht": bool(daten.get("nacht", False)), "masse": masse,
-         "max_dreiecke": daten.get("max_dreiecke"), "beschreibung": daten.get("beschreibung", ""),
+         "max_dreiecke": daten.get("max_dreiecke"), "materialplaetze": plaetze_normal(daten.get("materialplaetze")),
+         "beschreibung": daten.get("beschreibung", ""),
          "anhaenge": list(daten.get("anhaenge", []))}
     p = wurzel / f"{date.today().isoformat()}_{aid}"
     (p / "anhaenge").mkdir(parents=True, exist_ok=True)
@@ -174,6 +190,9 @@ def _parse_md(text: str, fallback_titel: str) -> dict:
         m = re.match(r"-?\s*max_dreiecke\s*:\s*(\d+)", zeile.strip())
         if m:
             daten["max_dreiecke"] = int(m.group(1))
+        m = re.match(r"-?\s*materialpl(?:ä|ae|a)tze\s*:\s*(.+)", zeile.strip(), re.I)
+        if m:
+            daten["materialplaetze"] = plaetze_normal(m.group(1))
     return daten
 
 
@@ -202,7 +221,7 @@ def einlesen(projekt_id: str) -> int:
                  "modell": daten.get("modell") or d.slug(daten["titel"]), "status": "eingang", "weg": weg,
                  "absender": daten.get("absender", "fremd"), "erstellt": d.jetzt(),
                  "nacht": daten["nacht"], "masse": daten["masse"], "max_dreiecke": daten.get("max_dreiecke"),
-                 "beschreibung": daten["beschreibung"],
+                 "materialplaetze": daten.get("materialplaetze", []), "beschreibung": daten["beschreibung"],
                  "anhaenge": sorted(x.name for x in (p / "anhaenge").iterdir()) if (p / "anhaenge").is_dir() else []}
             d.schreiben(p / "auftrag_original.md", text)
             _speichern(p, a)

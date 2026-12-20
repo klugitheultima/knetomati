@@ -12,11 +12,12 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from core.dienste import lizenzen
 from . import blender, gpu
 from .comfyui import (STANDARD_AUFLOESUNG, Abgebrochen, ComfyFehler, ComfyUI, ZeitgrenzeFehler, klartext_fehler,
                       naechste_stufe, rueckfall_hinweis, sonde_stufen, waehle_stufe)
 
-ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau")
+ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau", "materialien")
 GPU_WARTE_S = 5
 STANDARD_DREIECKE = 50000
 FREMD_MB = 2048
@@ -27,6 +28,16 @@ def _dienste():
     from types import SimpleNamespace
     from core.dienste import auftraege, projekte, versionen
     return SimpleNamespace(projekte=projekte, versionen=versionen, auftraege=auftraege)
+
+
+def _glb_materialien(pfad: Path) -> list[str]:
+    from core.dienste import glb
+    return glb.info(pfad)["materialien"]
+
+
+def _dienste_datei():
+    from core.dienste import _datei
+    return _datei
 
 
 def _jetzt() -> str:
@@ -203,6 +214,62 @@ class Warteschlange:
         dateien = blender.vorschau(d["glb"], d["ziel_prefix"], tuple(d.get("winkel", (30, 150))), d.get("oben", "+Y"))
         return {"dateien": [str(p) for p in dateien]}
 
+    def _job_materialien(self, job):
+        """Materialplätze auf eine vorhandene Version anwenden (neue Version, Blender, keine GPU)."""
+        from core.dienste import materialien
+        d = job["daten"]
+        self._aendere(job, meldung="Materialien werden zugeordnet …", anteil=0.1)
+        erg = materialien.materialien_anwenden(d["projekt"], d["bereich"], d["modell"], int(d["version"]),
+                                               list(d["plaetze"]), d.get("optionen"))
+        try:   # Modellstatus im Baum mitziehen
+            _dienste().projekte.modell_speichern(d["projekt"], d["bereich"], d["modell"], {"status": "abnahme"})
+        except Exception:  # noqa: BLE001
+            pass
+        return {"version": erg["version"], "pfad": erg["pfad"], "warnungen": erg["warnungen"],
+                "plaetze": erg["plaetze"], "anteile": {z["platz"]: z["anteil"] for z in erg["zuordnung"]}}
+
+    def _plaetze_der_kette(self, ds, d: dict) -> list[str]:
+        """Materialplätze für die Kneten-Kette: `daten["materialplaetze"]`, sonst aus dem Auftrag (Feld oder Freitext)."""
+        if d.get("materialplaetze"):
+            return [str(p) for p in d["materialplaetze"]]
+        if not d.get("auftrag"):
+            return []
+        try:
+            from core.dienste import materialien
+            return materialien.plaetze_aus_auftrag(ds.auftraege.lade(d["projekt"], d["auftrag"]))
+        except Exception:  # noqa: BLE001 – ohne lesbaren Auftrag eben keine Materialien
+            return []
+
+    def _materialschritt(self, job, ds, d: dict, vdir: Path, tmp: Path, oben: str, plaetze: list[str]) -> dict:
+        """Materialien direkt auf vdir/modell.glb (keine Extra-Version). Gibt Manifest-Felder zurück.
+
+        Scheitert der Schritt, bleibt die Version ohne Materialien; Warnung ins Manifest und ins Protokoll."""
+        from core.dienste import materialien
+        n = int(vdir.name.lstrip("v") or 0)
+        try:
+            erg = materialien.anwenden_auf_datei(d["projekt"], vdir / "modell.glb", tmp / "materialien.glb", plaetze, d.get("material_optionen"),
+                                                 oben=oben)
+            farben = vdir / materialien.QUELLE_DATEI   # Kopie mit Vertexfarben für „Diese Fläche = …“
+            shutil.copy2(vdir / "modell.glb", farben)
+            os.replace(tmp / "materialien.glb", vdir / "modell.glb")
+            namen = _glb_materialien(vdir / "modell.glb")
+            felder = materialien.manifest_felder(erg, plaetze, n, namen, materialien.QUELLE_DATEI)
+            _dienste_datei().json_schreiben(vdir / "materialzuordnung.json", {
+                "version": n, "quelle_version": n, "plaetze": plaetze, "zuordnung": erg["zuordnung"], "cluster": erg["cluster"],
+                "warnungen": erg["warnungen"], "geglaettet": erg["geglaettet"], "bereiche": erg["bereiche"]})
+            try:
+                materialien.katalog_ergaenzen(d["projekt"], erg, f"auftrag {d['modell']} v{n}")
+            except Exception as e:  # noqa: BLE001 – Lernen ist Beigabe
+                self._protokoll(job, f"Katalog ergänzen fehlgeschlagen: {e}")
+            if felder["materialzuordnung"]["warnungen"]:
+                self._protokoll(job, "Materialwarnungen: " + " | ".join(felder["materialzuordnung"]["warnungen"]))
+            return felder
+        except Exception as e:  # noqa: BLE001 – Kneten darf daran nicht scheitern
+            self._protokoll(job, f"Materialschritt fehlgeschlagen: {type(e).__name__}: {e}")
+            text = f"Materialien nicht angewendet: {klartext_fehler(e)}"
+            return {"materialzuordnung": {"quelle_version": n, "plaetze": plaetze, "anteile": {}, "nicht_gefunden": list(plaetze),
+                                          "umfaerbbar": {}, "warnungen": [text], "fehler": True}}
+
     def _warte_auf_gpu(self, job: dict) -> None:
         while True:
             if self._soll_abbrechen(job):
@@ -334,6 +401,11 @@ class Warteschlange:
             ang = blender.anpassen(roh, tmp / "angepasst.glb", masse, oben)
             self._aendere(job, meldung=f"Reduziere auf {ziel_tris} Dreiecke …", anteil=stufe(0.85))
             blender.reduzieren(tmp / "angepasst.glb", vdir / "modell.glb", ziel_tris, oben)
+            plaetze = self._plaetze_der_kette(ds, d)
+            material_felder: dict = {}
+            if plaetze:   # nach reduzieren, vor vorschau (reduzieren/anpassen schreiben keine extras)
+                self._aendere(job, meldung="Materialien werden zugeordnet …", anteil=stufe(0.89))
+                material_felder = self._materialschritt(job, ds, d, vdir, tmp, oben, plaetze)
             self._aendere(job, meldung="Vorschau wird gerendert …", anteil=stufe(0.93))
             (vdir / "vorschau").mkdir(exist_ok=True)
             blender.vorschau(vdir / "modell.glb", vdir / "vorschau" / "ansicht", oben=oben)
@@ -350,7 +422,8 @@ class Warteschlange:
             "parameter": {"aufloesung": aufl_ist, "aufloesung_gewuenscht": aufl, "seed": seed, "max_dreiecke": ziel_tris, "dauer_s": ki["dauer_s"],
                           "vram_spitze_mb": ki["vram_spitze_mb"], "skalierfaktor": ang.get("faktor")},
             "dreiecke": info["dreiecke"], "masse_m": info["masse_m"], "materialien": info["materialien"],
-            "lizenz": {"art": "eigen", "hinweise": ["DINOv3-Lizenz (Meta) für Erzeugung genutzt"]},
+            "lizenz": lizenzen.fuer_version(ds.projekte.modell_pfad(projekt, bereich, modell), [eingabe],
+                                            ["DINOv3-Lizenz (Meta) für Erzeugung genutzt"]),
             "anweisung": d.get("anweisung") or "",
             "hinweise": [h for h in [rueckfall_hinweis(aufl, aufl_ist, rueckfall)] if h] + list(ang.get("hinweise") or []),
             "massanpassung": {"achsenfaktoren": ang.get("achsenfaktoren"), "einzeln": bool(ang.get("achsen_einzeln")),
@@ -359,6 +432,10 @@ class Warteschlange:
             "rueckfall": rueckfall,
             "dateien": {"modell.glb": _sha256(vdir / "modell.glb")}, "status": "abnahme",
         }
+        if material_felder:
+            manifest.update(material_felder)
+            if material_felder["materialzuordnung"].get("fehler"):   # nur der Ausfall gehört in die Hinweise, nicht jede Warnung
+                manifest["hinweise"] += list(material_felder["materialzuordnung"]["warnungen"])
         ds.versionen.manifest_schreiben(vdir, manifest)
         return {"version": n, "pfad": str(vdir), "dreiecke": info["dreiecke"], "masse_m": info["masse_m"],
                 "dauer_s": ki["dauer_s"], "vram_spitze_mb": ki["vram_spitze_mb"],

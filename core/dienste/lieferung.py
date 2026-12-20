@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 from core.dienste import _datei as d
-from core.dienste import auftraege, projekte, versionen
+from core.dienste import auftraege, lizenzen, projekte, versionen
 
 
 def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> Path:
@@ -33,9 +33,21 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
         if a.get("modell") == modell_id and a.get("status") == "abnahme":
             auftraege.status_setzen(projekt_id, a["id"], "bereitgestellt", f"Lieferung {ziel.name}")
     credits = projekte.projekt_pfad(projekt_id) / "CREDITS.md"
-    lic = man.get("lizenz", {})
-    zusatz = f"- {modell_id} v{n}: Lizenz {lic.get('art', '?')}" + \
-        ("; " + "; ".join(lic.get("hinweise", [])) if lic.get("hinweise") else "") + "\n"
+    lic = man.get("lizenz") or {}
+    z = lizenzen.zusammenfassung(lic, projekte.modell_pfad(projekt_id, bereich_id, modell_id))
+    zusatz = f"- {modell_id} v{n}: Lizenz {z['eintraege'][0]['art']} ({z['eintraege'][0]['kurz']})\n"
+    if lic.get("urheber"):
+        zusatz += f"  - Urheber: {lic['urheber']}\n"
+    if lic.get("quelle_url"):
+        zusatz += f"  - Quelle: {lic['quelle_url']}\n"
+    for h in lic.get("hinweise") or []:
+        zusatz += f"  - Hinweis: {h}\n"
+    for q in lizenzen.aus_quellen(projekte.modell_pfad(projekt_id, bereich_id, modell_id)):
+        zusatz += (f"  - Quelldatei {q['datei']}: {q['art']}" + (f", Urheber {q['urheber']}" if q["urheber"] else "")
+                   + (f", Quelle {q['quelle_url']}" if q["quelle_url"] else "") + "\n")
+    if z["stufe"] != "ok":
+        zusatz += "  - ACHTUNG, bitte beachten:\n" + "\n".join(
+            f"    - {i['text']}" for i in z["eintraege"] if i["stufe"] != "ok") + "\n"
     alt = credits.read_text(encoding="utf-8") if credits.is_file() else "# Credits\n\n"
     if zusatz not in alt:
         d.schreiben(credits, alt + zusatz)

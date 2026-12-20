@@ -13,8 +13,9 @@ QUALITAET = {"schnell": 512, "entwurf": 512, "gut": 1024, "standard": 1024, "fei
 
 
 def schnell_auftrag(bild, anweisung: str = "", projekt_name: str = "Schnelltests", qualitaet=None,
-                    max_dreiecke=None, masse=None) -> dict:
-    """qualitaet: "schnell" (512) | "gut" (1024, Standard) | Zahl; masse: [{was, wert, wert2, einheit, art}]."""
+                    max_dreiecke=None, masse=None, materialplaetze=None) -> dict:
+    """qualitaet: "schnell" (512) | "gut" (1024, Standard) | Zahl; masse: [{was, wert, wert2, einheit, art}];
+    materialplaetze: Liste benannter Plätze (z. B. ["Concrete", "Team"]) oder Text „A, B“."""
     bild = Path(bild).expanduser()
     if not bild.is_file():
         raise FileNotFoundError(f"Bild nicht gefunden: {bild}")
@@ -26,7 +27,8 @@ def schnell_auftrag(bild, anweisung: str = "", projekt_name: str = "Schnelltests
     import_dateien.importieren(pid, bereich, modell, bild, "ki_eingabe")
     a = auftraege.anlegen(pid, {"titel": bild.stem, "bereich": bereich, "modell": modell, "weg": "ki",
                                 "beschreibung": anweisung, "masse": list(masse or []),
-                                "max_dreiecke": int(max_dreiecke) if max_dreiecke else None})
+                                "max_dreiecke": int(max_dreiecke) if max_dreiecke else None,
+                                "materialplaetze": auftraege.plaetze_normal(materialplaetze)})
     adir = auftraege._finde(pid, a["id"]) / "anhaenge"
     d.kopieren(bild, adir / bild.name)
     auftraege.aendern(pid, a["id"], anhaenge=[bild.name])

@@ -46,6 +46,11 @@ def main(argv=None) -> int:
     app.setApplicationName("Knet-O-MatI")
     from app import theme
     app.setStyleSheet(theme.qss())
+    from PySide6.QtGui import QColor, QPalette
+    pal = app.palette()                 # kein Standard-Blau als Markierung (z. B. Baum-Rand links)
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(255, 138, 42, 90))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    app.setPalette(pal)
     from app.hauptfenster import Hauptfenster
     fenster = Hauptfenster(autostart=not test)
     if test:

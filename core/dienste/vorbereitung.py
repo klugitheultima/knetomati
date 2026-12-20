@@ -155,5 +155,11 @@ def version_bewerten(projekt: str, bereich: str, modell: str, version=None, auft
         status = versionen.manifest_lesen(vd).get("status")
     except FileNotFoundError:
         status = None
+    from core.dienste import lizenzen
+    try:
+        lz = lizenzen.zusammenfassung(versionen.manifest_lesen(vd).get("lizenz"), md)
+    except FileNotFoundError:
+        lz = lizenzen.zusammenfassung(None, md)
     return {"version": version, "auftrag": auftrag, "manifest_status": status, "pruefliste": pl,
+            "lizenz": {"stufe": lz["stufe"], "kurz": lz["kurz"], "hinweis": lz["text"]},
             "hinweis": "Abnehmen kann nur Timo in der App."}

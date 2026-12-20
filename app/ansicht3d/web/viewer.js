@@ -22,7 +22,7 @@ const szene = new THREE.Scene();
 const kamera = new THREE.PerspectiveCamera(40, 1, 0.01, 2000);
 kamera.position.set(1.6, 1.2, 2.2);
 let steuerung = null, modell = null, raster = null, mass = null, ring = null, ring2 = null;
-let modus = 'textur', markModus = false, marken = [];
+let modus = 'textur', markModus = false, waehlModus = false, marken = [], zielMarke = null;
 const strahl = new THREE.Raycaster();
 const originale = new Map();         // mesh -> Original-Material
 const lehm = new THREE.MeshStandardMaterial({ color: 0xb8b2a8, roughness: 0.9, metalness: 0 });
@@ -95,7 +95,13 @@ const api = {
   },
   leeren() { if (modell) { szene.remove(modell); modell = null; originale.clear(); } meldung(''); },
   modus(m) { modus = m; modusAnwenden(); },
-  markieren(an) { markModus = !!an; if (renderer) renderer.domElement.style.cursor = an ? 'crosshair' : 'grab'; },
+  markieren(an) { markModus = !!an; if (an) waehlModus = false; if (renderer) renderer.domElement.style.cursor = (markModus || waehlModus) ? 'crosshair' : 'grab'; },
+  // „Diese Fläche = …“: Klick meldet nur den Treffpunkt (Weltkoordinaten) an Python, setzt keine Markierung
+  waehlen(an) { waehlModus = !!an; if (an) markModus = false; if (renderer) renderer.domElement.style.cursor = (markModus || waehlModus) ? 'crosshair' : 'grab'; },
+  zielpunkt(p) { if (zielMarke) { zielMarke.el.remove(); zielMarke = null; }
+    if (!p) return;
+    const el = document.createElement('div'); el.className = 'm3d ziel'; el.innerHTML = '<b>◎</b>';
+    document.getElementById('marken').appendChild(el); zielMarke = { el, punkt: new THREE.Vector3(...p) }; },
   setzeMarkierungen(liste) { marken.forEach(m => m.el.remove()); marken = [];
     const host = document.getElementById('marken');
     (liste || []).forEach(m => {
@@ -125,13 +131,15 @@ let runter = null;
 if (renderer) {
   renderer.domElement.addEventListener('pointerdown', e => { runter = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', e => {
-    if (!runter || !markModus || !modell || e.button !== 0) return;
+    if (!runter || !(markModus || waehlModus) || !modell || e.button !== 0) return;
     if (Math.hypot(e.clientX - runter[0], e.clientY - runter[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
     const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     strahl.setFromCamera(nd, kamera);
     const t = strahl.intersectObject(modell, true);
-    if (t.length) sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),
+    if (!t.length) return;
+    if (waehlModus) { sende('flaecheGewaehlt', JSON.stringify({ punkt: t[0].point.toArray() })); return; }
+    sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),
       kamera: { pos: kamera.position.toArray(), ziel: steuerung.target.toArray() } }));
   });
 }
@@ -141,7 +149,7 @@ function schleife() {
   if (!renderer) return;
   steuerung.update(); renderer.render(szene, kamera);
   const w = window.innerWidth, h = window.innerHeight;
-  marken.forEach(m => { const p = m.punkt.clone().project(kamera);
+  [...marken, ...(zielMarke ? [zielMarke] : [])].forEach(m => { const p = m.punkt.clone().project(kamera);
     const sichtbar = p.z < 1; m.el.style.display = sichtbar ? 'flex' : 'none';
     m.el.style.left = ((p.x + 1) / 2 * w) + 'px'; m.el.style.top = ((1 - p.y) / 2 * h) + 'px'; });
 }

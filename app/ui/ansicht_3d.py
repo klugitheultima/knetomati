@@ -19,6 +19,7 @@ from app.ansicht3d import Ansicht3D
 from app.ui import entscheidung
 from app.ui.bausteine import h2, knopf, label, mit_mikro, rahmen, textfeld, zeile
 from app.ui.dialoge import _Dialog
+from app.ui.material_panel import MaterialAbschnitt
 from app.ui.panel_stil import (Abschnitt, AktionsKnopf, GrosserKnopf, SeitenPanel, ampel_zeile, banner, leeren,
                                trennlinie)
 
@@ -173,6 +174,13 @@ class Ansicht3DSeite(QWidget):
         s1.add(self.pruef)
         m.addWidget(s1)
         m.addWidget(trennlinie())
+
+        # M Materialien (nur sichtbar, wenn das Modell Materialplätze hat)
+        self.material = MaterialAbschnitt(kontext, self.ansicht, self._meld)
+        self.ansicht.flaeche_gewaehlt.connect(self.material.flaeche_gewaehlt)
+        m.addWidget(self.material)
+        self.material_linie = trennlinie()
+        m.addWidget(self.material_linie)
 
         # 2 Deine Wünsche
         s2 = Abschnitt("2", "Deine Wünsche", "Was soll anders werden? Markiere Stellen am Modell oder schreib es allgemein auf.")
@@ -339,6 +347,7 @@ class Ansicht3DSeite(QWidget):
             self.titel.setText("Kein Modell gewählt")
             self._fuelle_kv([("Wähle links im Baum ein Modell", "")])
             self._fuelle_pruefung([])
+            self._material_zeigen(None, leer=True)
             self.ansicht.leeren()
             self._versionsliste()
             self._zeige_wuensche([])
@@ -356,6 +365,7 @@ class Ansicht3DSeite(QWidget):
             self.titel.setText(mj.get("name", k.modell) + " · noch keine Version")
             self._fuelle_kv([("Status", "Noch nichts geknetet")])
             self._fuelle_pruefung([])
+            self._material_zeigen(None, leer=True)
             self.ansicht.leeren()
             self._zeige_wuensche([])
             self._anm_laden(None)
@@ -386,9 +396,15 @@ class Ansicht3DSeite(QWidget):
         self._fuelle_kv(zeilen)
         a = self._auftrag()
         self._fuelle_pruefung(kern.wert("versionen.pruefliste", k.projekt, a["id"] if a else None, vd, standard=[]))
+        self._material_zeigen(a)
         self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
         self._anm_laden(vd)
         self._entscheidung_zeigen()
+
+    def _material_zeigen(self, auftrag, leer=False):
+        k = self.kontext
+        args = (None,) * 5 if leer else (k.projekt, k.bereich, k.modell, k.version, auftrag)
+        self.material_linie.setVisible(bool(self.material.zeige(*args)))
 
     def _fuelle_kv(self, zeilen):
         leeren(self.kv)
@@ -629,6 +645,8 @@ class Ansicht3DSeite(QWidget):
             kern.rufe("versionen.manifest_aendern", vd, anmerkung=self.anmerkung.toPlainText().strip())
 
     def _markier_modus(self, an):
+        if an:
+            self.material.waehlen_aus()      # „Diese Fläche = …“ und „Markieren“ nie gleichzeitig
         self.ansicht.markier_modus(an)
 
     def _markiert(self, punkt, kamera):
@@ -762,6 +780,7 @@ class Ansicht3DSeite(QWidget):
         self._nachbearbeiten("anpassen", {"masse": masse}, "Größe festlegen: " + ", ".join(teile))
 
     def _job(self, e: dict):
+        self.material.job(e)
         job = e.get("job", {})
         info = self._ausstehend.get(job.get("id"))
         if not info or job.get("status") not in ("fertig", "fehler", "abgebrochen"):

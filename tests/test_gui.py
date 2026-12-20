@@ -894,3 +894,116 @@ def test_logo_hat_serifen_i():
     stamm = w._i.intersected(w._schnitt(r.center().x() - 0.5)).boundingRect()
     assert r.width() > stamm.width() * 1.3 + 4 or r.width() > 9      # breiter als der Stamm: Querstriche oben und unten
     assert w.width() >= int(r.right()) + 56 - 1
+
+
+# ---------------------------------------------------------------- MAT3: Materialien in der 3D-Ansicht
+def _echte_schlange(tmp_path):
+    from core.motoren.warteschlange import Warteschlange
+    return lambda beobachter: Warteschlange(tmp_path / "werkstatt", beobachter=beobachter)
+
+
+def test_3d_materialliste_zeigen_und_flaeche_lernen(ws):
+    """Ganzer Ablauf offscreen mit echter Warteschlange und Blender: zuordnen, Liste, Materialien zeigen, Fläche lernen."""
+    from core.dienste import auftraege, materialien, projekte, versionen
+    from core.motoren import blender
+    if not blender.blender_bin():
+        pytest.skip("Blender nicht gefunden")
+    from app.hauptfenster import Hauptfenster
+    from tests.test_materialien import FARBEN, _glb_quader
+    plaetze = ["Concrete", "SteelDark", "Hazard", "Team", "Light"]
+    p = projekte.anlegen("Testprojekt", "godot")["id"]
+    b = projekte.bereich_anlegen(p, "Tests")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = projekte.neue_version(p, b, m)
+    _glb_quader(vd / "modell.glb", list(FARBEN.values()))
+    versionen.manifest_schreiben(vd, {"modell": m, "version": n, "quelle": "ki", "dreiecke": 60, "masse_m": [9, 1, 1],
+                                      "materialien": ["Material_0"], "lizenz": {"art": "eigen", "hinweise": []}, "status": "abnahme"})
+    auftraege.anlegen(p, {"titel": "Anlage", "bereich": b, "modell": m, "materialplaetze": plaetze})
+    f = Hauptfenster(warteschlange_fabrik=_echte_schlange(ws), autostart=False)
+    f.resize(1500, 1180)
+    f.show()
+    try:
+        warte(sek=0.3)
+        k = f.kontext
+        k.setze_projekt(p)
+        k.aktualisieren()
+        k.waehle(b, m, n)
+        f.zeige("ansicht")
+        s = f.seiten["ansicht"]
+        mat = s.material
+        warte(sek=0.3)
+        # 1) Plätze verlangt, Materialien noch nicht angewendet: Abschnitt da, Knopf „zuordnen“
+        assert mat.isVisibleTo(s) and mat.b_zuordnen.isVisibleTo(s) and not mat.b_zeigen.isVisibleTo(s)
+        _klick(mat.b_zuordnen)
+        assert warte(lambda: k.version == 2, 90), "Neue Version nach dem Zuordnen erwartet"
+        warte(sek=0.5)
+        # 2) Liste mit Anteilen, Team als umfärbbar
+        namen = [z.platz["platz"] for z in mat._zeilen]
+        assert namen == plaetze and len(mat._zeilen) == 5
+        assert all(z.platz["anteil"] > 0 for z in mat._zeilen)           # jeder der fünf Würfel hat seinen Platz
+        team = next(z for z in mat._zeilen if z.platz["platz"] == "Team")
+        assert team.platz["umfaerbbar"] == "team"
+        assert abs(sum(z.platz["anteil"] for z in mat._zeilen) - 1.0) < 0.01
+        assert mat.b_zeigen.isVisibleTo(s) and not mat.b_zuordnen.isVisibleTo(s) and mat.b_flaeche.isVisibleTo(s)
+        assert any(x["punkt"] == "Materialplätze" for x in versionen.pruefliste(p, auftraege.liste(p)[0]["id"], k.version_dir()))
+        _speichere(f, "mat3_liste")
+        # 3) Materialien zeigen: Kontrastfarben aus dem Zwischenspeicher, Version unverändert
+        vor = sorted(x.name for x in k.version_dir().iterdir())
+        mat.b_zeigen.setChecked(True)
+        assert warte(lambda: mat._debug is not None, 60)
+        assert "cache" in mat._debug["pfad"] and sorted(x.name for x in k.version_dir().iterdir()) == vor
+        assert team.chip.name().lower() == "#ff00ff"
+        warte(sek=1.0)
+        _speichere(f, "mat3_zeigen")
+        mat.b_zeigen.setChecked(False)
+        assert mat._debug is None
+        # 4) Diese Fläche = …: Klick im Viewer -> Punkt -> Farbe aus der Quellversion -> lernen -> neue Version
+        a3 = s.ansicht
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        mat.b_flaeche.setChecked(True)
+        punkte = []
+        a3.flaeche_gewaehlt.connect(punkte.append)
+        if a3.hat_webgl():
+            warte(sek=1.0)
+            js = ("(()=>{const c=document.querySelector('canvas');const r=c.getBoundingClientRect();"
+                  "const o={clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,bubbles:true,pointerId:1};"
+                  "c.dispatchEvent(new PointerEvent('pointerdown',o));c.dispatchEvent(new PointerEvent('pointerup',o));})()")
+            a3.view().page().runJavaScript(js)
+            assert warte(lambda: punkte, 8)
+        else:
+            a3.flaeche_gewaehlt.emit([4.5, 1.0, 0.5])
+        assert mat.box.isVisibleTo(s) and mat._farbe and mat._farbe.startswith("#")
+        mat.wahl.setEditText("Wachturm")
+        farbe = mat._farbe
+        assert fb_abstand(farbe, FARBEN["Warnung"]) < 1.5       # die Mitte des Bildes liegt auf dem Warn-Würfel
+        _speichere(f, "mat3_flaeche")
+        _klick(mat.b_lernen)
+        assert warte(lambda: k.version == 3, 90), "Neue Version nach „Lernen und neu zuordnen“ erwartet"
+        warte(sek=0.5)
+        man = versionen.manifest_lesen(k.version_dir())
+        assert "Wachturm" in man["materialzuordnung"]["plaetze"] and man["materialzuordnung"]["quelle_version"] == 1
+        assert [z.platz["platz"] for z in mat._zeilen][-1] == "Wachturm"
+        gelernt = materialien.laden(p)["materialien"]["Wachturm"]
+        assert farbe in (gelernt.get("farbe"), (gelernt.get("gelernt") or [{}])[0].get("farbe"))   # die Farbe der Stelle ist gelernt
+        assert projekte.versionen_liste(projekte.modell_pfad(p, b, m)) == [1, 2, 3]
+        _speichere(f, "mat3_nach_lernen")
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)
+
+
+def fb_abstand(a: str, b: str) -> float:
+    from werkzeuge.blender import _farben as fb
+    return float(fb.abstand(fb.hex_zu_lab(a), fb.hex_zu_lab(b)))
+
+
+def _speichere(f, name):
+    """Bildschirmfoto nach planung/technik/materialsystem_bilder/ (nur wenn KNETOMATI_BILDER gesetzt, sonst /tmp)."""
+    ziel = os.environ.get("KNETOMATI_BILDER")
+    pfad = Path(ziel) / f"{name}.png" if ziel else Path("/tmp") / f"knetomati_test_{name}.png"
+    s = f.seiten["ansicht"]
+    s.panel.scroll.ensureWidgetVisible(s.material.box if s.material.box.isVisibleTo(s) else s.material.liste.itemAt(0).widget() if s.material.liste.count() else s.material)
+    s.panel.scroll.verticalScrollBar().setValue(s.panel.scroll.verticalScrollBar().value() + 120)
+    warte(sek=0.4)
+    f.grab().save(str(pfad))

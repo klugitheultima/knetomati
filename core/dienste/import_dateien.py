@@ -31,7 +31,8 @@ def vorschlag(pfad) -> dict:
 
 
 def importieren(projekt_id: str, bereich_id: str, modell_id: str, pfad, art: str,
-                einheit=None, herkunft: str = "eigen", lizenz: str = "eigen") -> dict:
+                einheit=None, herkunft: str = "eigen", lizenz: str = "eigen",
+                urheber: str = "", quelle_url: str = "") -> dict:
     if art not in ART:
         raise ValueError(f"Unbekannte Art: {art} (erlaubt: {', '.join(ART)})")
     quelle = Path(pfad)
@@ -49,6 +50,10 @@ def importieren(projekt_id: str, bereich_id: str, modell_id: str, pfad, art: str
     eintrag = {"datei": ziel.name, "art": art, "einheit": einheit or vorschlag(quelle)["einheit"],
                "herkunft": herkunft, "lizenz": lizenz, "sha256": d.sha256_datei(ziel),
                "original": str(quelle), "importiert": d.jetzt()}
+    if urheber:
+        eintrag["urheber"] = urheber
+    if quelle_url:
+        eintrag["quelle_url"] = quelle_url
     qj = qd / "quellen.json"
     daten = d.json_lesen(qj, [])
     daten.append(eintrag)

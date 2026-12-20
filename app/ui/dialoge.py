@@ -17,7 +17,12 @@ from app.ui.bausteine import (Ablage, Segment, h2, knopf, label, mit_mikro, text
 
 ART_TEXT = {"referenz": "Referenzbild", "ki_eingabe": "Eingabe für KI", "vorlage": "Vorlage zum Nachbearbeiten",
             "rohform": "Rohform", "textur": "Textur", "fremd_asset": "Fremdes Asset"}
-LIZENZEN = ["eigen", "CC0", "CC-BY", "CC-BY-SA", "CC-BY-NC", "unklar"]
+try:
+    from core.dienste import lizenzen as _liz
+    LIZENZEN = list(_liz.ARTEN)
+except Exception:  # noqa: BLE001
+    _liz = None
+    LIZENZEN = ["eigen", "CC0", "CC-BY", "CC-BY-SA", "CC-BY-NC", "unklar"]
 
 
 def _meldung(parent, text: str):
@@ -127,12 +132,14 @@ class ImportDialog(_Dialog):
             self.tab.setCellWidget(i, 2, ce)
             cl = QComboBox()
             cl.addItems(LIZENZEN)
+            cl.setMinimumWidth(150)
+            cl.currentIndexChanged.connect(self._lizenz_hinweis)
             self.tab.setCellWidget(i, 3, cl)
             if v.get("hinweis"):
                 self.hinweise.append(f"{Path(p).name}: {v['hinweis']}")
         self.tab.setColumnWidth(1, 190)
         self.tab.setColumnWidth(2, 80)
-        self.tab.setColumnWidth(3, 130)
+        self.tab.setColumnWidth(3, 170)
         for r in range(len(pfade)):
             self.tab.setRowHeight(r, 36)
         self.l.addWidget(self.tab)
@@ -157,10 +164,40 @@ class ImportDialog(_Dialog):
         self.notiz = QLineEdit()
         self.notiz.setPlaceholderText("Notiz dazu (optional) …")
         self.l.addWidget(mit_mikro(self.notiz))
-        self.l.addWidget(label("Lizenz unklar → Lieferung gesperrt, bis geklärt.", "klein"))
+        self.liz_hinweis = label("", "warn", wort=True)
+        self.l.addWidget(self.liz_hinweis)
+        self.liz_urheber = QLineEdit()
+        self.liz_urheber.setPlaceholderText("Urheber (wer hat es gemacht?)")
+        self.liz_quelle = QLineEdit()
+        self.liz_quelle.setPlaceholderText("Quelle (Internetadresse, wo es herkommt)")
+        self.liz_felder = QWidget()
+        lf = QVBoxLayout(self.liz_felder)
+        lf.setContentsMargins(0, 0, 0, 0)
+        lf.addWidget(label("Namensnennung nötig – bitte angeben, das kommt später in die CREDITS.md:", "dim", wort=True))
+        lf.addWidget(self.liz_urheber)
+        lf.addWidget(self.liz_quelle)
+        self.l.addWidget(self.liz_felder)
+        self.l.addWidget(label("Die Lizenz sperrt nichts – das Programm weist nur darauf hin.", "klein"))
         self.status = label("", "dim", wort=True)
         self.l.addWidget(self.status)
         self.fuss("Importieren", self._los)
+        self._lizenz_hinweis()
+
+    def _gewaehlte_lizenzen(self) -> list[str]:
+        return [self.tab.cellWidget(i, 3).currentText() for i in range(self.tab.rowCount())]
+
+    def _lizenz_hinweis(self, *_):
+        """Deutlicher, farbiger Hinweis zu den gewählten Lizenzen (sperrt nichts)."""
+        arten = list(dict.fromkeys(self._gewaehlte_lizenzen()))
+        infos = [_liz.info(a) for a in arten] if _liz else []
+        stufe = _liz.schlimmste(i["stufe"] for i in infos) if infos else "ok"
+        zeilen = [("⚠ " if i["stufe"] == "warnung" else "ℹ ") + i["text"] for i in infos if i["stufe"] != "ok"]
+        self.liz_hinweis.setText("\n".join(zeilen))
+        self.liz_hinweis.setProperty("rolle", "bad" if stufe == "warnung" else "warn")
+        self.liz_hinweis.style().unpolish(self.liz_hinweis)
+        self.liz_hinweis.style().polish(self.liz_hinweis)
+        self.liz_hinweis.setVisible(bool(zeilen))
+        self.liz_felder.setVisible(any(a.startswith("CC-BY") for a in arten))
 
     def _bereiche(self):
         self.c_ber.blockSignals(True)
@@ -218,11 +255,14 @@ class ImportDialog(_Dialog):
             if self.notiz.text().strip():
                 herk += ": " + self.notiz.text().strip()
             zeilen.append((p, art, None if ein == "–" else ein, herk, lic))
+        urheber, quelle_url = self.liz_urheber.text().strip(), self.liz_quelle.text().strip()
 
         def arbeit():
             fehler = []
             for p, art, ein, herk, lic in zeilen:
-                ok, w = kern.rufe("import_dateien.importieren", pid, bid, mid, p, art, ein, herk, lic)
+                by = lic.startswith("CC-BY")
+                ok, w = kern.rufe("import_dateien.importieren", pid, bid, mid, p, art, ein, herk, lic,
+                                  urheber if by else "", quelle_url if by else "")
                 if not ok:
                     fehler.append(f"{Path(p).name}: {w}")
             return fehler

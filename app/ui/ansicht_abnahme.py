@@ -310,7 +310,10 @@ class VorschauPanel(Flaeche):
         leeren(self.ampel_l)
         for p in d["pruef"]:
             name = p.get("punkt", "")
-            self.ampel_l.addWidget(AmpelChip(p.get("ok"), KURZ.get(name, name), f"{name}: {p.get('text', '')}"))
+            kurz = KURZ.get(name, name)
+            if name == "Lizenz gesetzt" and p.get("lizenz"):
+                kurz = "Lizenz: " + str(p["lizenz"]).split(" – ")[0]           # z. B. „Lizenz: CC-BY-NC“
+            self.ampel_l.addWidget(AmpelChip(p.get("ok"), kurz, f"{name}: {p.get('text', '')}"))
         n = entscheidung.wunsch_anzahl(d["vd"], marken=d["marken"]) if v["status"] in WARTET else 0     # bei Entschiedenem nicht mehr offen
         self.wuensche.setText(("1 offener Wunsch" if n == 1 else f"{n} offene Wünsche") if n else "")
         self.wuensche.setVisible(bool(n))

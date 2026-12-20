@@ -307,38 +307,108 @@ def _glb_extras(pfad: Path) -> dict:
     return out
 
 
-def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, plaetze: list[str],
-                         optionen: dict | None = None, katalog: dict | None = None, lernen_aus_auftrag: bool = True) -> dict:
-    """Wendet benannte Materialplätze auf `version` an und legt eine **neue Version** an.
+QUELLE_DATEI = "modell_farben.glb"   # Kopie vor den Materialien (mit Vertexfarben), liegt in Versionen der Kneten-Kette
 
-    Ablauf: Katalog laden → Plätze auflösen → Blender (werkzeuge/blender/materialien.py) → neue Version mit
-    modell.glb, Vorschau, manifest.json (materialien, materialzuordnung) und materialzuordnung.json.
-    Gibt {"version", "pfad", "zuordnung", "cluster", "warnungen", …} zurück."""
+
+def farbquelle(projekt: str, bereich: str, modell: str, version: int) -> tuple[int, Path]:
+    """(Version, GLB) mit den Vertexfarben, aus denen die Materialien dieser Version entstanden sind.
+
+    Eine Version mit Materialien hat keine Vertexfarben mehr; das Manifest verweist auf die Quelle
+    (`materialzuordnung.quelle_version` und optional `quelle_datei`). Ohne Verweis ist es die Version selbst."""
+    n = int(version)
+    for _ in range(8):   # Verweisketten sind kurz; die Grenze verhindert Schleifen
+        vdir = projekte.version_pfad(projekt, bereich, modell, n)
+        try:
+            mz = versionen.manifest_lesen(vdir).get("materialzuordnung") or {}
+        except FileNotFoundError:
+            mz = {}
+        datei = mz.get("quelle_datei")
+        if datei and (vdir / datei).is_file():
+            return n, vdir / datei
+        q = mz.get("quelle_version")
+        if q and int(q) != n:
+            n = int(q)
+            continue
+        return n, vdir / "modell.glb"
+    return n, projekte.version_pfad(projekt, bereich, modell, n) / "modell.glb"
+
+
+def anwenden_auf_datei(projekt: str, glb_ein, glb_aus, plaetze: list[str], optionen: dict | None = None,
+                       katalog: dict | None = None, oben: str | None = None) -> dict:
+    """Kern von `materialien_anwenden`: Plätze auflösen, Blender, Warnungen – schreibt nur `glb_aus`.
+
+    Legt weder Version noch Manifest an (das machen die Aufrufer: die UI-Version und die Kneten-Kette).
+    Gibt {"zuordnung", "cluster", "warnungen", "geglaettet", "bereiche", "aufgeloest", "optionen"} zurück."""
     optionen = dict(optionen or {})
-    quelle = projekte.version_pfad(projekt, bereich, modell, version)
-    glb_ein = quelle / "modell.glb"
+    glb_ein, glb_aus = Path(glb_ein), Path(glb_aus)
     if not glb_ein.is_file():
-        raise FileNotFoundError(f"modell.glb fehlt in {quelle}")
+        raise FileNotFoundError(f"modell.glb fehlt: {glb_ein}")
     if not plaetze:
         raise ValueError("Keine Materialplätze angegeben.")
     katalog = katalog or laden(projekt)
     aufgeloest = [platz_aufloesen(katalog, p) for p in plaetze]
-    oben = projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
-    n, vdir = projekte.neue_version(projekt, bereich, modell)
+    if oben is None:
+        oben = projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
+    glb_aus.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="materialien_"))
     try:
         konfig = tmp / "konfig.json"
         konfig.write_text(json.dumps({"plaetze": aufgeloest, "optionen": optionen}, ensure_ascii=False), encoding="utf-8")
-        erg = blender.ausfuehren("materialien.py", glb_ein, vdir / "modell.glb", konfig, oben, timeout=900)
-    except BaseException:
-        shutil.rmtree(vdir, ignore_errors=True)   # keine halbe Version zurücklassen
-        raise
+        erg = blender.ausfuehren("materialien.py", glb_ein, glb_aus, konfig, oben, timeout=900)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     warnungen = list(erg.get("warnungen", []))
     for p in aufgeloest:
         if p.get("unbekannt"):
             warnungen.append(f"„{p['name']}“ steht nicht im Katalog: Erkennung nur über die Zuordnung der übrigen Farben.")
+    return {"zuordnung": erg["zuordnung"], "cluster": erg["cluster"], "warnungen": warnungen,
+            "geglaettet": erg.get("geglaettet", 0), "bereiche": erg.get("bereiche"),
+            "aufgeloest": aufgeloest, "optionen": optionen}
+
+
+def manifest_felder(erg: dict, plaetze: list[str], quelle_version: int, materialnamen: list[str],
+                    quelle_datei: str | None = None) -> dict:
+    """Manifest-Felder `materialien` und `materialzuordnung` aus dem Ergebnis von `anwenden_auf_datei`."""
+    mz = {"quelle_version": int(quelle_version), "plaetze": list(plaetze), "optionen": erg.get("optionen", {}),
+          "anteile": {z["platz"]: z["anteil"] for z in erg["zuordnung"]},
+          "nicht_gefunden": [z["platz"] for z in erg["zuordnung"] if not z["gefunden"]],
+          "umfaerbbar": {z["platz"]: z["umfaerbbar"] for z in erg["zuordnung"] if z.get("umfaerbbar")},
+          "warnungen": list(erg["warnungen"])}
+    if quelle_datei:
+        mz["quelle_datei"] = quelle_datei
+    return {"materialien": list(materialnamen), "materialzuordnung": mz}
+
+
+def katalog_ergaenzen(projekt: str, erg: dict, herkunft: str) -> None:
+    """Unbekannte Plätze mit gefundener Farbe als Skelett in den Projektkatalog aufnehmen (der Katalog wächst beim Bauen)."""
+    for p, z in zip(erg["aufgeloest"], erg["zuordnung"]):
+        if p.get("unbekannt") and z.get("farbe_mittel"):
+            eintrag_setzen("projekt", projekt, p["name"], gruppe="unbekannt", farbe=z["farbe_mittel"],
+                           erkennung=[{"farbe": z["farbe_mittel"], "toleranz": 22}], herkunft=herkunft)
+
+
+def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, plaetze: list[str],
+                         optionen: dict | None = None, katalog: dict | None = None, lernen_aus_auftrag: bool = True) -> dict:
+    """Wendet benannte Materialplätze auf `version` an und legt eine **neue Version** an (für die Oberfläche).
+
+    Hat `version` selbst schon Materialien, werden die Farben aus ihrer Quelle geholt (`farbquelle`).
+    Ablauf: Katalog laden → `anwenden_auf_datei` (Blender) → neue Version mit modell.glb, Vorschau, manifest.json
+    (materialien, materialzuordnung) und materialzuordnung.json.
+    Gibt {"version", "pfad", "zuordnung", "cluster", "warnungen", …} zurück."""
+    quelle = projekte.version_pfad(projekt, bereich, modell, version)
+    q_version, glb_ein = farbquelle(projekt, bereich, modell, version)
+    if not glb_ein.is_file():
+        raise FileNotFoundError(f"modell.glb fehlt in {quelle}")
+    if not plaetze:
+        raise ValueError("Keine Materialplätze angegeben.")
+    oben = projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
+    n, vdir = projekte.neue_version(projekt, bereich, modell)
+    try:
+        erg = anwenden_auf_datei(projekt, glb_ein, vdir / "modell.glb", plaetze, optionen, katalog, oben)
+    except BaseException:
+        shutil.rmtree(vdir, ignore_errors=True)   # keine halbe Version zurücklassen
+        raise
+    warnungen = erg["warnungen"]
     try:
         blender.vorschau(vdir / "modell.glb", vdir / "vorschau" / "ansicht", oben=oben)
     except Exception as e:  # noqa: BLE001 – Vorschau ist nicht kritisch
@@ -349,23 +419,84 @@ def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, 
     except FileNotFoundError:
         alt = {}
     herkunft = f"auftrag {modell} v{n}"
-    ergebnis = {"version": n, "pfad": str(vdir), "quelle_version": int(version), "plaetze": plaetze,
+    quelldatei = glb_ein.name if glb_ein.name != "modell.glb" else None
+    if quelldatei:   # Farbkopie mitnehmen, damit auch diese Version weiter „Diese Fläche = …“ kann
+        shutil.copy2(glb_ein, vdir / quelldatei)
+    ergebnis = {"version": n, "pfad": str(vdir), "quelle_version": int(q_version), "plaetze": plaetze,
                 "zuordnung": erg["zuordnung"], "cluster": erg["cluster"], "warnungen": warnungen,
-                "geglaettet": erg.get("geglaettet", 0), "bereiche": erg.get("bereiche")}
+                "geglaettet": erg["geglaettet"], "bereiche": erg["bereiche"]}
     d.json_schreiben(vdir / "materialzuordnung.json", ergebnis)
     manifest = dict(alt)
     manifest.update({"modell": modell, "version": n, "erstellt": d.jetzt(), "dreiecke": info["dreiecke"],
-                     "masse_m": info["masse"], "materialien": info["materialien"],
-                     "materialzuordnung": {"quelle_version": int(version), "plaetze": plaetze, "optionen": optionen,
-                                           "anteile": {z["platz"]: z["anteil"] for z in erg["zuordnung"]},
-                                           "nicht_gefunden": [z["platz"] for z in erg["zuordnung"] if not z["gefunden"]],
-                                           "umfaerbbar": {z["platz"]: z["umfaerbbar"] for z in erg["zuordnung"] if z.get("umfaerbbar")},
-                                           "warnungen": warnungen},
+                     "masse_m": info["masse"], **manifest_felder(erg, plaetze, q_version, info["materialien"], quelldatei),
                      "dateien": {"modell.glb": d.sha256_datei(vdir / "modell.glb")}, "status": "abnahme"})
     versionen.manifest_schreiben(vdir, manifest)
-    if lernen_aus_auftrag:   # unbekannte Plätze mit der gefundenen Farbe in den Projektkatalog aufnehmen
-        for p, z in zip(aufgeloest, erg["zuordnung"]):
-            if p.get("unbekannt") and z.get("farbe_mittel"):
-                eintrag_setzen("projekt", projekt, p["name"], gruppe="unbekannt", farbe=z["farbe_mittel"],
-                               erkennung=[{"farbe": z["farbe_mittel"], "toleranz": 22}], herkunft=herkunft)
+    if lernen_aus_auftrag:
+        katalog_ergaenzen(projekt, erg, herkunft)
     return ergebnis
+
+
+def farbe_der_flaeche(projekt: str, bereich: str, modell: str, version: int, punkt) -> str:
+    """sRGB-Hex der Fläche, die `punkt` (x, y, z in Modellkoordinaten, wie im Viewer) am nächsten liegt.
+
+    Die Farbe kommt aus der **Quellversion** (`farbquelle`), denn eine Version mit Materialien hat keine
+    Vertexfarben mehr. Rechnet mit numpy: nächstes Dreieck, Farbe am Fußpunkt gemischt."""
+    from core.dienste import glb_geometrie
+    _n, pfad = farbquelle(projekt, bereich, modell, version)
+    return glb_geometrie.farbe_am_punkt(pfad, punkt)
+
+
+def debug_ansicht(projekt: str, bereich: str, modell: str, version: int) -> dict:
+    """GLB mit Kontrastfarben je Material (umfärbbare Plätze Magenta) zum Ansehen: {"pfad", "legende": {Material: "#rrggbb"}}.
+
+    Liegt im Zwischenspeicher der Werkstatt (`cache/materialien_debug`), nie in der Version. Wird nur neu
+    gerechnet, wenn die GLB neuer ist als die gemerkte Fassung. Braucht Blender (einige Sekunden)."""
+    quelle = projekte.version_pfad(projekt, bereich, modell, version) / "modell.glb"
+    if not quelle.is_file():
+        raise FileNotFoundError(f"modell.glb fehlt: {quelle}")
+    ziel_dir = pfade.werkstatt() / "cache" / "materialien_debug"
+    ziel_dir.mkdir(parents=True, exist_ok=True)
+    ziel = ziel_dir / f"{projekt}_{bereich}_{modell}_v{int(version)}.glb"
+    merk = ziel.with_suffix(".json")
+    if ziel.is_file() and merk.is_file() and ziel.stat().st_mtime >= quelle.stat().st_mtime:
+        try:
+            return {"pfad": str(ziel), "legende": json.loads(merk.read_text(encoding="utf-8"))}
+        except ValueError:
+            pass
+    oben = projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
+    erg = blender.ausfuehren("materialien_debug.py", quelle, ziel, oben, timeout=300)
+    d.schreiben(merk, json.dumps(erg["legende"], ensure_ascii=False))
+    return {"pfad": str(ziel), "legende": erg["legende"]}
+
+
+def uebersicht(projekt: str, bereich: str, modell: str, version: int, auftrag: dict | None = None) -> dict | None:
+    """Alles, was die 3D-Ansicht zur Materialliste braucht, oder None ohne Materialien/Plätze.
+
+    {"plaetze": [{"platz", "anteil", "umfaerbbar", "farbe", "gefunden"}], "angefordert": [...], "warnungen": [...],
+     "quelle_version": int, "kann_lernen": bool}  – `farbe` ist die mittlere Farbe der Fläche (sonst Katalog/Blanko)."""
+    vdir = projekte.version_pfad(projekt, bereich, modell, version)
+    try:
+        man = versionen.manifest_lesen(vdir)
+    except FileNotFoundError:
+        man = {}
+    mz = man.get("materialzuordnung") or {}
+    angefordert = list(mz.get("plaetze") or plaetze_aus_auftrag(auftrag or {}))
+    if not mz and not angefordert:
+        return None
+    katalog = laden(projekt)
+    zuo = {z["platz"]: z for z in (d.json_lesen(vdir / "materialzuordnung.json", {}) or {}).get("zuordnung", [])}
+    plaetze = []
+    for name in angefordert:
+        z = zuo.get(name, {})
+        eintrag = platz_aufloesen(katalog, name)
+        umf = (mz.get("umfaerbbar") or {}).get(name) or eintrag.get("umfaerbbar")
+        farbe = z.get("farbe_mittel") or (eintrag.get("farbe") if not eintrag.get("unbekannt") else None) or "#808080"
+        plaetze.append({"platz": name, "anteil": float((mz.get("anteile") or {}).get(name, 0.0)), "umfaerbbar": umf or None,
+                        "farbe": farbe, "gefunden": name not in (mz.get("nicht_gefunden") or [])})
+    try:
+        _v, quelle = farbquelle(projekt, bereich, modell, version)
+        kann = quelle.is_file()
+    except Exception:  # noqa: BLE001
+        kann = False
+    return {"plaetze": plaetze, "angefordert": angefordert, "warnungen": list(mz.get("warnungen") or []),
+            "quelle_version": mz.get("quelle_version"), "kann_lernen": kann, "angewendet": bool(mz)}

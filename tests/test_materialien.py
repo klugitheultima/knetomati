@@ -444,3 +444,144 @@ def test_blender_ergebnis_meldet_bereiche_und_geometrie(tmp_path):
     assert b["geometrie"] is True and b["inseln"] == 1 and b["anzahl"] == 6    # sechs Seiten, je 90° Knick
     erg = blender.ausfuehren("materialien.py", ein, tmp_path / "b.glb", _konfig(tmp_path, ["Concrete", "Steel"], {"geometrie": False}))
     assert erg["bereiche"]["geometrie"] is False and erg["bereiche"]["flaechen_bereich"] == 0
+
+
+# ---------------------------------------------------------------------------
+# MAT3: Einbau (Auftrag, Kette, Prüfliste, Fläche lernen)
+# ---------------------------------------------------------------------------
+def test_auftrag_materialplaetze_json_md_und_lesen(werkstatt_tmp):
+    from core.dienste import auftraege
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    a = auftraege.anlegen(p, {"titel": "Mauer", "materialplaetze": ["Concrete", "Steel", "Team", "Team"]})
+    assert a["materialplaetze"] == ["Concrete", "Steel", "Team"]
+    assert auftraege.lade(p, a["id"])["materialplaetze"] == ["Concrete", "Steel", "Team"]
+    md = auftraege.markdown(p, a["id"])
+    assert "## Vorgaben" in md and "- materialplaetze: Concrete, Steel, Team" in md
+    daten = auftraege._parse_md(md, "x")
+    assert daten["materialplaetze"] == ["Concrete", "Steel", "Team"]
+    assert mat.plaetze_aus_auftrag(a) == ["Concrete", "Steel", "Team"]
+    # Text statt Liste, und ein fremd abgelegter Auftrag mit der Zeile
+    assert auftraege.anlegen(p, {"titel": "T2", "materialplaetze": "A, B und C"})["materialplaetze"] == ["A", "B", "C"]
+    wurzel = projekte.projekt_pfad(p) / "auftraege"
+    (wurzel / "fremd.md").write_text("# Turm\n\n## Was\n\nEin Turm.\n\n## Vorgaben\n\n- materialplaetze: Stone, LightWarm\n", encoding="utf-8")
+    assert auftraege.einlesen(p) == 1
+    assert auftraege.lade(p, "turm")["materialplaetze"] == ["Stone", "LightWarm"]
+    # ohne Plätze keine Zeile, Freitext-Fallback bleibt
+    b = auftraege.anlegen(p, {"titel": "Leer", "beschreibung": "Materialplätze X, Y und Z."})
+    assert b["materialplaetze"] == [] and "materialplaetze" not in auftraege.markdown(p, b["id"])
+    assert mat.plaetze_aus_auftrag(b) == ["X", "Y", "Z"]
+
+
+def test_mcp_kneten_und_auftrag_anlegen_nehmen_materialplaetze(tmp_path):
+    import mcp_server
+    bild = tmp_path / "b.png"
+    bild.write_bytes(b"\x89PNG\r\n")
+    pids = {t["name"]: t for t in mcp_server.tools()}
+    assert "materialplaetze" in pids["kneten"]["inputSchema"]["properties"]
+    assert "materialplaetze" in pids["auftrag_anlegen"]["inputSchema"]["properties"]
+    r = mcp_server.call_tool("kneten", {"bild": str(bild), "materialplaetze": ["Concrete", "Team"]})
+    info = json.loads(r["content"][0]["text"])
+    from core.dienste import auftraege
+    assert auftraege.lade(info["projekt"], info["auftrag"])["materialplaetze"] == ["Concrete", "Team"]
+    r = mcp_server.call_tool("auftrag_anlegen", {"projekt": info["projekt"], "titel": "Wand", "materialplaetze": ["Steel"]})
+    assert json.loads(r["content"][0]["text"])["materialplaetze"] == ["Steel"]
+
+
+def _version_mit_farben(p, b, m, farben=None):
+    n, vd = projekte.neue_version(p, b, m)
+    _glb_quader(vd / "modell.glb", farben or list(FARBEN.values()))
+    versionen.manifest_schreiben(vd, {"modell": m, "version": n, "quelle": "ki", "materialien": ["Material_0"],
+                                      "lizenz": {"art": "eigen"}, "status": "abnahme"})
+    return n, vd
+
+
+def test_farbe_der_flaeche_aus_der_quellversion(werkstatt_tmp):
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = _version_mit_farben(p, b, m)
+    for i, h in enumerate(FARBEN.values()):   # Würfel i steht bei x = 2 i .. 2 i + 1
+        ist = mat.farbe_der_flaeche(p, b, m, n, (i * 2.0 + 0.5, 0.5, 1.0))
+        assert fb.abstand(fb.hex_zu_lab(ist), fb.hex_zu_lab(h)) < 1.5, (i, ist, h)
+    # Punkt etwas neben dem Modell: nächste Fläche gilt
+    assert fb.abstand(fb.hex_zu_lab(mat.farbe_der_flaeche(p, b, m, n, (0.5, 1.2, 0.5))), fb.hex_zu_lab(FARBEN["Beton"])) < 1.5
+    # Version mit Verweis auf die Quelle: neue Version ohne Vertexfarben findet die Farbe trotzdem
+    n2, vd2 = projekte.neue_version(p, b, m)
+    shutil_kopie = (vd / "modell.glb").read_bytes()
+    (vd2 / "modell.glb").write_bytes(shutil_kopie)   # Platzhalter ohne Bedeutung
+    versionen.manifest_schreiben(vd2, {"modell": m, "version": n2, "materialzuordnung": {"quelle_version": n, "plaetze": ["A"]}})
+    assert mat.farbquelle(p, b, m, n2) == (n, vd / "modell.glb")
+    assert fb.abstand(fb.hex_zu_lab(mat.farbe_der_flaeche(p, b, m, n2, (0.5, 0.5, 1.0))), fb.hex_zu_lab(FARBEN["Beton"])) < 1.5
+
+
+def test_pruefliste_materialplaetze(werkstatt_tmp):
+    from core.dienste import auftraege
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = _version_mit_farben(p, b, m)
+    punkt = lambda a: next((x for x in versionen.pruefliste(p, a, vd) if x["punkt"] == "Materialplätze"), None)
+    assert punkt(None) is None                                           # nichts verlangt: kein Punkt
+    a = auftraege.anlegen(p, {"titel": "Anlage", "bereich": b, "modell": m, "materialplaetze": ["Concrete", "Hazard", "Team"]})
+    x = punkt(a)
+    assert x["ok"] is False and "noch keinem Material" in x["text"]      # verlangt, aber nicht angewendet
+    versionen.manifest_aendern(vd, materialzuordnung={"plaetze": ["Concrete", "Hazard", "Team"], "nicht_gefunden": ["Hazard", "Team"],
+                                                      "umfaerbbar": {"Team": "team"}, "warnungen": ["„Hazard“ nicht gefunden …"]})
+    x = punkt(a)
+    assert x["ok"] is False and "nicht gefunden: Hazard" in x["text"] and "Team" in x["text"] and "umfärbbar" in x["text"]
+    versionen.manifest_aendern(vd, materialzuordnung={"plaetze": ["Concrete", "Hazard", "Team"], "nicht_gefunden": ["Team"],
+                                                      "umfaerbbar": {"Team": "team"}, "warnungen": []})
+    x = punkt(a)
+    assert x["ok"] is True and "leer, aber umfärbbar: Team" in x["text"]  # leerer Team-Platz ist in Ordnung
+    versionen.manifest_aendern(vd, materialzuordnung={"plaetze": ["Concrete"], "fehler": True, "warnungen": ["Materialien nicht angewendet: x"]})
+    assert punkt(a)["ok"] is False
+
+
+def test_uebersicht_und_lernen_ablauf_ohne_blender(werkstatt_tmp):
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = _version_mit_farben(p, b, m)
+    assert mat.uebersicht(p, b, m, n) is None
+    versionen.manifest_aendern(vd, materialzuordnung={"plaetze": ["Concrete", "Team"], "anteile": {"Concrete": 0.9, "Team": 0.0},
+                                                      "nicht_gefunden": ["Team"], "umfaerbbar": {"Team": "team"}, "warnungen": ["w"]})
+    u = mat.uebersicht(p, b, m, n)
+    assert [x["platz"] for x in u["plaetze"]] == ["Concrete", "Team"] and u["plaetze"][0]["anteil"] == 0.9
+    assert u["plaetze"][1]["umfaerbbar"] == "team" and u["plaetze"][1]["gefunden"] is False and u["kann_lernen"]
+    # „Diese Fläche = Team“: Farbe holen, lernen -> Platz erkennt die Farbe danach
+    farbe = mat.farbe_der_flaeche(p, b, m, n, (6.5, 0.5, 1.0))   # Würfel 3 = Blau
+    assert mat.lernen(p, "Team", farbe, "fläche gewählt")["art"] == "bekannt"   # Team kennt Blau schon
+    r = mat.lernen(p, "Wachturm", farbe, "fläche gewählt")                      # unbekannter Platz: neuer Eintrag
+    assert r["art"] == "neu"
+    kat = mat.laden(p)
+    assert fb.platz_abstand(fb.hex_zu_lab(farbe), mat.platz_aufloesen(kat, "Wachturm"))[0] < 1.0
+
+
+@BLENDER
+def test_anwenden_auf_datei_kern_und_materialien_anwenden_bleibt(werkstatt_tmp, tmp_path):
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    ein = _glb_quader(tmp_path / "ein.glb", list(FARBEN.values()))
+    aus = tmp_path / "aus.glb"
+    erg = mat.anwenden_auf_datei(p, ein, aus, ["Concrete", "SteelDark", "Hazard", "Team", "Light"])
+    assert aus.is_file() and {z["platz"] for z in erg["zuordnung"]} == {"Concrete", "SteelDark", "Hazard", "Team", "Light"}
+    f = mat.manifest_felder(erg, ["Concrete"], 3, glb_info.info(aus)["materialien"], "modell_farben.glb")
+    assert f["materialzuordnung"]["quelle_version"] == 3 and f["materialzuordnung"]["quelle_datei"] == "modell_farben.glb"
+
+
+@BLENDER
+def test_debug_ansicht_im_cache_nicht_in_der_version(werkstatt_tmp):
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = _version_mit_farben(p, b, m)
+    r1 = mat.materialien_anwenden(p, b, m, n, ["Concrete", "SteelDark", "Hazard", "Team", "Light"])
+    dbg = mat.debug_ansicht(p, b, m, r1["version"])
+    assert Path(dbg["pfad"]).is_file() and str(werkstatt_tmp) in dbg["pfad"] and "cache" in dbg["pfad"]
+    assert "Team" in dbg["legende"] and dbg["legende"]["Team"] == "#ff00ff"
+    assert not list(projekte.version_pfad(p, b, m, r1["version"]).glob("*debug*"))
+    assert mat.debug_ansicht(p, b, m, r1["version"]) == dbg   # zweiter Aufruf aus dem Zwischenspeicher
+    # Die neue Version hat Quelle = Version n; „Fläche lernen“ geht weiter über die Quelle
+    assert mat.farbquelle(p, b, m, r1["version"]) == (n, vd / "modell.glb")
+    u = mat.uebersicht(p, b, m, r1["version"])
+    assert u["angewendet"] and u["kann_lernen"] and {x["platz"] for x in u["plaetze"]} == {"Concrete", "SteelDark", "Hazard", "Team", "Light"}
+    assert any(x["farbe"].startswith("#") and x["anteil"] > 0 for x in u["plaetze"])

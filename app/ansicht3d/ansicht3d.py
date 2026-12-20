@@ -85,6 +85,7 @@ def _bruecke_klasse():
         sig_markiert = Signal(str)
         sig_kein_webgl = Signal()
         sig_gewaehlt = Signal(int)
+        sig_flaeche = Signal(str)
         sig_bild = Signal(str)
 
         @Slot()
@@ -102,6 +103,9 @@ def _bruecke_klasse():
         @Slot()
         def kein_webgl(self): self.sig_kein_webgl.emit()
 
+        @Slot(str)
+        def flaecheGewaehlt(self, t): self.sig_flaeche.emit(t)
+
         @Slot(int)
         def markierungGewaehlt(self, nr): self.sig_gewaehlt.emit(nr)
     return Bruecke
@@ -112,6 +116,7 @@ class Ansicht3D(QWidget):
 
     markiert = Signal(list, dict)
     markierung_gewaehlt = Signal(int)
+    flaeche_gewaehlt = Signal(list)       # [x, y, z] des Klickpunkts im „Fläche wählen“-Modus
     geladen = Signal(int)
     webgl_status = Signal(bool, str)
 
@@ -124,6 +129,7 @@ class Ansicht3D(QWidget):
         self._vorschau: Path | None = None
         self._modus = "textur"
         self._markieren = False
+        self._waehlen = False
         self._marken: list = []
         self._ansicht = None
         self._stapel = QStackedLayout(self)
@@ -168,6 +174,7 @@ class Ansicht3D(QWidget):
         self._br.sig_markiert.connect(self._js_markiert)
         self._br.sig_kein_webgl.connect(lambda: self._kein_webgl("WebGL ist auf diesem Rechner nicht verfügbar."))
         self._br.sig_gewaehlt.connect(self.markierung_gewaehlt)
+        self._br.sig_flaeche.connect(self._js_flaeche)
         self._kanal = QWebChannel(self._ansicht.page())
         self._kanal.registerObject("bruecke", self._br)
         self._ansicht.page().setWebChannel(self._kanal)
@@ -216,6 +223,12 @@ class Ansicht3D(QWidget):
             return
         self.markiert.emit(d["punkt"], d["kamera"])
 
+    def _js_flaeche(self, text: str):
+        try:
+            self.flaeche_gewaehlt.emit([float(x) for x in json.loads(text)["punkt"]])
+        except (ValueError, KeyError, TypeError):
+            pass
+
     def _kein_webgl(self, grund: str):
         self._webgl = False
         self.webgl_status.emit(False, grund)
@@ -250,6 +263,17 @@ class Ansicht3D(QWidget):
     def markier_modus(self, an: bool):
         self._markieren = bool(an)
         self._js(f"viewer.markieren({'true' if an else 'false'})")
+
+    def waehl_modus(self, an: bool):
+        """„Diese Fläche = …“: Klick aufs Modell meldet nur den Punkt (Signal flaeche_gewaehlt), schaltet Markieren aus."""
+        self._waehlen = bool(an)
+        if an:
+            self._markieren = False
+        self._js(f"viewer.waehlen({'true' if an else 'false'})")
+
+    def zielpunkt(self, punkt=None):
+        """Zeigt einen cyanfarbenen Zielring an dieser Stelle (None entfernt ihn)."""
+        self._js(f"viewer.zielpunkt({json.dumps(list(punkt) if punkt else None)})")
 
     def setze_markierungen(self, marken: list):
         """marken: [{nr, text, punkt:[x,y,z], erledigt}]"""

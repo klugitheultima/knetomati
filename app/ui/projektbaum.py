@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget
 
 from app import kern
@@ -11,6 +12,34 @@ from app.ui.deko import male_flaeche
 from app.ui.bausteine import Ablage, h3, label
 
 ROLLE = Qt.UserRole
+
+
+class _Baum(QTreeWidget):
+    """Baum ohne Markierungsfläche links vom Eintrag: Qt füllt dort sonst einen Block in Auswahlfarbe.
+    Die Zeile wird nur ab dem Eintrag gezeichnet, den Auf-/Zu-Pfeil malen wir selbst."""
+
+    PFEIL = QColor("#8fe9ff")
+
+    def drawRow(self, painter, option, index):
+        x0 = self.visualRect(index).x()
+        r = option.rect
+        painter.save()
+        painter.setClipRect(QRect(x0, r.y(), max(0, r.right() - x0 + 1), r.height()))
+        super().drawRow(painter, option, index)
+        painter.restore()
+        if not self.model().hasChildren(index):
+            return
+        cx, cy, g = x0 - self.indentation() / 2 - 1, r.center().y() + 0.5, 3.5
+        if self.isExpanded(index):
+            pkt = [QPointF(cx - g, cy - g / 2), QPointF(cx + g, cy - g / 2), QPointF(cx, cy + g / 1.2)]
+        else:
+            pkt = [QPointF(cx - g / 2, cy - g), QPointF(cx - g / 2, cy + g), QPointF(cx + g / 1.2, cy)]
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.PFEIL)
+        painter.drawPolygon(QPolygonF(pkt))
+        painter.restore()
 
 
 class Projektbaum(QWidget):
@@ -25,7 +54,7 @@ class Projektbaum(QWidget):
         self.setProperty("rolle", "seite")
         l = QVBoxLayout(self)
         l.setContentsMargins(14, 16, 16, 18)
-        self.baum = QTreeWidget()
+        self.baum = _Baum()
         self.baum.setHeaderHidden(True)
         self.baum.setIndentation(14)
         self.baum.setAcceptDrops(True)

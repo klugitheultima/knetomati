@@ -565,3 +565,119 @@ def test_blender_ausrichtung_normalen_und_vorschau(tmp_path):
     from PIL import Image
     px = Image.open(png).convert("RGB").getpixel((5, 5))
     assert max(px) < 70
+
+
+# ---------- MAT3: Materialien in der Kneten-Kette ----------
+class FarbigerComfy(FalscherComfy):
+    """Liefert ein Modell mit Vertexfarben (fünf Würfel in Beton, Stahl, Warnorange, Teamblau, Licht)."""
+
+    def bild_zu_3d(self, bild, ziel, aufloesung=1536, seed=42, dreiecke=300000, fortschritt=None, abbrechen=None):
+        from tests.test_materialien import FARBEN, _glb_quader
+        _glb_quader(Path(ziel), list(FARBEN.values()))
+        return {"dauer_s": 1.0, "vram_spitze_mb": 1, "datei": str(ziel)}
+
+
+def _kette_vorbereiten(tmp_path, monkeypatch, plaetze):
+    monkeypatch.setenv("KNETOMATI_WERKSTATT", str(tmp_path))
+    from core.dienste import auftraege, projekte
+    p = projekte.anlegen("Testwelt", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    a = auftraege.anlegen(p, {"titel": "Anlage", "bereich": b, "modell": m, "weg": "ki", "materialplaetze": plaetze})
+    bild = tmp_path / "bild.png"
+    bild.write_bytes(b"png")
+    monkeypatch.setattr(warteschlange.gpu, "fremde_prozesse", lambda *a, **k: [])
+    return p, b, m, a, bild
+
+
+@pytest.mark.skipif(not HAT_BLENDER, reason="Blender fehlt")
+def test_kette_wendet_materialien_direkt_auf_die_version_an(tmp_path, monkeypatch):
+    plaetze = ["Concrete", "SteelDark", "Hazard", "Team", "Light"]
+    p, b, m, a, bild = _kette_vorbereiten(tmp_path, monkeypatch, plaetze)
+    from core.dienste import glb, projekte
+    ws = warteschlange.Warteschlange(tmp_path, comfy=FarbigerComfy(tmp_path))
+    try:
+        j = warte_auf(ws, ws.einreihen("kneten", {"projekt": p, "bereich": b, "modell": m, "bild": str(bild), "aufloesung": 512,
+                                                  "max_dreiecke": 1000, "masse": [], "auftrag": a["id"]}))
+        assert j["status"] == "fertig", j
+        assert projekte.versionen_liste(projekte.modell_pfad(p, b, m)) == [1]       # keine Extra-Version
+        vdir = projekte.version_pfad(p, b, m, 1)
+        man = json.loads((vdir / "manifest.json").read_text())
+        assert sorted(man["materialien"]) == sorted(plaetze) == sorted(glb.info(vdir / "modell.glb")["materialien"])
+        mz = man["materialzuordnung"]
+        assert mz["plaetze"] == plaetze and mz["quelle_version"] == 1 and mz["quelle_datei"] == "modell_farben.glb"
+        assert mz["umfaerbbar"] == {"Team": "team"} and "Team" not in mz["nicht_gefunden"]
+        assert mz["anteile"]["Concrete"] > 0 and not mz.get("fehler")
+        assert (vdir / "modell_farben.glb").is_file() and (vdir / "materialzuordnung.json").is_file()
+        assert man["dateien"]["modell.glb"] == warteschlange._sha256(vdir / "modell.glb")
+        assert (vdir / "vorschau" / "ansicht_0.png").is_file()
+        from core.dienste import versionen
+        x = next(z for z in versionen.pruefliste(p, a["id"], vdir) if z["punkt"] == "Materialplätze")
+        assert x["ok"] is True, x
+    finally:
+        ws.beenden()
+
+
+@pytest.mark.skipif(not HAT_BLENDER, reason="Blender fehlt")
+def test_kette_materialfehler_laesst_kneten_nicht_scheitern(tmp_path, monkeypatch):
+    p, b, m, a, bild = _kette_vorbereiten(tmp_path, monkeypatch, ["Concrete", "Team"])
+    from core.dienste import materialien, projekte, versionen
+
+    def kaputt(*args, **kw):
+        raise RuntimeError("Blender abgestürzt")
+    monkeypatch.setattr(materialien, "anwenden_auf_datei", kaputt)
+    ws = warteschlange.Warteschlange(tmp_path, comfy=FarbigerComfy(tmp_path))
+    try:
+        j = warte_auf(ws, ws.einreihen("kneten", {"projekt": p, "bereich": b, "modell": m, "bild": str(bild), "aufloesung": 512,
+                                                  "max_dreiecke": 1000, "masse": [], "auftrag": a["id"]}))
+        assert j["status"] == "fertig", j
+        vdir = projekte.version_pfad(p, b, m, 1)
+        man = json.loads((vdir / "manifest.json").read_text())
+        assert (vdir / "modell.glb").is_file() and man["status"] == "abnahme"
+        assert man["materialzuordnung"]["fehler"] is True and "Materialien nicht angewendet" in man["materialzuordnung"]["warnungen"][0]
+        assert any("Materialien nicht angewendet" in h for h in man["hinweise"])
+        assert "Materialschritt fehlgeschlagen" in (tmp_path / "logs" / "knetomati.log").read_text(encoding="utf-8")
+        assert not (vdir / "modell_farben.glb").exists()
+        assert next(z for z in versionen.pruefliste(p, a["id"], vdir) if z["punkt"] == "Materialplätze")["ok"] is False
+    finally:
+        ws.beenden()
+
+
+def test_kette_ohne_plaetze_laesst_modell_unberuehrt(tmp_path, monkeypatch):
+    if not HAT_BLENDER:
+        pytest.skip("Blender fehlt")
+    p, b, m, a, bild = _kette_vorbereiten(tmp_path, monkeypatch, [])
+    from core.dienste import projekte
+    ws = warteschlange.Warteschlange(tmp_path, comfy=FarbigerComfy(tmp_path))
+    try:
+        j = warte_auf(ws, ws.einreihen("kneten", {"projekt": p, "bereich": b, "modell": m, "bild": str(bild), "aufloesung": 512,
+                                                  "max_dreiecke": 1000, "masse": [], "auftrag": a["id"]}))
+        assert j["status"] == "fertig", j
+        man = json.loads((projekte.version_pfad(p, b, m, 1) / "manifest.json").read_text())
+        assert "materialzuordnung" not in man and not (projekte.version_pfad(p, b, m, 1) / "modell_farben.glb").exists()
+    finally:
+        ws.beenden()
+
+
+@pytest.mark.skipif(not HAT_BLENDER, reason="Blender fehlt")
+def test_job_art_materialien_legt_neue_version_an(tmp_path, monkeypatch):
+    monkeypatch.setenv("KNETOMATI_WERKSTATT", str(tmp_path))
+    from core.dienste import projekte, versionen
+    from tests.test_materialien import FARBEN, _glb_quader
+    p = projekte.anlegen("Testwelt", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = projekte.neue_version(p, b, m)
+    _glb_quader(vd / "modell.glb", list(FARBEN.values()))
+    versionen.manifest_schreiben(vd, {"modell": m, "version": n, "status": "abnahme", "materialien": []})
+    assert "materialien" in warteschlange.ARTEN
+    ws = warteschlange.Warteschlange(tmp_path, comfy=FarbigerComfy(tmp_path))
+    try:
+        j = warte_auf(ws, ws.einreihen("materialien", {"projekt": p, "bereich": b, "modell": m, "version": n,
+                                                       "plaetze": ["Concrete", "Hazard", "Team"]}))
+        assert j["status"] == "fertig", j
+        assert j["ergebnis"]["version"] == 2 and "Hazard" in j["ergebnis"]["anteile"]
+        man2 = versionen.manifest_lesen(projekte.version_pfad(p, b, m, 2))
+        assert man2["materialzuordnung"]["quelle_version"] == 1 and "Team" in man2["materialien"]
+    finally:
+        ws.beenden()

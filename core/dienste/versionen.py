@@ -76,6 +76,37 @@ def _auftrag(projekt_id, auftrag):
     return auftrag
 
 
+def _punkt_materialplaetze(auftrag: dict | None, man: dict) -> dict | None:
+    """Prüfpunkt „Materialplätze“: angeforderte Plätze gegen `materialzuordnung.nicht_gefunden` und Warnungen.
+    Leere Team-/Fraktionsplätze (umfärbbar) sind in Ordnung, sie bekommen nur einen Hinweis."""
+    from core.dienste import materialien
+    mz = man.get("materialzuordnung") or {}
+    verlangt = materialien.plaetze_aus_auftrag(auftrag or {}) or list(mz.get("plaetze") or [])
+    if not verlangt:
+        return None   # nichts verlangt: Punkt entfällt
+    if not mz:
+        return {"punkt": "Materialplätze", "ok": False,
+                "text": "verlangt: " + ", ".join(verlangt) + " – noch keinem Material zugeordnet"}
+    if mz.get("fehler"):
+        return {"punkt": "Materialplätze", "ok": False, "text": " ".join(mz.get("warnungen") or ["Zuordnung fehlgeschlagen"])}
+    n = materialien.norm
+    vorhanden = {n(p) for p in mz.get("plaetze") or []}
+    leer = {n(p) for p in mz.get("nicht_gefunden") or []}
+    umf = {n(p) for p in (mz.get("umfaerbbar") or {})}
+    fehlt = [p for p in verlangt if n(p) not in vorhanden or (n(p) in leer and n(p) not in umf)]
+    nur_hinweis = [p for p in verlangt if n(p) in leer and n(p) in umf and n(p) in vorhanden]
+    teile = []
+    if fehlt:
+        teile.append("nicht gefunden: " + ", ".join(fehlt))
+    else:
+        teile.append(f"alle {len(verlangt)} Plätze vorhanden")
+    if nur_hinweis:
+        teile.append("leer, aber umfärbbar: " + ", ".join(nur_hinweis))
+    if mz.get("warnungen"):
+        teile.append(f"{len(mz['warnungen'])} Warnung(en): " + " | ".join(mz["warnungen"][:3]))
+    return {"punkt": "Materialplätze", "ok": not fehlt, "text": "; ".join(teile)}
+
+
 def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
     vd = Path(version_dir)
     auftrag = _auftrag(projekt_id, auftrag_or_None)
@@ -150,8 +181,18 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
                     "text": "Breite, Höhe und Tiefe wurden einzeln skaliert (höchstens 10 % Abweichung vom "
                             "gleichmäßigen Faktor)" + (f": {' / '.join(f'{v:.3f}' for v in f)}" if f else "")})
 
-    # Lizenz
-    lic = (man.get("lizenz") or {}).get("art")
-    out.append({"punkt": "Lizenz gesetzt", "ok": bool(lic) and lic != "unbekannt",
-                "text": f"Lizenz: {lic}" if lic else "keine Lizenz im Manifest"})
+    punkt_mat = _punkt_materialplaetze(auftrag, man)
+    if punkt_mat:
+        out.append(punkt_mat)
+
+    # Lizenz (weist nur hin, sperrt nie etwas)
+    from core.dienste import lizenzen
+    try:
+        md = Path(version_dir).parent.parent
+    except Exception:
+        md = None
+    z = lizenzen.zusammenfassung(man.get("lizenz"), md)
+    urh = (man.get("lizenz") or {}).get("urheber")
+    out.append({"punkt": "Lizenz gesetzt", "ok": lizenzen.ampel(z["stufe"]), "stufe": z["stufe"], "lizenz": z["kurz"],
+                "text": f"Lizenz: {z['kurz']}. {z['text']}" + (f" Urheber: {urh}." if urh else "")})
     return out

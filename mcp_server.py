@@ -32,6 +32,12 @@ _MASS = {"type": "array", "items": {"type": "object", "properties": {
     "required": ["was", "wert"]}}
 
 
+_PLAETZE = {"type": "array", "items": {"type": "string"},
+            "description": "Benannte Materialplätze des Modells, z. B. [\"ConcreteDark\", \"Concrete\", \"Steel\", \"Team\", \"LightWarm\"]. "
+                           "Das Programm ordnet nach dem Kneten jede Fläche per Farbe einem Platz zu und legt je Platz ein benanntes Material an "
+                           "(Team-Plätze sind umfärbbar markiert)."}
+
+
 def _schema(props: dict, req: list[str]) -> dict:
     return {"type": "object", "properties": props, "required": req}
 
@@ -45,7 +51,7 @@ TOOLS = [
      _schema({"projekt": _S, "titel": _S, "bereich": _S, "modell": _S,
               "weg": {"type": "string", "enum": ["ki", "skript", "hand", "fremd"]},
               "masse": _MASS, "max_dreiecke": {"type": "integer"}, "beschreibung": _S,
-              "absender": _S, "nacht": {"type": "boolean"}}, ["projekt", "titel"]), False),
+              "absender": _S, "nacht": {"type": "boolean"}, "materialplaetze": _PLAETZE}, ["projekt", "titel"]), False),
     ("auftrag_lesen", "Einen Auftrag als JSON und Markdown lesen.",
      _schema({"projekt": _S, "auftrag": _S}, ["projekt", "auftrag"]), True),
     ("modell_info", "Modell: modell.json, Versionen, Manifest und GLB-Daten (Dreiecke, Maße in m) einer Version (Standard: neueste).",
@@ -58,7 +64,8 @@ TOOLS = [
               "qualitaet": {"type": "string", "description": "schnell (512, Entwurf) oder gut (1024, Standard)"},
               "max_dreiecke": {"type": "integer"},
               "masse": {"type": "array", "description": "Maße: [{was: hoehe|breite|tiefe|laenge|grundriss, wert, wert2, "
-                        "einheit: m|cm|mm, art: genau|hoechstens|mindestens|bereich}]", "items": {"type": "object"}}},
+                        "einheit: m|cm|mm, art: genau|hoechstens|mindestens|bereich}]", "items": {"type": "object"}},
+              "materialplaetze": _PLAETZE},
              ["bild"]), False),
     ("modell_lesen", "Alles zur Vorbereitung eines Modells: Einstellungen, Anweisung, Quellen mit Pfaden und Bild-Markierungen, "
      "Versionen mit Manifest und 3D-Markierungen, Vorschau-PNGs; liefert Eingabebild und letzte Vorschau als Bild mit.",
@@ -139,7 +146,7 @@ def call_tool(name: str, args: dict) -> dict:
             from core.dienste import schnell
             return _text(schnell.schnell_auftrag(a["bild"], a.get("anweisung", ""),
                                                  a.get("projekt") or "Schnelltests", a.get("qualitaet"),
-                                                 a.get("max_dreiecke"), a.get("masse")))
+                                                 a.get("max_dreiecke"), a.get("masse"), a.get("materialplaetze")))
         if name == "modell_lesen":
             from core.dienste import vorbereitung
             r = vorbereitung.modell_lesen(a["projekt"], a["bereich"], a["modell"])
