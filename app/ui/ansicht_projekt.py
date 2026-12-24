@@ -146,6 +146,11 @@ class ProjektAnsicht(QWidget):
         kontext.daten_geaendert.connect(self.neu)
         self.neu()
 
+    def meldungs_zeile(self):
+        """Kurzmeldungen erscheinen in der Titelzeile, frei zwischen Titel und Knöpfen."""
+        z = self.titel.parentWidget()
+        return z, z.rect()
+
     # ---------- Anzeige ----------
     def neu(self, *_):
         k = self.kontext

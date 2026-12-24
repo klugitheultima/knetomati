@@ -6,7 +6,7 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
                                QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QTextEdit, QToolButton,
@@ -505,7 +505,8 @@ class Hauptfenster(QMainWindow):
 
     def _baue_ebenen(self):
         w = self.centralWidget()
-        self.toasts = ToastStapel(w, abstand_unten=66)
+        self.toasts = ToastStapel(w, anker=self._meldungs_anker)      # Meldungen oben mittig in der Titelzeile
+        self.stapel.currentChanged.connect(lambda _i: QTimer.singleShot(0, self.toasts.neu_ordnen))
         self.palette = Befehlspalette(w, self._befehle)
         self.kuerzel_ansicht = KuerzelUebersicht(w)
         self.ablage_ebene = AblageEbene(w)
@@ -972,8 +973,35 @@ class Hauptfenster(QMainWindow):
     def feedback(self):
         FeedbackDialog(self, self.kontext).exec()
 
+    def _meldungs_anker(self) -> list:
+        """Wo Kurzmeldungen hinkommen (Koordinaten im Zentral-Widget), beste zuerst: die Titelzeile der aktuellen Ansicht,
+        dann die freie Mitte der Kopfleiste; zuletzt als Rückfall der Bereich der Ansicht (dort oben mittig)."""
+        w = self.centralWidget()
+        aus = []
+        seite = self.stapel.currentWidget() if hasattr(self, "stapel") else None
+        zeile = getattr(seite, "meldungs_zeile", None)
+        z = zeile() if callable(zeile) else None
+        if z:
+            bezug, r = z
+            r = QRect(bezug.mapTo(w, r.topLeft()), r.size()) if bezug.isVisible() and not r.isEmpty() else QRect()
+            sr = QRect(seite.mapTo(w, QPoint(0, 0)), seite.size())
+            if not r.isEmpty() and sr.contains(r.center()):              # z. B. weggescrollt: nicht nehmen
+                aus.append(r)
+        if hasattr(self, "_kopf") and self._kopf.isVisible():
+            k = self._kopf
+            links = self.b_suche.mapTo(w, QPoint(self.b_suche.width(), 0)).x() if self.b_suche.isVisible() else k.mapTo(w, QPoint(0, 0)).x()
+            rechte = [x.mapTo(w, QPoint(0, 0)).x() for x in (self.pille_gpu, self.pille_mcp, self.nacht, self.b_feedback,
+                                                             self.b_hilfe, self.erkl) if x.isVisible()]
+            rechts = min(rechte) if rechte else k.mapTo(w, QPoint(k.width(), 0)).x()
+            oben = k.mapTo(w, QPoint(0, 0)).y()
+            if rechts > links:
+                aus.append(QRect(links, oben, rechts - links, k.height()))
+        if seite is not None and seite.isVisible():
+            aus.append(("bereich", QRect(seite.mapTo(w, QPoint(0, 0)), seite.size())))
+        return aus
+
     def _meldung(self, text: str, art: str | None = None, knopf=None):
-        """Kurzmeldung: erscheint als Toast unten rechts (und steht im Protokoll)."""
+        """Kurzmeldung: erscheint oben mittig in der Titelzeile der Ansicht (und steht im Protokoll)."""
         self.f_meldung.setText(text)
         self._meldung_timer.start(12000)
         protokoll.log(text)

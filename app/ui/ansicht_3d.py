@@ -226,6 +226,7 @@ class Ansicht3DSeite(QWidget):
         z2.addStretch(1)
         kl.addLayout(z2)
         raster.addWidget(kopf)
+        self._modellkopf = kopf
         # Warteschlange: „Wartet auf dich: 2 von 3“ mit Vorheriges/Nächstes und Namens-Chips (Reihenfolge wie in „Entscheiden“)
         self._wl_hinweis: tuple[str, tuple] | None = None      # (Text, (Bereich, Modell, Version), für die er gilt)
         self.warteleiste = rahmen("leiste", "fluss", 6, (10, 6, 10, 6))
@@ -1160,6 +1161,10 @@ class Ansicht3DSeite(QWidget):
         self._kacheln_aktualisieren()
         if self._vgl_version is not None:
             self._vergleich_aktualisieren()
+
+    def meldungs_zeile(self):
+        """Kurzmeldungen erscheinen in der Kopfzeile mit dem Modellnamen (frei neben „pipe_stack · v1 …“)."""
+        return self._modellkopf, self._modellkopf.rect()
 
     def _kopf_zeigen(self):
         """Kopfzeile: Projekt › Bereich › (Modell steht groß darunter); der Auftragstitel, wenn es einen gibt und er anders lautet."""

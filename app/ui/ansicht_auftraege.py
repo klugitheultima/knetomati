@@ -523,6 +523,11 @@ class AuftraegeAnsicht(QWidget):
         self._wacht.timeout.connect(self._pruefe_aussen)
         self.neu()
 
+    def meldungs_zeile(self):
+        """Kurzmeldungen erscheinen in der Titelzeile, frei zwischen Titel und Knöpfen."""
+        z = self.titel.parentWidget()
+        return z, z.rect()
+
     def _fingerabdruck(self):
         k = self.kontext
         if not k.projekt:

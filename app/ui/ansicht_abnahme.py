@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
@@ -533,6 +533,7 @@ class AbnahmeAnsicht(QWidget):
         fl.addWidget(self.b_alle)
         kopf.addLayout(fl, 0)
         aussen.addLayout(kopf)
+        self._kopf_layout = kopf
         mitte = QHBoxLayout()
         mitte.setSpacing(14)
         aussen.addLayout(mitte, 1)
@@ -717,6 +718,11 @@ class AbnahmeAnsicht(QWidget):
 
     def _meld(self, text: str, ok=True):
         self.kontext.meldung.emit(text)
+
+    def meldungs_zeile(self):
+        """Kurzmeldungen erscheinen in der Titelzeile („Entscheiden – …“), frei zwischen Titel und Fortschritt."""
+        k, t = self._kopf_layout.geometry(), self.titel.geometry()
+        return self, QRect(k.left(), t.top(), k.width(), t.height())
 
     def _bestaetigen(self, titel, text, ja, nein="Abbrechen") -> bool:
         return entscheidung.frage(self, titel, text, ja, nein)
