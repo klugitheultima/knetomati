@@ -166,3 +166,31 @@ def test_schaltschrank_glb(tmp_path):
     assert gefunden == len(netz.normalen_soll)
     assert falsch == 0
     assert math.isclose(e["bbox_min"][1], 0.0, abs_tol=1e-4)
+
+
+@pytest.mark.parametrize("par", [{}, ALT, {**ALT, "kabelkanal": "-x"}])
+def test_koerper_geschlossen(par):
+    """Alle Körper außer den Abziehbildern (einseitige Einzelflächen) sind geschlossen: jede Kante genau zweimal."""
+    from collections import Counter
+    netz, *_ = bs.bauen("schaltschrank", par)
+    abz = set(getattr(netz, "normalen_soll", {}))
+    c = Counter()
+    for fi, (idx, _, _) in enumerate(netz.faces):
+        if fi in abz:
+            continue
+        for k in range(len(idx)):
+            e = (idx[k], idx[(k + 1) % len(idx)])
+            c[(min(e), max(e))] += 1
+    assert all(v == 2 for v in c.values())
+
+
+def test_dachecke_geknickt_mit_dicke():
+    """Die heruntergebogene Dachecke ist eine geschlossene Platte: Ober- und Unterseite senken sich gleich weit ab."""
+    netz, *_ = bs.bauen("schaltschrank", ALT)
+    V = [bs.aus(v, runden=6) for v in netz.verts]
+    ecke = [v for v in V if abs(v[0] + 0.375) < 1e-6 and abs(v[2] + 0.2) < 1e-6]
+    ys = sorted(v[1] for v in ecke)
+    assert len(ys) == 2                                       # oben und unten, kein loser Punkt
+    assert ys[1] == pytest.approx(1.25 - 0.03) and ys[0] == pytest.approx(1.205 - 0.03)
+    m, mn, mx = masse_datei(netz)
+    assert m == pytest.approx([0.75, 1.25, 0.40], abs=1e-6)

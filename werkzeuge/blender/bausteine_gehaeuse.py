@@ -130,6 +130,37 @@ def _prisma(netz, mitte, achse, radius, laenge, seiten, material, radius2=None, 
     netz.ringe(ringe, material, laengs_scharf=True)
 
 
+def _dach_geknickt(netz, material, dx0, dx1, dz0, dz1, H, Hb, dn, T, ecke, a, b):
+    """Dachplatte (geschlossen, mit Dicke) mit einer heruntergebogenen vorderen Ecke bei (dx0, dz0): zwei Knicklinien
+    quer über die Ecke (s = 1 und s = 0,5 mit s = Δx/a + Δz/b); Ober- und Unterseite senken sich gleich weit ab,
+    die Blechstärke bleibt. Knick bei s = 0,5 um 40 %, an der Ecke um `ecke`. Alle Kanten hart."""
+    def senkung(x, z):
+        s_ = (x - dx0) / a + (z - dz0) / b
+        if s_ >= 1.0:
+            return 0.0
+        if s_ >= 0.5:
+            return ecke * 0.8 * (1.0 - s_)
+        return ecke * (0.4 + 1.2 * (0.5 - s_))
+    umriss = [(dx0, dz0), (dx0 + a / 2, dz0), (dx0 + a, dz0), (dx1, dz0), (dx1, dz1), (dx0, dz1),
+              (dx0, dz0 + b), (dx0, dz0 + b / 2)]
+    m = netz._mat(material)
+    o = len(netz.verts)
+    for x, z in umriss:
+        netz.verts.append((x, H - dn * (z - dz0) / T - senkung(x, z), z))
+    u = len(netz.verts)
+    for x, z in umriss:
+        netz.verts.append((x, Hb - senkung(x, z), z))
+    n = len(umriss)
+    oben = [[2, 3, 4, 5, 6], [1, 2, 6, 7], [0, 1, 7]]          # eben: Hauptfläche, Knickstreifen, Ecke
+    flaechen = [tuple(o + i for i in f) for f in oben] + [tuple(u + i for i in reversed(f)) for f in oben]
+    flaechen += [(o + i, u + i, u + (i + 1) % n, o + (i + 1) % n) for i in range(n)]
+    for f in flaechen:
+        netz.faces.append((f, m, False))
+        for k in range(len(f)):
+            e = (f[k], f[(k + 1) % len(f)])
+            netz.scharf.add((min(e), max(e)))
+
+
 # ----------------------------------------------------------------------------
 # schaltschrank
 # ----------------------------------------------------------------------------
@@ -221,18 +252,12 @@ def baue_schaltschrank(p):
     dx0, dx1 = xl - us, xr + us
     dz0, dz1 = -T / 2, T / 2
     ecke = float(p["dach_ecke"])
-    pts = []
-    for x in (dx0, dx1):
-        for z in (dz0, dz1):
-            yo = H if z < 0 else H - dn
-            yu = Hb
-            if ecke > 0 and x == dx0 and z == dz0:
-                yo, yu = yo - ecke, yu - ecke
-            pts += [(x, yu, z), (x, yo, z)]
-    if ecke > 0:   # Knickpunkte, damit nur die Ecke abknickt
-        for (x, z) in ((dx0 + 0.18, dz0), (dx0, dz0 + 0.14)):
-            pts += [(x, Hb, z), (x, H - dn * (z - dz0) / T, z)]
-    bb.koerper(netz, pts, m_geh)
+    if ecke > 0:
+        _dach_geknickt(netz, m_geh, dx0, dx1, dz0, dz1, H, Hb, dn, T, ecke,
+                       a=0.35 * (dx1 - dx0), b=0.95 * (zf - dz0))
+    else:
+        bb.koerper(netz, [(x, y, z) for x in (dx0, dx1) for z in (dz0, dz1)
+                          for y in (Hb, H if z < 0 else H - dn)], m_geh)
 
     # --- Tür (geschlossen gebaut, dann um das Scharnier gedreht)
     anschlag_x = xl + 0.02       # Scharnierseite (gegenüber dem Kabelkanal)
