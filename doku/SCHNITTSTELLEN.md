@@ -45,7 +45,8 @@ projekte/<projekt_id>/
       modell.glb
       manifest.json             # siehe unten
       bericht.md
-      markierungen.json         # [{nr, text, punkt:[x,y,z], kamera:{pos:[..], ziel:[..]}, erledigt:false}]
+      markierungen.json         # [{nr, text, punkt:[x,y,z], kamera:{pos:[..], ziel:[..]}, erledigt:false,
+                                #   pose?: {id, name, art, clip?, stelle?, zeit?, gelenke?}}]  (pose fehlt = Ruhe)
       vorschau/*.png
   auftraege/<YYYY-MM-DD>_<auftrag_id>/
     auftrag.md                  # menschlich lesbar, Abschnitte "## Was", "## Maße", "## Vorgaben", "## Lieferung"
@@ -112,7 +113,9 @@ uebernehmen(projekt_id, bereich_id, pfad) -> dict       # kopiert als neues Mode
 
 # versionen.py
 manifest_schreiben(version_dir, daten) ; manifest_lesen(version_dir) -> dict
-markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera) -> dict
+markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera, arten=None, pose=None) -> dict
+# zustaende.py: ermitteln(glb) -> {zustaende, gelenke, haupt, clips, clip_ende} (Ruhe + markante Stellung je Clip bzw.
+#   Gelenk; GLB-extras `zustaende` ersetzen die Automatik), posiertes_glb(glb, zustand, ziel), vorschau_bilder(version_dir)
 pruefliste(projekt_id, auftrag_or_None, version_dir) -> list[dict]   # [{punkt, ok:bool|None, text}]
                                                         # prüft: GLB vorhanden, Dreiecke ≤ Budget, Maße laut Auftrag (Toleranz 2 %), Lizenz gesetzt
 

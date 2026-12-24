@@ -225,6 +225,22 @@ QLabel[rolle="symbol_gross"] { font-size: 44px; border: 0; }
 QLabel[rolle="symbol_mittel"] { font-size: 22px; border: 0; }
 QFrame[rolle="ki_hinweis"] { background: rgba(0, 229, 255, 26); border: 1px solid %(cyan)s; %(r_karte2)s }
 QFrame[rolle="vorschau_leiste"] { background: rgba(255, 138, 42, 30); border: 1px solid %(accent)s; %(r_karte2)s }
+QFrame[rolle="bereit_leiste"] { background: rgba(63, 230, 164, 24); border: 1px solid %(ok)s; %(r_karte2)s }
+QFrame[rolle="bildleiste"] { background: rgba(37,26,66,150); border: 1px solid %(line)s; %(r_karte2)s }
+QFrame[rolle="bildleiste"][ziehen="true"] { border: 2px dashed %(cyan)s; background: rgba(0,229,255,20); }
+QWidget#bildleiste_innen { background: transparent; }
+QFrame[rolle="daumen"] { background: transparent; border: 2px solid transparent; border-radius: 10px; }
+QFrame[rolle="daumen"]:hover { border-color: %(feld_rand)s; background: rgba(255,255,255,8); }
+QFrame[rolle="daumen"][art="anhang"] { border: 2px dashed %(line)s; }
+QFrame[rolle="daumen"][art="anhang"]:hover { border-color: %(cyan)s; }
+QFrame[rolle="daumen"][gewaehlt="true"] { border: 2px solid %(accent)s; background: rgba(255,138,42,40); }
+QLabel[rolle="daumenbild"] { background: %(bild_dunkel)s; border-radius: 6px; }
+QLabel[rolle="daumenname"] { font-size: %(px_mini)s; color: %(dim)s; }
+QLabel[rolle="daumenmarke"] { font-size: 11px; font-weight: 700; color: %(dim)s; padding: 0 4px; border-radius: 7px; background: %(line)s; }
+QLabel[rolle="daumenmarke"][haupt="true"] { color: %(auf_akzent)s; background: %(accent2)s; }
+QLabel[rolle="daumen_plus"] { font-size: %(px_mini)s; color: %(dim)s; border: 2px dashed %(feld_rand)s; border-radius: 10px; background: transparent; }
+QLabel[rolle="daumen_plus"]:hover { border-color: %(cyan)s; color: %(text)s; }
+QLabel[rolle="editor_info"] { font-size: %(px_klein)s; color: %(dim)s; }
 QLabel#anhang_kachel_bild { background: %(bild_dunkel)s; border: 1px solid %(line)s; border-radius: %(radius_klein)s; color: %(dim)s; font-size: 15px; }
 QLabel#anhang_kachel_bild[probe="true"] { font-family: %(schrift_mono)s; font-size: 11px; padding: 8px 10px; color: #b9b0dc; }
 QLabel[rolle="durchgestrichen"] { text-decoration: line-through; color: %(dim)s; }

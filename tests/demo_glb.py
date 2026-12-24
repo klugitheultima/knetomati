@@ -119,3 +119,43 @@ def figur(pfad: Path) -> Path:
                        "animations": [{"name": "Winken", "samplers": [{"input": t, "output": r}],
                                        "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}]}]})
     return Path(pfad)
+
+
+def klappwand(pfad: Path, extras_zustaende: list | None = None) -> Path:
+    """Ständer mit zwei Klappflügeln an Scharnieren (Ruhelage: eingeklappt nach hinten, je ±90° um Y).
+    Clips: „eingeklappt“ und „ausgefahren“ (reine Posen), „ausfahren“ und „einklappen“ (Bewegung zwischen beiden),
+    „wackeln“ (Schleife: Flügel halb auf und wieder zu) und „Antrieb“ (dreht nur einen Knoten ohne Netz)."""
+    b = _Bau()
+    meshes = [b.kasten((-0.05, 0, -0.05), (0.05, 1, 0.05)),       # Ständer
+              b.kasten((-1, 0, -0.02), (0, 1, 0.02)),             # Flügel links (Scharnier bei x = 0)
+              b.kasten((0, 0, -0.02), (1, 1, 0.02))]              # Flügel rechts
+    zu_l, zu_r, auf = _quat((0, 1, 0), -90), _quat((0, 1, 0), 90), _quat((0, 1, 0), 0)
+    nodes = [
+        {"name": "Staender", "mesh": 0, "children": [1, 2, 3]},
+        {"name": "Fluegel_L", "mesh": 1, "translation": [-0.05, 0, 0], "rotation": zu_l},
+        {"name": "Fluegel_R", "mesh": 2, "translation": [0.05, 0, 0], "rotation": zu_r},
+        {"name": "Welle", "translation": [0, 0.5, 0]},
+    ]
+    t2 = b.daten("f", [0.0, 0.1], "SCALAR", 5126, True)
+    t3 = b.daten("f", [0.0, 0.25, 0.5], "SCALAR", 5126, True)
+
+    def rot(*qs):
+        return b.daten("4f", list(qs), "VEC4", 5126)
+
+    def clip(name, zeit, l, r):
+        return {"name": name, "samplers": [{"input": zeit, "output": l}, {"input": zeit, "output": r}],
+                "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}},
+                             {"sampler": 1, "target": {"node": 2, "path": "rotation"}}]}
+    halb_l, halb_r = _quat((0, 1, 0), -45), _quat((0, 1, 0), 45)
+    anim = [clip("ausfahren", t3, rot(zu_l, halb_l, auf), rot(zu_r, halb_r, auf)),
+            clip("ausgefahren", t2, rot(auf, auf), rot(auf, auf)),
+            clip("eingeklappt", t2, rot(zu_l, zu_l), rot(zu_r, zu_r)),
+            clip("einklappen", t3, rot(auf, halb_l, zu_l), rot(auf, halb_r, zu_r)),
+            clip("wackeln", t3, rot(zu_l, _quat((0, 1, 0), -60), zu_l), rot(zu_r, _quat((0, 1, 0), 60), zu_r)),
+            {"name": "Antrieb", "samplers": [{"input": t3, "output": rot(auf, _quat((1, 0, 0), 90), _quat((1, 0, 0), 180))}],
+             "channels": [{"sampler": 0, "target": {"node": 3, "path": "rotation"}}]}]
+    szene = {"nodes": [0]}
+    if extras_zustaende is not None:
+        szene["extras"] = {"zustaende": extras_zustaende}
+    b.schreiben(pfad, {"scene": 0, "scenes": [szene], "nodes": nodes, "meshes": meshes, "animations": anim})
+    return Path(pfad)

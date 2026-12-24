@@ -63,6 +63,20 @@ def _ansicht_nr(p: Path):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p.name)]
 
 
+def bilder_der_version(vd: Path) -> list[Path]:
+    """Vorschaubilder einer Version: die Ansichten, an zweiter Stelle das Bild der ausgefahrenen Stellung (falls es eins gibt –
+    aus ``vorschau/zustand_*.png`` oder dem Zustands-Cache der Werkstatt, siehe core.dienste.zustaende)."""
+    vor = sorted((vd / "vorschau").glob("*.png"), key=_ansicht_nr) if (vd / "vorschau").is_dir() else []
+    zb = kern.wert("zustaende.vorschau_bilder", vd, standard=[]) or []
+    ansichten = [x for x in vor if x not in zb]
+    return ansichten[:1] + list(zb) + ansichten[1:]
+
+
+def ist_zustandsbild(pfad) -> bool:
+    n = Path(pfad).name if pfad else ""
+    return n.startswith("zustand_") or "__" in n
+
+
 def versionen_uebersicht(kontext, mit_verworfen=False) -> list[dict]:
     """Je Modell die neueste Version mit Stand: [{bereich, bereich_name, modell, name, version, status, vorschau, quelle, modell_status}]."""
     out = []
@@ -78,9 +92,11 @@ def versionen_uebersicht(kontext, mit_verworfen=False) -> list[dict]:
                 continue
             vd = md / "versionen" / f"v{vs[-1]}"
             man = kern.wert("versionen.manifest_lesen", vd, standard={})
-            vorschau = sorted((vd / "vorschau").glob("*.png"), key=_ansicht_nr) if (vd / "vorschau").is_dir() else []
+            vorschau = bilder_der_version(vd)
+            zb = kern.wert("zustaende.vorschau_bilder", vd, standard=[]) or []
             out.append({"bereich": b["id"], "bereich_name": b["name"], "modell": m["id"], "name": m["name"],
                         "version": vs[-1], "status": man.get("status", ""), "vorschau": vorschau[0] if vorschau else None, "vorschauen": vorschau,
+                        "zustand_bild": zb[0] if zb else None,
                         "quelle": quellbild(md, man), "modell_status": m.get("status", "")})
     return out
 

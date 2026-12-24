@@ -23,6 +23,7 @@ class BildCanvas(QWidget):
     markierung_gewaehlt = Signal(int)     # Index oder -1
     zuschnitt_bereit = Signal(bool)
     anpassung_geaendert = Signal()        # Regler-Vorschau (Helligkeit …) hat sich geändert
+    blaettern = Signal(int)               # ← / → ohne Zusatztaste: voriges / nächstes Bild (Werkstatt-Bildleiste)
     farbe_aufgenommen = Signal(QColor, bool)   # Pipette: Farbe aus dem Bild, True = vom Pipetten-Werkzeug (nicht Alt-Klick)
 
     def __init__(self, parent=None):
@@ -434,6 +435,8 @@ class BildCanvas(QWidget):
             self.zuschnitt_anwenden()
         elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.modus == "markieren":
             self.markierung_loeschen()
+        elif e.key() in (Qt.Key_Left, Qt.Key_Right) and not e.modifiers():
+            self.blaettern.emit(-1 if e.key() == Qt.Key_Left else 1)
         elif e.key() == Qt.Key_Escape:
             self._rahmen = None
             self.zuschnitt_bereit.emit(False)

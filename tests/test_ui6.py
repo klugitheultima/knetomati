@@ -112,8 +112,10 @@ def test_mcp_auftrag_bearbeitung(ws):
 def test_mehrere_bilder_zeigen_die_galerie_gross(fenster, ws):
     p, b, m, aid, ad = _demo(ws)
     wb = _werkbank(fenster, p, aid)
-    assert wb.mitte_stapel.currentIndex() == 1 and wb._vorschau is None              # zwei gleichwertige Bilder: Galerie
-    assert wb.galerie.isVisibleTo(wb) and wb.leer_titel.text() == "Noch keine Version"
+    # UI7: zwei gleichwertige Bilder – das erste steht gleich als Vorschau im Editor, die Galerie ist einen Klick entfernt
+    assert wb.mitte_stapel.currentIndex() == 0 and wb._vorschau == ad / "ansicht_vorn.png"
+    wb.b_vorschau_alle.click()
+    assert wb.mitte_stapel.currentIndex() == 1 and wb.galerie.isVisibleTo(wb) and wb.leer_titel.text() == "Anhänge vom Auftrag"
     k = wb.galerie.kacheln
     assert [Path(x).name for x in k] == ["ansicht_vorn.png", "ansicht_seite.png", "bestand.glb"]
     vorn = k[str(ad / "ansicht_vorn.png")]
@@ -124,7 +126,7 @@ def test_mehrere_bilder_zeigen_die_galerie_gross(fenster, ws):
     assert "In 3D ansehen" in g.knoepfe["ansehen"].text() and "Als Vergleich übernehmen" in g.knoepfe["vergleich"].text()
     assert warte(lambda: g.bild.pixmap() is not None and not g.bild.pixmap().isNull(), 5)   # 3D-Vorschau gerendert
     assert "200 × 160 px" in " ".join(lbl.text() for lbl in vorn.findChildren(type(vorn.name)))
-    assert not wb.vorschau_leiste.isVisibleTo(wb) and not wb.b_galerie_zurueck.isVisibleTo(wb)
+    assert not wb.vorschau_leiste.isVisibleTo(wb) and wb.b_galerie_zurueck.isVisibleTo(wb)
 
 
 def test_damit_arbeiten_kopiert_und_oeffnet_den_editor(fenster, ws):
@@ -157,6 +159,7 @@ def test_glb_ansehen_und_als_vergleich(fenster, ws):
     from core.dienste import projekte
     p, b, m, aid, ad = _demo(ws)
     wb = _werkbank(fenster, p, aid)
+    wb.zeige_galerie(True)
     g = wb.galerie.kacheln[str(ad / "bestand.glb")]
     g.knoepfe["ansehen"].click()
     assert wb._anh_dialog is not None and wb._anh_dialog.art == "3d"
@@ -166,7 +169,8 @@ def test_glb_ansehen_und_als_vergleich(fenster, ws):
     md = projekte.modell_pfad(p, b, m)
     q = json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8"))
     assert q[0]["datei"] == "bestand.glb" and q[0]["art"] == "fremd_asset"
-    assert warte(lambda: wb.mitte_stapel.currentIndex() == 1, 2)                     # noch kein Bild: Galerie bleibt
+    assert warte(lambda: wb.mitte_stapel.currentIndex() == 1, 2)                     # Galerie bleibt offen
+    assert wb._vorschau == ad / "ansicht_vorn.png"                                   # das Bild im Editor bleibt Vorschau
 
 
 # ---------------------------------------------------------------- ein Hauptbild: gleich im Editor, übernommen erst bei Aktion
@@ -214,11 +218,13 @@ def test_ki_hinweis_allgemein_und_genau(fenster, ws):
     (wach / "demo.json").write_text(json.dumps({"wer": "Demo-Sitzung", "seit": "2026-01-01T10:00:00+01:00",
                                                 "bis": "2099-01-01T10:00:00+01:00"}), encoding="utf-8")
     wb._ki_hinweis_neu()
-    assert wb.ki_hinweis.isVisibleTo(wb) and "KI-Sitzungen arbeiten gerade" in wb.ki_text.text()
-    assert "Demo-Sitzung" in wb.ki_text.text()
+    # UI7: Weg „Skript“ und eine aktive KI-Sitzung – klare Botschaft, ehrlich, dass die Zuordnung fehlt
+    assert wb.ki_hinweis.isVisibleTo(wb) and "Wird gerade gebaut – du musst nichts tun." in wb.ki_text.text()
+    assert "Demo-Sitzung" in wb.ki_text.text() and "nicht eingetragen" in wb.ki_text.text()
     auftraege.bearbeitung_setzen(p, aid, "Demo-Sitzung", bis=60)
     fenster.kontext.aktualisieren()
-    assert warte(lambda: "Wird gerade von einer KI-Sitzung gebaut" in wb.ki_text.text(), 2)
+    assert warte(lambda: "Demo-Sitzung baut das Modell seit" in wb.ki_text.text(), 2)
+    assert "Wird gerade gebaut – du musst nichts tun." in wb.ki_text.text()
     wb.galerie.kacheln[str(ad / "ansicht_vorn.png")].knoepfe["arbeiten"].click()
     assert warte(lambda: wb.mitte_stapel.currentIndex() == 0, 2) and wb.ki_hinweis.isVisibleTo(wb)   # auch über dem Bild
 

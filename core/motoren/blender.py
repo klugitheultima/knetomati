@@ -62,9 +62,32 @@ def ausfuehren(skript: str, *args, timeout=600) -> dict:
     return ergebnis
 
 
-def vorschau(glb, ziel_prefix, winkel=(30, 150), oben="+Y") -> list[Path]:
+def vorschau(glb, ziel_prefix, winkel=(30, 150), oben="+Y", zustand=True) -> list[Path]:
+    """Vorschaubilder <ziel_prefix>_<i>.png. Hat die GLB Clips mit einer markanten Stellung (z. B. ausgefahren), kommt
+    ``zustand_<name>_0.png`` daneben dazu (zustand=False schaltet das ab; ein Fehler dabei kostet nur dieses Bild)."""
     Path(ziel_prefix).parent.mkdir(parents=True, exist_ok=True)
     erg = ausfuehren("vorschau.py", glb, ziel_prefix, ",".join(str(w) for w in winkel), 768, oben)
+    dateien = [Path(p) for p in erg["dateien"]]
+    if zustand:
+        try:
+            dateien += zustand_vorschau(glb, Path(ziel_prefix).parent, winkel[0] if winkel else 30, oben)
+        except Exception:  # noqa: BLE001 – Zusatzbild, kein Muss
+            pass
+    return dateien
+
+
+def zustand_vorschau(glb, ordner, winkel=30, oben="+Y") -> list[Path]:
+    """Ein Bild der Hauptstellung (siehe core.dienste.zustaende.hauptzustand, nur aus Clips) als ``zustand_<name>_0.png``."""
+    import tempfile
+    from core.dienste import zustaende
+    if not zustaende.hat_zustaende(glb):
+        return []
+    h = zustaende.hauptzustand(zustaende.ermitteln(glb), nur_clips=True)
+    if h is None:
+        return []
+    with tempfile.TemporaryDirectory(prefix="zustand_") as tmp:
+        posiert = zustaende.posiertes_glb(glb, h, Path(tmp) / "posiert.glb")
+        erg = ausfuehren("vorschau.py", posiert, Path(ordner) / f"zustand_{zustaende.slug(h['name'])}", str(winkel), 768, oben)
     return [Path(p) for p in erg["dateien"]]
 
 

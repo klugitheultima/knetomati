@@ -59,3 +59,29 @@ def importieren(projekt_id: str, bereich_id: str, modell_id: str, pfad, art: str
     daten.append(eintrag)
     d.json_schreiben(qj, daten)
     return eintrag
+
+
+# Ansichten: mehrere Bilder eines Modells (vorn, seitlich …). Geknetet wird nur das Hauptbild (modell.json „eingabe“),
+# die übrigen Ansichten sind Vorlage für dich bzw. den KI-Assistenten (modell_lesen liefert sie mit).
+ANSICHTEN = {"vorn": "Vorn", "seite": "Seitlich", "hinten": "Hinten", "oben": "Oben", "unten": "Unten", "detail": "Detail"}
+
+
+def ansicht_setzen(projekt_id: str, bereich_id: str, modell_id: str, datei: str, ansicht: str | None) -> dict:
+    """Merkt sich an einer Quelle, welche Ansicht sie zeigt (``ansicht`` aus ANSICHTEN, leer/None = keine Angabe)."""
+    ansicht = (ansicht or "").strip().lower()
+    if ansicht and ansicht not in ANSICHTEN:
+        raise ValueError(f"Unbekannte Ansicht: {ansicht} (erlaubt: {', '.join(ANSICHTEN)})")
+    qj = projekte.modell_pfad(projekt_id, bereich_id, modell_id) / "quellen" / "quellen.json"
+    daten = d.json_lesen(qj, [])
+    treffer = None
+    for q in daten:
+        if q.get("datei") == datei:
+            treffer = q
+            if ansicht:
+                q["ansicht"] = ansicht
+            else:
+                q.pop("ansicht", None)
+    if treffer is None:
+        raise FileNotFoundError(f"Quelle {datei} ist nicht eingetragen")
+    d.json_schreiben(qj, daten)
+    return treffer

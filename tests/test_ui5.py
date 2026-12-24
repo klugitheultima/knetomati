@@ -144,7 +144,7 @@ def test_leeres_modell_im_neuen_bereich_per_baum_anklickbar(fenster, ws):
         if mit_auftrag:                                                  # UI6: einziges Anhangbild als Vorschau im Editor
             assert wb.mitte_stapel.currentIndex() == 0 and wb.vorschau_leiste.isVisibleTo(wb)
         else:
-            assert wb.mitte_stapel.currentIndex() == 1 and wb.leer_titel.text() == "Noch keine Version"
+            assert wb.mitte_stapel.currentIndex() == 1 and wb.leer_titel.text() == "Fang mit einem Bild an"   # UI7: kein „Noch keine Version“
             assert wb.leer_ablage.isVisibleTo(wb) and not wb.vorschau_leiste.isVisibleTo(wb)
 
 

@@ -8,7 +8,7 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 |---|---|
 | `projekte`, `projekt_baum` | Überblick über Projekte, Bereiche, Modelle, Versionen |
 | `auftraege`, `auftrag_lesen`, `auftrag_anlegen` | Aufträge lesen / neu anlegen (Status eingang). `auftrag_anlegen` nimmt auch `materialplaetze` (siehe unten) |
-| `modell_lesen` | Vorbereitung: Einstellungen, Anweisung, Quellen (absolute Pfade) mit Bild-Markierungen, Versionen mit Manifest und 3D-Markierungen, Vorschau-PNGs; liefert Eingabebild und letzte Vorschau (≤ 1024 px) als Bild |
+| `modell_lesen` | Vorbereitung: Einstellungen, Anweisung, Quellen (absolute Pfade) mit Bild-Markierungen, Versionen mit Manifest und 3D-Markierungen, Vorschau-PNGs; liefert Eingabebild und letzte Vorschau (≤ 1024 px) als Bild; `ansichten` listet alle Bildquellen mit Ansicht (vorn, seite …) und Kennzeichen `hauptbild` – geknetet wird nur das Hauptbild, die übrigen Ansichten sind Vorlage fürs Bauen |
 | `modell_info` | Manifest und GLB-Daten (Dreiecke, Maße in m) einer Version |
 | `bild_bearbeitet_ablegen` | bearbeitete Bildfassung als neue Eingabe ablegen (wird aktuelle Eingabe) |
 | `auftrag_freigeben` | Status freigegeben, optional Einstellungen/Anweisung setzen; das offene Programm knetet |

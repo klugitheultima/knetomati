@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QMenu, QPushButton, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QScrollArea, QSlider, QSpinBox,
@@ -19,6 +19,7 @@ from app.ui.bausteine import (Ablage, Optionen, Schritte, Segment, eigenschaft, 
 from app.ui.anhaenge import AnhangGalerie, AnhangKacheln
 from app.ui import anhaenge as anhang_ui
 from app.ui.bildcanvas import BildCanvas
+from app.ui.bildleiste import ANSICHTEN, Bildleiste, pfade_aus
 from app.ui.dialoge import ImportDialog, ModellWahlDialog, UebergabeDialog
 from app.ui.hovercard import karte
 from app.ui.jobanzeige import JobAnzeige
@@ -212,6 +213,58 @@ def _tausend(n: int) -> str:
     return f"{n:,}".replace(",", " ")
 
 
+def _symbol_mit_stern(p: Path, haupt: bool) -> QPixmap:
+    """Vorschau für die Eingaben-Liste; das Hauptbild bekommt ein oranges ★-Schild in die Ecke."""
+    from PySide6.QtGui import QFont, QPainter
+    pm = QPixmap(str(p)).scaled(132, 76, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if not haupt or pm.isNull():
+        return pm
+    mal = QPainter(pm)
+    mal.setRenderHint(QPainter.Antialiasing)
+    mal.setPen(Qt.NoPen)
+    mal.setBrush(QColor(FARBEN["accent"]))
+    mal.drawRoundedRect(2, 2, 26, 22, 7, 7)
+    f = QFont()
+    f.setPixelSize(16)
+    f.setBold(True)
+    mal.setFont(f)
+    mal.setPen(QColor(FARBEN["auf_akzent"]))
+    mal.drawText(2, 2, 26, 22, Qt.AlignCenter, "★")
+    mal.end()
+    return pm
+
+
+class _EingabenListe(QListWidget):
+    """Die Eingaben (Quellen des Modells). Nimmt hineingezogene Dateien an – aus dem Dateimanager, der Anhangsliste oder der Galerie."""
+
+    dateien = Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.setObjectName("eingaben_liste")
+        self.setTextElideMode(Qt.ElideLeft)            # Namen unterscheiden sich meist am Ende („…_vorn.png“, „…_seite.png“)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+            eigenschaft(self, ziehen="true")
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):
+        eigenschaft(self, ziehen="false")
+
+    def dropEvent(self, e):
+        eigenschaft(self, ziehen="false")
+        pf = pfade_aus(e.mimeData())
+        if pf:
+            e.acceptProposedAction()
+            self.dateien.emit(pf)
+
+
 class _Werkbank(QWidget):
     _frei_status = Signal(str)            # Text aus dem Hintergrund-Thread
 
@@ -231,15 +284,18 @@ class _Werkbank(QWidget):
         links = rahmen("seite", "v", 8, (14, 14, 14, 14))
         links.setFixedWidth(204)
         links.layout().addWidget(h2("Eingaben"))
-        links.layout().addWidget(label("Das gewählte Bild wird geknetet. Das Original bleibt immer erhalten.", "unterzeile", wort=True))
+        self.eing_hinweis = label("Klick zeigt ein Bild im Editor. ★ = Hauptbild, das wird geknetet. Originale bleiben erhalten.",
+                                  "unterzeile", wort=True)
+        links.layout().addWidget(self.eing_hinweis)
         self.ablage = Ablage("⬇ Bild, Skizze, STL …<br>hierher ziehen<br><small>oder einfügen (Strg+V)</small>")
-        self.ablage.dateien.connect(self._import)
+        self.ablage.dateien.connect(self.ablegen)
         self.ablage.geklickt.connect(self._waehle)
         links.layout().addWidget(self.ablage)
-        self.liste = QListWidget()
+        self.liste = _EingabenListe()
+        self.liste.dateien.connect(self.ablegen)
         self.liste.setViewMode(QListWidget.IconMode)
-        self.liste.setIconSize(QSize(96, 96))
-        self.liste.setGridSize(QSize(160, 128))
+        self.liste.setIconSize(QSize(132, 76))
+        self.liste.setGridSize(QSize(150, 112))
         self.liste.setResizeMode(QListWidget.Adjust)
         self.liste.setMovement(QListWidget.Static)
         self.liste.setWordWrap(True)
@@ -249,12 +305,13 @@ class _Werkbank(QWidget):
         links.layout().addWidget(self.liste, 1)
         self.anh_titel = h3("Anhänge vom Auftrag")
         links.layout().addWidget(self.anh_titel)
-        self.anh_hinweis = label("Doppelklick: ansehen · Rechtsklick: übernehmen", "klein", wort=True)
+        self.anh_hinweis = label("Klick: im Editor zeigen · nach oben in „Eingaben“ ziehen: übernehmen · Doppelklick: groß", "klein", wort=True)
         links.layout().addWidget(self.anh_hinweis)
         self.anh = AnhangKacheln(36, mit_uebernehmen=True, liste=True)
         self.anh.setMinimumHeight(150)
         self.anh.ansehen.connect(self.anhang_ansehen)
         self.anh.uebernehmen.connect(self.anhang_uebernehmen)
+        self.anh.gewaehlt.connect(self.zeige_bild)
         links.layout().addWidget(self.anh, 1)
         raster.addWidget(links)
 
@@ -280,6 +337,22 @@ class _Werkbank(QWidget):
         self.canvas.geaendert.connect(self._geaendert)
         self.canvas.anpassung_geaendert.connect(self._anpassung_synchron)
         self.canvas.farbe_aufgenommen.connect(self._farbe_aufgenommen)
+        self.canvas.setAcceptDrops(True)                             # Bild auf den Editor ziehen = übernehmen
+        self.canvas.installEventFilter(self)
+        self.canvas.blaettern.connect(lambda s: self.bildleiste.blaettern(s))   # ← → blättern, wenn das Bild den Fokus hat
+        # Bildleiste: alle Bilder (Eingaben + Anhangbilder), das Bild im Editor ist orange umrandet, ★ = Hauptbild
+        self.bildleiste = Bildleiste()
+        self.bildleiste.gewaehlt.connect(self.zeige_bild)
+        self.bildleiste.hauptbild.connect(self.setze_hauptbild)
+        self.bildleiste.ansicht.connect(self.setze_ansicht)
+        self.bildleiste.ansehen.connect(self.anhang_ansehen)
+        self.bildleiste.dateien.connect(self.ablegen)
+        self.bildleiste.plus.connect(self._waehle)
+        canvas_seite = QWidget()
+        cs = QVBoxLayout(canvas_seite)
+        cs.setContentsMargins(0, 0, 0, 0)
+        cs.setSpacing(8)
+        cs.addWidget(self.bildleiste)
         canvas_rahmen = rahmen("buehne", "v", 0, (0, 0, 0, 0))
         canvas_rahmen.layout().addWidget(self.canvas, 1)
         # Hinweis: eine KI-Sitzung baut gerade (Weg „Skript“) – über Leinwand und Galerie
@@ -305,9 +378,41 @@ class _Werkbank(QWidget):
         self.vorschau_leiste.layout().addWidget(self.b_vorschau_alle)
         self.vorschau_leiste.layout().addWidget(self.b_vorschau_nehmen)
         self.vorschau_leiste.hide()
-        mitte.addWidget(self.vorschau_leiste)
+        cs.insertWidget(1, self.vorschau_leiste)
+        # Bild ist da (eine Eingabe im Editor): klarer nächster Schritt bzw. welches Bild geknetet wird
+        self.bereit_leiste = rahmen("bereit_leiste", "h", 10, (14, 8, 10, 8))
+        self.bereit_leiste.setObjectName("werkstatt_bereit_leiste")
+        self.bereit_symbol = label("✅", "symbol_mittel")
+        self.bereit_leiste.layout().addWidget(self.bereit_symbol, 0, Qt.AlignTop)
+        bereit_rechts = QVBoxLayout()                                 # oben der Satz in ganzer Breite, darunter die Knöpfe
+        bereit_rechts.setSpacing(6)
+        self.bereit_text = label("", "text", wort=True)
+        self.bereit_text.setTextFormat(Qt.RichText)
+        bereit_rechts.addWidget(self.bereit_text)
+        bereit_knoepfe = QHBoxLayout()
+        bereit_knoepfe.setSpacing(8)
+        bereit_knoepfe.addStretch(1)
+        bereit_rechts.addLayout(bereit_knoepfe)
+        self.bereit_leiste.layout().addLayout(bereit_rechts, 1)
+        self.b_ansicht = knopf("Ansicht ▾", tip=("Ansicht", "Was zeigt dieses Bild – vorn, seitlich, hinten …? Hilft dem KI-Assistenten, "
+                                                 "mehrere Bilder richtig zu deuten. Geknetet wird trotzdem nur das Hauptbild."))
+        self.b_ansicht.setObjectName("werkstatt_ansicht")
+        self.b_ansicht.setMenu(QMenu(self.b_ansicht))
+        self.b_haupt = knopf("★ Fürs Kneten nehmen", klick=lambda: self.setze_hauptbild(self.im_editor()),
+                             tip=("Zum Hauptbild machen", "Geknetet wird immer genau ein Bild – das Hauptbild ★. Die anderen Bilder "
+                                  "bleiben als Ansichten dabei (für dich und den KI-Assistenten)."))
+        self.b_haupt.setObjectName("werkstatt_hauptbild")
+        self.b_bereit_kneten = knopf("🖐 Jetzt kneten", "primaer", lambda: self._kneten())
+        self.b_bereit_kneten.setObjectName("bereit_kneten")
+        self.b_bereit_ki = knopf("🤖 An die KI geben", klick=lambda: self._bereit_ki())
+        self.b_bereit_ki.setObjectName("bereit_ki")
+        for b_ in (self.b_ansicht, self.b_haupt, self.b_bereit_ki, self.b_bereit_kneten):
+            bereit_knoepfe.addWidget(b_)
+        self.bereit_leiste.hide()
+        cs.insertWidget(2, self.bereit_leiste)
+        cs.addWidget(canvas_rahmen, 1)
         self.mitte_stapel = QStackedWidget()                          # 0: Leinwand · 1: Anhänge groß bzw. „Noch keine Version“
-        self.mitte_stapel.addWidget(canvas_rahmen)
+        self.mitte_stapel.addWidget(canvas_seite)
         self.mitte_stapel.addWidget(self._baue_leerzustand())
         mitte.addWidget(self.mitte_stapel, 1)
         unten = rahmen("leiste_u", "h", 6, (10, 6, 6, 6))
@@ -414,6 +519,10 @@ class _Werkbank(QWidget):
         eigenschaft(self.b_kneten, gross="true")
         self.b_kneten.setObjectName("kneten")
         fl.addWidget(self.b_kneten)
+        self.kneten_info = label("", "klein", wort=True)              # welches Bild geknetet wird – nie raten müssen
+        self.kneten_info.setObjectName("kneten_info")
+        self.kneten_info.setTextFormat(Qt.RichText)
+        fl.addWidget(self.kneten_info)
         self.b_uebergabe = knopf("🤖 KI-Assistent beauftragen", klick=self._uebergeben,
                                  tip=("KI-Assistent beauftragen", "Legt einen Auftrag an. Dein KI-Assistent (Claude Code / Codex) liest Wünsche und Markierungen, "
                                                                   "bearbeitet das Bild bei Bedarf und knetet dann. Du bekommst einen Satz zum Kopieren.",
@@ -431,13 +540,15 @@ class _Werkbank(QWidget):
         self._auftrag: dict | None = None
         self._auftrag_wunsch: tuple | None = None    # ((projekt, bereich, modell), auftrag_id) – aus „In der Werkstatt öffnen“
         self._anh_liste: list[dict] = []
+        self._quell_info: dict[str, dict] = {}       # Datei → Eintrag aus quellen.json (Herkunft, Ansicht …)
+        self._versionen: list = []
         self._anh_dialog = None
         self._vorschau: Path | None = None          # Anhang, der nur angesehen wird (noch nicht übernommen)
         self._galerie_gewollt = False               # Timo hat „Alle Anhänge“ gewählt
         self._mitte_schl = None
         self._ki_timer = QTimer(self)               # Wach-Sperren ändern sich von außen: Hinweis ab und zu neu lesen
         self._ki_timer.setInterval(20000)
-        self._ki_timer.timeout.connect(lambda: self.isVisible() and self._ki_hinweis_neu())
+        self._ki_timer.timeout.connect(lambda: self.isVisible() and (self._ki_hinweis_neu(), self._leisten_neu()))
         self._ki_timer.start()
         self._speicher_timer = QTimer(self)
         self._speicher_timer.setSingleShot(True)
@@ -620,7 +731,10 @@ class _Werkbank(QWidget):
                               ("Auftrag freigeben", "Gibt den Auftrag zum Kneten bzw. Bauen frei."))
         self.b_a_liste = knopf("📋 Zum Auftrag", klick=self._zum_auftrag,
                                tip=("Zum Auftrag", "Zeigt den Auftrag in der Auftragstafel."))
-        self.a_knoepfe = zeile(self.b_a_frei, self.b_a_liste, "|")
+        self.b_a_entscheiden = knopf("✅ Jetzt entscheiden", "primaer", lambda: self.fenster.zeige("abnahme"),
+                                     ("Jetzt entscheiden", "Eine fertige Version wartet auf dich: ansehen, abnehmen oder nachbessern lassen."))
+        self.b_a_entscheiden.setObjectName("werkstatt_entscheiden")
+        self.a_knoepfe = zeile(self.b_a_frei, self.b_a_entscheiden, self.b_a_liste, "|")
         k.layout().addWidget(self.a_knoepfe)
         self.auftrag_karte = k
         return k
@@ -659,6 +773,7 @@ class _Werkbank(QWidget):
         self.galerie.arbeiten.connect(self.anhang_arbeiten)
         self.galerie.ansehen.connect(self.anhang_ansehen)
         self.galerie.vergleich.connect(self.anhang_uebernehmen)
+        self.galerie.zeigen.connect(self.zeige_bild)
         l.addWidget(self.galerie)
         self.leer_weiter = label("Oder:", "abschnitt")
         l.addWidget(self.leer_weiter)
@@ -686,7 +801,7 @@ class _Werkbank(QWidget):
         self._leer_reihe.append((kopf2, "Eigenes Bild hineinziehen"))
         self.leer_ablage = Ablage("⬇ <b>Foto, Skizze oder Zeichnung hierher ziehen</b><br><small>oder klicken zum Auswählen · Strg+V fügt ein</small>")
         self.leer_ablage.setMinimumHeight(70)
-        self.leer_ablage.dateien.connect(self._import)
+        self.leer_ablage.dateien.connect(self.ablegen)
         self.leer_ablage.geklickt.connect(self._waehle)
         l.addWidget(self.leer_ablage)
         self.leer_s3 = schritt("③", "Bestands-GLB ansehen oder übernehmen",
@@ -728,7 +843,8 @@ class _Werkbank(QWidget):
         a = self._auftrag
         name = mj.get("name") or k.modell
         self.auftrag_karte.setVisible(bool(k.modell))
-        self.a_ort.setText(f"Modell {name} · Bereich {k.bereich}" + (f" · v{versionen[-1]}" if versionen else " · noch keine Version"))
+        # Ohne Version ist nichts kaputt – das Modell ist nur noch nicht gebaut
+        self.a_ort.setText(f"Modell {name} · Bereich {k.bereich}" + (f" · v{versionen[-1]}" if versionen else " · noch nicht gebaut"))
         if a is None:
             self.a_titel.setText(name)
             self.a_status.setText("Kein Auftrag zu diesem Modell.")
@@ -746,62 +862,50 @@ class _Werkbank(QWidget):
             w.setVisible(a is not None)
         darf = a is not None and a.get("status") in ("eingang", "zurueck")
         self.b_a_frei.setEnabled(darf)
+        self.b_a_frei.setVisible(darf)                    # schon freigegeben: kein grauer Knopf ohne Erklärung (Status steht darüber)
+        self.b_a_entscheiden.setVisible(a is not None and a.get("status") == "abnahme")
         self.b_leer_frei.setEnabled(darf)
         # Anhänge links (kleine Liste) und groß in der Mitte (Galerie)
-        anh = kern.wert("auftraege.anhaenge", k.projekt, a["id"], standard=[]) if a else []
-        self._anh_liste = anh
+        anh = self._anh_liste
         self.anh.setze(anh)
+        self.anh.zeige_uebernommen(set(self._uebernommen_map()))
         for w in (self.anh_titel, self.anh_hinweis, self.anh):
             w.setVisible(bool(anh))
-        schl = (k.projekt, k.bereich, k.modell)
-        if schl != self._mitte_schl:                       # anderes Modell: Galerie-Wunsch und Vorschau vergessen
-            self._mitte_schl = schl
-            self._galerie_gewollt = False
-            self._vorschau = None
         bilder = [x for x in anh if x["art"] == "bild"]
         glbs = [x for x in anh if x["art"] == "3d"]
-        uebernommen = self._uebernommene()
+        uebernommen = self._uebernommen_map()
         haupt = anhang_ui.hauptbild(anh)
         self.galerie.setze(anh, {x["pfad"] for x in anh if x["pfad"] in uebernommen},
-                           haupt["pfad"] if (haupt and len(bilder) > 1) else None)
+                           haupt["pfad"] if (haupt and len(bilder) > 1 and not hat_bild) else None)
         for w in (self.galerie_kopf, self.galerie_hinweis, self.galerie, self.leer_weiter):
             w.setVisible(bool(anh))
         self.leer_karte.setMaximumWidth(1500 if anh else 640)
         for i, f in enumerate((0, 1, 0) if anh else (1, 3, 1)):         # mit Galerie: ganze Breite, sonst mittige Karte
             self._leer_h.setStretch(i, f)
         self._leer_h.setAlignment(self.leer_karte, Qt.AlignTop if anh else Qt.AlignVCenter)
-        # Ein klares Hauptbild gleich im Editor zeigen – nur ansehen, kopiert wird erst bei einer Aktion
-        vorher = self._vorschau
-        if not hat_bild and haupt is not None and k.modell:
-            p = Path(haupt["pfad"])
-            if p != self._vorschau or not self.canvas.hat_bild():
-                if self.canvas.lade(str(p)):
-                    self._vorschau = p
-                    self._anpassung_synchron()
-                    self.b_speichern.setEnabled(False)
-                else:
-                    self._vorschau = None
-        else:
-            self._vorschau = None
-            if vorher is not None and not hat_bild:
-                self.canvas.bild = type(self.canvas.bild)()
-                self.canvas.update()
-        # Texte
-        ohne = 'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'
+        # Texte – nie „Noch keine Version“ als Hauptbotschaft: immer der nächste Schritt
+        titel_a = f"„{a.get('titel', a['id'])}“" if a is not None else f"„{name}“"
         if hat_bild or self._vorschau is not None:
             self.leer_titel.setText("Anhänge vom Auftrag")
-            self.leer_text.setText("Alles, was mit dem Auftrag geliefert wurde. Ein anderes Bild übernehmen, ein Modell in 3D "
-                                   "ansehen oder als Vergleich ablegen.")
+            self.leer_text.setText("Alles, was mit dem Auftrag geliefert wurde. Klick auf ein Bild zeigt es im Editor, "
+                                   "„Damit arbeiten“ übernimmt es. Modelle in 3D ansehen oder als Vergleich ablegen.")
+        elif self._ki_baut():
+            self.leer_titel.setText("Wird gerade gebaut – du musst nichts tun.")
+            self.leer_text.setText(f"An {titel_a} arbeitet gerade dein KI-Assistent. Das fertige Modell erscheint unter „Entscheiden“. "
+                                   "Du kannst trotzdem Bilder dazulegen.")
+        elif versionen:
+            self.leer_titel.setText(f"v{versionen[-1]} ist fertig – ohne Bild gebaut")
+            self.leer_text.setText(f"{titel_a} hat schon ein 3D-Modell (siehe 3D-Ansicht). Willst du es aus einem Bild neu kneten, "
+                                   "zieh ein Bild hierher.")
         else:
-            self.leer_titel.setText("Noch keine Version" if not versionen else "Noch kein Eingabebild")
+            self.leer_titel.setText("Fang mit einem Bild an")
             if a is not None and anh:
-                self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. "
-                                       f"Fang mit einem der {len(anh)} mitgelieferten Anhänge an:" if len(anh) > 1 else
-                                       f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. Fang mit dem Anhang an:")
+                self.leer_text.setText(f"{titel_a} bringt {len(anh)} Anhang{'' if len(anh) == 1 else 'e'} mit, aber kein Bild. "
+                                       "Zieh ein Foto oder eine Skizze hinein – oder gib den Auftrag frei, dann baut dein KI-Assistent.")
             elif a is not None:
-                self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. So geht es weiter:")
+                self.leer_text.setText(f"{titel_a} ist angelegt. Zieh ein Foto oder eine Skizze hinein – oder gib den Auftrag frei.")
             else:
-                self.leer_text.setText(f"Zu „{name}“ gibt es noch {ohne}. Zieh ein Bild hinein, dann kann geknetet werden.")
+                self.leer_text.setText(f"Zu {titel_a} gibt es noch kein Bild. Zieh eins hinein, dann kann geknetet werden.")
         self._menue_fuellen(self.b_leer_ref, bilder, self.anhang_arbeiten, "🖼")
         self._menue_fuellen(self.b_leer_glb, glbs, self.anhang_ansehen, "🧊")
         self._menue_fuellen(self.b_leer_glb_nehmen, glbs, self.anhang_uebernehmen, "⬇")
@@ -820,7 +924,8 @@ class _Werkbank(QWidget):
                 self.leer_s4.setText("Freigegebene KI-Aufträge mit Bild knetet das Programm von selbst, sobald die Grafikkarte frei ist.")
                 self.b_leer_frei.setText("▶ Freigeben – kneten lassen")
             if not darf:
-                self.leer_s4.setText(f"Der Auftrag steht schon auf „{STATUS_NAME.get(a.get('status', ''), a.get('status', ''))}“.")
+                self.leer_s4.setText(f"Der Auftrag steht schon auf „{STATUS_NAME.get(a.get('status', ''), a.get('status', ''))}“ – "
+                                     "von dir ist dafür nichts mehr nötig.")
         nr = 0
         for kopf, titel in self._leer_reihe:
             if not kopf.isHidden():
@@ -830,10 +935,9 @@ class _Werkbank(QWidget):
         self._mitte_zeigen()
 
     def _mitte_zeigen(self):
-        """Leinwand oder Galerie/Leerzustand – plus Vorschau-Leiste und Umschaltknöpfe passend dazu."""
+        """Leinwand oder Galerie/Leerzustand – plus Bildleiste, Vorschau- bzw. Bereit-Leiste und Umschaltknöpfe passend dazu."""
         k = self.kontext
-        bild_da = self._vorschau is not None or any(Path(self.liste.item(i).data(Qt.UserRole)).suffix.lower() in BILD
-                                                    for i in range(self.liste.count()))
+        bild_da = self._vorschau is not None or bool(self._quellbilder())
         anh = self._anh_liste
         if not k.modell:
             seite = 0
@@ -844,47 +948,321 @@ class _Werkbank(QWidget):
         self.mitte_stapel.setCurrentIndex(seite)
         self.vorschau_leiste.setVisible(seite == 0 and self._vorschau is not None)
         if self._vorschau is not None:
-            self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b> – noch nicht übernommen.<br>"
-                                       "<span style='font-size:13px'>Ein Werkzeug oben übernimmt es von selbst als Eingabe.</span>")
+            bilder = [x["pfad"] for x in anh if x["art"] == "bild"]
+            nr = (f" · Bild {bilder.index(str(self._vorschau)) + 1} von {len(bilder)}"
+                  if str(self._vorschau) in bilder and len(bilder) > 1 else "")
+            weiter = "Anderes Bild: oben anklicken oder ← →. " if len(self.bildleiste.pfade()) > 1 else ""
+            self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b>{nr} – noch nicht übernommen.<br>"
+                                       f"<span style='font-size:13px'>{weiter}„Damit arbeiten“ oder ein Werkzeug "
+                                       "übernimmt es.</span>")
         self.b_vorschau_alle.setVisible(len(anh) > 1)
         self.b_vorschau_alle.setText(f"🖼  Alle Anhänge ({len(anh)})")
         self.b_anhaenge.setVisible(bool(anh) and bild_da)
         self.b_anhaenge.setText(f"🖼 Anhänge ({len(anh)})" if seite == 0 else "🖊 Zum Bild")
         self.b_galerie_zurueck.setVisible(seite == 1 and bild_da)
+        self._leisten_neu(seite)
+
+    # ---------- Welches Bild ist im Editor, welches wird geknetet? ----------
+    def _quellbilder(self) -> list[Path]:
+        return [Path(self.liste.item(i).data(Qt.UserRole)) for i in range(self.liste.count())
+                if Path(self.liste.item(i).data(Qt.UserRole)).suffix.lower() in BILD]
+
+    def _hauptbild(self) -> Path | None:
+        """Das Bild, das geknetet wird: „eingabe“ aus modell.json, sofern es als Quelle vorliegt."""
+        k = self.kontext
+        md = k.modell_dir()
+        if md is None or not k.modell:
+            return None
+        name = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}).get("eingabe")
+        p = md / "quellen" / name if name else None
+        return p if (p is not None and p.is_file() and p.suffix.lower() in BILD) else None
+
+    def im_editor(self) -> Path | None:
+        """Pfad des Bildes, das gerade im Editor steht (Eingabe oder Anhang-Vorschau)."""
+        if self._vorschau is not None:
+            return self._vorschau
+        return self._pfad if (self._pfad is not None and self.canvas.hat_bild()) else None
+
+    def _leisten_neu(self, seite: int | None = None):
+        """Bildleiste, Markierung in Liste/Anhängen/Galerie, Bereit-Leiste und Knet-Hinweis an das Bild im Editor angleichen."""
+        k = self.kontext
+        seite = self.mitte_stapel.currentIndex() if seite is None else seite
+        haupt = self._hauptbild()
+        jetzt = self.im_editor()
+        info = self._quell_info
+        eintraege = [{"pfad": p, "art": "quelle", "haupt": p == haupt, "ansicht": info.get(p.name, {}).get("ansicht", "")}
+                     for p in self._quellbilder()]
+        uebern = self._uebernommen_map()
+        eintraege += [{"pfad": x["pfad"], "art": "anhang", "haupt": False} for x in self._anh_liste
+                      if x["art"] == "bild" and x["pfad"] not in uebern]
+        self.bildleiste.setze(eintraege, jetzt)
+        self.bildleiste.setVisible(bool(k.modell) and bool(eintraege))
+        self.anh.markiere(self._vorschau)
+        self.galerie.markiere(str(jetzt) if jetzt is not None and self._vorschau is not None else
+                              next((o for o, q in uebern.items() if jetzt is not None and q == jetzt), None))
+        # Bereit-Leiste: nur, wenn eine Eingabe im Editor steht (Vorschau hat ihre eigene Leiste)
+        quelle = jetzt if (jetzt is not None and self._vorschau is None) else None
+        baut = self._ki_baut()
+        zeigen = seite == 0 and quelle is not None
+        if quelle is not None:
+            ansicht = info.get(quelle.name, {}).get("ansicht", "")
+            self.b_ansicht.setText(("Ansicht: " + ANSICHTEN[ansicht] if ansicht in ANSICHTEN else "Ansicht") + " ▾")
+            m = self.b_ansicht.menu()
+            m.clear()
+            for schl, name in [("", "keine Angabe"), *ANSICHTEN.items()]:
+                m.addAction(("✓ " if schl == ansicht else "    ") + name, lambda s=schl, p=quelle: self.setze_ansicht(p, s))
+            mehrere = len(eintraege) > 1
+            self.b_ansicht.setVisible(mehrere)
+            ist_haupt = haupt is not None and quelle == haupt
+            self.b_haupt.setVisible(not ist_haupt)
+            a = self._auftrag
+            frei = a is not None and a.get("status") in ("eingang", "zurueck")
+            self.b_bereit_ki.setText("▶ Freigeben" if frei else "🤖 An die KI geben")
+            self.b_bereit_ki.setVisible(a is None or frei)
+            if not ist_haupt:
+                eigenschaft(self.bereit_leiste, rolle="vorschau_leiste")
+                self.bereit_symbol.setText("🖼")
+                self.bereit_text.setText(f"<b>Im Editor: {quelle.name}</b>"
+                                         + (f" – geknetet wird ★ {haupt.name}." if haupt is not None else ".")
+                                         + "<br><span style='font-size:13px'>Dieses Bild ist eine weitere Ansicht. "
+                                         "Soll es geknetet werden, mach es zum Hauptbild.</span>")
+                self.b_bereit_kneten.hide()
+                self.b_bereit_ki.hide()
+            elif not self._versionen:
+                zeigen = zeigen and not baut             # „Wird gerade gebaut“ steht schon oben – keine zweite Aufforderung
+                eigenschaft(self.bereit_leiste, rolle="bereit_leiste")
+                self.bereit_symbol.setText("✅")
+                wie = ("„Freigeben“: dein KI-Assistent baut es. „Jetzt kneten“: die KI knetet es hier aus dem Bild (1–3 Min.)."
+                       if frei and a.get("weg") == "skript" else
+                       "„Jetzt kneten“ baut das Modell hier auf deinem Rechner (1–3 Min.). Vorher zuschneiden oder markieren geht auch.")
+                self.bereit_text.setText("<b>Bild bereit – jetzt kneten oder an die KI geben</b><br>"
+                                         f"<span style='font-size:13px'>{'★ ' + quelle.name + ' ist das Hauptbild. ' if mehrere else ''}"
+                                         f"{wie}</span>")
+                self.b_bereit_kneten.show()
+            else:
+                eigenschaft(self.bereit_leiste, rolle="bereit_leiste")
+                self.bereit_symbol.setText("★")
+                self.bereit_text.setText(f"<b>Im Editor: {quelle.name}</b> – das Hauptbild fürs Kneten.<br>"
+                                         f"<span style='font-size:13px'>v{self._versionen[-1]} ist schon gebaut. Neu kneten legt eine "
+                                         "weitere Version an, die alte bleibt.</span>")
+                self.b_bereit_kneten.hide()
+                self.b_bereit_ki.hide()
+        self.bereit_leiste.setVisible(zeigen)
+        # Rechts unter „Jetzt kneten“: welches Bild genommen wird
+        if haupt is not None:
+            self.kneten_info.setText(f"Geknetet wird ★ <b>{haupt.name}</b>" + (" (das Bild im Editor)." if haupt == jetzt else "."))
+        elif jetzt is not None:
+            self.kneten_info.setText(f"Geknetet wird <b>{jetzt.name}</b>"
+                                     + (" – es wird dabei übernommen." if self._vorschau is not None else "."))
+        else:
+            self.kneten_info.setText("Erst ein Bild hineinziehen oder links eins wählen.")
+        self.b_kneten.setEnabled(haupt is not None or jetzt is not None)
+
+    def _uebernommen_map(self) -> dict[str, Path]:
+        """Anhang-Pfad → Quelle im Modell, für alle schon übernommenen Anhänge.
+
+        Erkannt am gespeicherten Original – oder, falls der Projektordner umgezogen ist, an gleichem Dateinamen mit Herkunft „auftrag“."""
+        import json
+        md = self.kontext.modell_dir()
+        if md is None:
+            return {}
+        try:
+            qs = json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        out: dict[str, Path] = {}
+        namen = {Path(x["pfad"]).name: x["pfad"] for x in self._anh_liste}
+        for q in qs if isinstance(qs, list) else []:
+            if not isinstance(q, dict) or not q.get("datei") or not (md / "quellen" / q["datei"]).is_file():
+                continue
+            o = q.get("original")
+            if o:
+                out[str(o)] = md / "quellen" / q["datei"]
+                if q.get("herkunft") == "auftrag" and Path(o).name in namen and namen[Path(o).name] not in out:
+                    out[namen[Path(o).name]] = md / "quellen" / q["datei"]
+        return out
+
+    def _uebernommene(self) -> set[str]:
+        """Originalpfade der Anhänge, die schon als Quelle im Modell liegen."""
+        return set(self._uebernommen_map())
+
+    def zeige_bild(self, pfad) -> bool:
+        """Ein Bild in den Editor holen – egal ob aus Bildleiste, Eingaben, Anhangsliste oder Galerie.
+
+        Eingaben werden direkt gezeigt; Anhänge nur als Vorschau (kopiert wird erst bei einer Aktion). Ein schon übernommener
+        Anhang zeigt seine Kopie. Ungespeicherte Änderungen am bisherigen Bild werden vorher als neue Fassung gesichert."""
+        md = self.kontext.modell_dir()
+        if md is None or not pfad:
+            return False
+        p = Path(pfad)
+        if p.parent != md / "quellen":
+            p = self._uebernommen_map().get(str(p), p)
+        self._galerie_gewollt = False
+        if p == self.im_editor():
+            self._mitte_zeigen()
+            return True
+        self._vor_wechsel()
+        if p.parent == md / "quellen":
+            ok = self._waehle_quelle(p)
+        else:
+            if p.suffix.lower() not in BILD or not self.canvas.lade(str(p)):
+                self._mitte_zeigen()
+                return False
+            self._vorschau, self._pfad = p, None
+            self._anpassung_synchron()
+            self.b_speichern.setEnabled(False)
+            self.liste.blockSignals(True)
+            self.liste.setCurrentRow(-1)
+            self.liste.clearSelection()
+            self.liste.blockSignals(False)
+            ok = True
+        self._mitte_zeigen()
+        return ok
+
+    def _vor_wechsel(self):
+        """Vor einem Bildwechsel: offene Markierungen sofort schreiben, Pixel-Änderungen als neue Fassung sichern."""
+        if self._speicher_timer.isActive():
+            self._speicher_timer.stop()
+            self._speichere_alles()
+        self._aenderungen_sichern()
+
+    def _aenderungen_sichern(self) -> Path | None:
+        c = self.canvas
+        if self._vorschau is not None or self._pfad is None or not c.hat_bild() or not (c.bild_geaendert or c.anpassung_offen()):
+            return None
+        c.anpassung_anwenden()
+        alt = self._pfad
+        neu = self._quelle_anlegen(c.als_bild(), self._name_bearbeitet(alt), "bearbeitet", mit_markierungen=True, von=alt)
+        if neu is not None:
+            c.bild_geaendert = False
+            self.kontext.meldung.emit(f"Deine Änderungen an „{alt.name}“ sind als „{neu.name}“ gespeichert – das Original bleibt.")
+            QTimer.singleShot(0, self.kontext.aktualisieren)
+        return neu
+
+    @staticmethod
+    def _name_bearbeitet(alt: Path | None) -> str:
+        stamm = alt.stem if alt else "eingabe"
+        return (stamm if stamm.endswith("_bearbeitet") else stamm + "_bearbeitet") + ".png"
+
+    def setze_hauptbild(self, pfad) -> Path | None:
+        """★ Dieses Bild wird geknetet. Ein Anhang wird dafür übernommen."""
+        k = self.kontext
+        md = k.modell_dir()
+        if md is None or not pfad:
+            return None
+        p = Path(pfad)
+        if p.parent != md / "quellen":
+            p = self.anhang_uebernehmen(p, zeigen=False, melden=False)
+            if p is None:
+                return None
+        kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": p.name})
+        k.aktualisieren()
+        k.meldung.emit(f"★ „{p.name}“ ist jetzt das Hauptbild – dieses Bild wird geknetet.")
+        return p
+
+    def setze_ansicht(self, pfad, ansicht: str):
+        k = self.kontext
+        md = k.modell_dir()
+        if md is None or not pfad or Path(pfad).parent != md / "quellen":
+            return                                        # Ansicht gibt es nur für übernommene Bilder
+        ok, e = kern.rufe("import_dateien.ansicht_setzen", k.projekt, k.bereich, k.modell, Path(pfad).name, ansicht)
+        if not ok:
+            k.meldung.emit("Ansicht nicht gespeichert: " + str(e))
+            return
+        k.aktualisieren()
+
+    def _bereit_ki(self):
+        """Knopf in der Bereit-Leiste: offenen Auftrag freigeben – oder (ohne Auftrag) an den KI-Assistenten geben."""
+        a = self._auftrag
+        if a is not None and a.get("status") in ("eingang", "zurueck"):
+            self.auftrag_freigeben()
+        else:
+            self._uebergeben()
+
+    def ablegen(self, pfade) -> list[Path]:
+        """Hineingezogene Dateien: Anhänge des Auftrags werden direkt übernommen, eigene Bilder gehen über den Import.
+
+        Mehrere Bilder werden alle Eingaben (Ansichten); das zuletzt abgelegte Bild kommt in den Editor."""
+        k = self.kontext
+        md = k.modell_dir()
+        if md is None:
+            self._import(pfade)
+            return []
+        anh = {str(Path(x["pfad"])) for x in self._anh_liste}
+        neu: list[Path] = []
+        fremd = []
+        for p in map(Path, pfade):
+            if p.parent == md / "quellen":
+                neu.append(p)                                        # liegt schon im Modell: nur zeigen
+            elif str(p) in anh:
+                z = self.anhang_uebernehmen(p, zeigen=False)
+                if z is not None and z.suffix.lower() in BILD:
+                    neu.append(z)
+            else:
+                fremd.append(str(p))
+        if fremd:
+            vorher = set((md / "quellen").iterdir()) if (md / "quellen").is_dir() else set()
+            self._import(fremd)
+            nachher = set((md / "quellen").iterdir()) if (md / "quellen").is_dir() else set()
+            neu += sorted(p for p in nachher - vorher if p.suffix.lower() in BILD)
+            k.aktualisieren()
+        if neu:
+            self.zeige_bild(neu[-1])
+        return neu
+
+    def eventFilter(self, obj, ev):
+        """Bild auf den Editor ziehen: wie in die Eingaben."""
+        if obj is self.canvas:
+            t = ev.type()
+            if t in (QEvent.DragEnter, QEvent.DragMove) and ev.mimeData().hasUrls():
+                ev.acceptProposedAction()
+                if t == QEvent.DragEnter and not self._frei_aktiv:
+                    self.canvas.setze_beschaeftigt("⬇ Loslassen – wird als Eingabe übernommen")
+                return True
+            if t == QEvent.DragLeave:
+                if not self._frei_aktiv:
+                    self.canvas.setze_beschaeftigt("")
+                return True
+            if t == QEvent.Drop:
+                if not self._frei_aktiv:
+                    self.canvas.setze_beschaeftigt("")
+                pf = pfade_aus(ev.mimeData())
+                if pf:
+                    ev.acceptProposedAction()
+                    QTimer.singleShot(0, lambda: self.ablegen(pf))     # erst das Ziehen beenden, dann ggf. Dialog
+                return True
+        return super().eventFilter(obj, ev)
 
     def zeige_galerie(self, an: bool = True):
         """Anhänge groß zeigen (an) bzw. zurück zur Leinwand."""
         self._galerie_gewollt = bool(an) and bool(self._anh_liste)
         self._mitte_zeigen()
 
-    def _uebernommene(self) -> set[str]:
-        """Originalpfade der Anhänge, die schon als Quelle im Modell liegen."""
-        import json
-        md = self.kontext.modell_dir()
-        if md is None:
-            return set()
-        try:
-            return {q.get("original") for q in json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8"))
-                    if q.get("original") and (md / "quellen" / q.get("datei", "")).is_file()}
-        except (OSError, ValueError, TypeError, AttributeError):
-            return set()
+    def _ki_info(self) -> dict:
+        a = self._auftrag
+        return (kern.wert("auftraege.ki_bearbeitung", a, standard=None) or {}) if a else {}
+
+    def _ki_baut(self, info: dict | None = None) -> bool:
+        """Baut gerade eine KI-Sitzung an diesem Modell? Genau eingetragen – oder beim Weg „Skript“ irgendeine aktive Sitzung."""
+        a = self._auftrag
+        info = self._ki_info() if info is None else info
+        st = info.get("stufe")
+        return st == "auftrag" or (st == "allgemein" and a is not None and a.get("weg") == "skript")
 
     def _ki_hinweis_neu(self):
-        """„Wird gerade von einer KI-Sitzung gebaut“ – aus dem Feld „bearbeitung“, dem Status oder den Wach-Sperren."""
-        a = self._auftrag
-        info = kern.wert("auftraege.ki_bearbeitung", a, standard=None) if a else None
+        """„Wird gerade gebaut – du musst nichts tun.“ – aus dem Feld „bearbeitung“, dem Status oder den Wach-Sperren."""
+        info = self._ki_info()
         text = ""
-        if info and info.get("stufe") == "auftrag":
+        if self._ki_baut(info):
             wer = ", ".join(info.get("wer") or [])
-            seit = ""
-            if info.get("seit"):
-                seit = " seit " + str(info["seit"])[11:16]
-            text = (f"<b>Wird gerade von einer KI-Sitzung gebaut</b>{f' ({wer}{seit})' if wer else seit}. "
-                    "Du kannst trotzdem schauen und Bilder vorbereiten – das fertige Modell erscheint dann unter „Entscheiden“.")
-        elif info and info.get("stufe") == "allgemein" and a.get("weg") == "skript":
-            wer = ", ".join(info.get("wer") or [])
-            text = (f"<b>KI-Sitzungen arbeiten gerade</b> ({wer}). Ob eine davon diesen Auftrag baut, ist nicht eingetragen – "
-                    "frag sie, bevor du ihn noch einmal vergibst.")
+            if info.get("stufe") == "auftrag":
+                seit = f" seit {str(info['seit'])[11:16]} Uhr" if info.get("seit") else ""
+                genauer = f"{wer} baut das Modell{seit}." if wer else f"Eine KI-Sitzung baut das Modell{seit}."
+            else:
+                genauer = (f"Gerade aktiv: {wer}. Welche Sitzung genau diesen Auftrag baut, ist nicht eingetragen – "
+                           "frag nach, bevor du ihn noch einmal vergibst.")
+            text = ("<b>Wird gerade gebaut – du musst nichts tun.</b><br><span style='font-size:13px'>"
+                    f"{genauer} Das fertige Modell erscheint unter „Entscheiden“. Schauen und Bilder vorbereiten geht trotzdem.</span>")
         self.ki_text.setText(text)
         self.ki_hinweis.setVisible(bool(text))
 
@@ -906,11 +1284,11 @@ class _Werkbank(QWidget):
         if item is not None and Path(item.data(Qt.UserRole)).suffix.lower() in (".glb", ".gltf"):
             self.anhang_ansehen(item.data(Qt.UserRole))
 
-    def anhang_uebernehmen(self, pfad) -> Path | None:
+    def anhang_uebernehmen(self, pfad, zeigen: bool = True, melden: bool = True) -> Path | None:
         """Bild bzw. GLB aus den Anhängen als Quelle ins Modell kopieren (über den normalen Import, Original bleibt).
 
-        Bilder werden gleich zur Eingabe. Schon übernommene Dateien werden nicht doppelt kopiert."""
-        import json
+        Ein Bild wird Hauptbild fürs Kneten, wenn es noch keins gibt – sonst eine weitere Ansicht. Mit ``zeigen`` kommt es in den
+        Editor. Schon übernommene Dateien werden nicht doppelt kopiert."""
         from core.dienste.lizenzen import PROJEKT
         k = self.kontext
         md = k.modell_dir()
@@ -918,13 +1296,7 @@ class _Werkbank(QWidget):
             return None
         p = Path(pfad)
         bild = p.suffix.lower() in BILD
-        ziel = None
-        try:
-            for q in json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8")):
-                if q.get("original") == str(p) and (md / "quellen" / q.get("datei", "")).is_file():
-                    ziel = md / "quellen" / q["datei"]
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+        ziel = self._uebernommen_map().get(str(p))
         neu = ziel is None
         if neu:
             ok, e = kern.rufe("import_dateien.importieren", k.projekt, k.bereich, k.modell, str(p),
@@ -933,14 +1305,22 @@ class _Werkbank(QWidget):
                 k.meldung.emit("Übernehmen nicht möglich: " + str(e))
                 return None
             ziel = md / "quellen" / e["datei"]
-        if bild:
+        haupt = self._hauptbild()
+        wird_haupt = bild and haupt is None
+        if wird_haupt:
             kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": ziel.name})
-            self._pfad = None
+            haupt = ziel
         k.aktualisieren()
-        if bild:
-            self._waehle_quelle(ziel)
-        k.meldung.emit((f"„{p.name}“ ist jetzt die Eingabe" if bild else f"„{p.name}“ liegt als Vergleich in den Quellen")
-                       + ("." if neu else " (war schon übernommen)."))
+        if bild and zeigen:
+            self.zeige_bild(ziel)
+        if melden:
+            schon = "" if neu else " (war schon übernommen)"
+            if not bild:
+                k.meldung.emit(f"„{p.name}“ liegt als Vergleich in den Quellen{schon}.")
+            elif haupt == ziel:
+                k.meldung.emit(f"„{p.name}“ ist übernommen{schon} – das ist das Hauptbild fürs Kneten.")
+            else:
+                k.meldung.emit(f"„{p.name}“ ist übernommen{schon} – als weitere Ansicht. Geknetet wird weiter ★ {haupt.name}.")
         protokoll.log(f"Anhang übernommen: {p.name} -> {ziel.name}")
         return ziel
 
@@ -1021,36 +1401,57 @@ class _Werkbank(QWidget):
 
     def _neu_laden(self):
         k = self.kontext
+        schl = (k.projekt, k.bereich, k.modell)
+        if schl != self._mitte_schl:                       # anderes Modell: Auswahl, Galerie-Wunsch und Vorschau vergessen
+            self._mitte_schl = schl
+            self._galerie_gewollt = False
+            self._vorschau = None
+            self._pfad = None
         aktuell = self._pfad
         self.liste.blockSignals(True)
         self.liste.clear()
         md = k.modell_dir()
-        herkunft = {}
+        self._quell_info = {}
+        mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) if k.modell else {}
+        haupt_name = mj.get("eingabe")
         if md is not None:
             qj = md / "quellen" / "quellen.json"
             if qj.is_file():
                 import json
                 try:
-                    herkunft = {q["datei"]: q.get("herkunft", "") for q in json.loads(qj.read_text(encoding="utf-8"))}
-                except (ValueError, KeyError, OSError):
-                    herkunft = {}
+                    self._quell_info = {q["datei"]: q for q in json.loads(qj.read_text(encoding="utf-8")) if isinstance(q, dict)}
+                except (ValueError, KeyError, OSError, TypeError):
+                    self._quell_info = {}
             q = md / "quellen"
             if q.is_dir():
                 for p in sorted(q.iterdir()):
                     if p.name == "quellen.json" or p.name.endswith(".markierungen.json"):
                         continue
-                    it = QListWidgetItem(p.name)
+                    info = self._quell_info.get(p.name, {})
+                    ist_bild = p.suffix.lower() in BILD
+                    haupt = ist_bild and p.name == haupt_name
+                    text = p.name
+                    if info.get("ansicht") in ANSICHTEN:
+                        text += f"\n({ANSICHTEN[info['ansicht']]})"
+                    it = QListWidgetItem(text)
                     it.setData(Qt.UserRole, str(p))
-                    if herkunft.get(p.name) in ("freigestellt", "bearbeitet", "ki-bearbeitet"):
-                        it.setToolTip({"freigestellt": "Freigestellt (Hintergrund entfernt)", "bearbeitet": "Von dir bearbeitet",
-                                       "ki-bearbeitet": "Vom KI-Assistenten bearbeitet"}[herkunft[p.name]])
-                    if p.suffix.lower() in BILD:
-                        it.setIcon(QIcon(QPixmap(str(p)).scaled(96, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+                    tip = []
+                    if haupt:
+                        tip.append("★ Hauptbild – dieses Bild wird geknetet.")
+                    herkunft = info.get("herkunft", "")
+                    if herkunft in ("freigestellt", "bearbeitet", "ki-bearbeitet", "auftrag"):
+                        tip.append({"freigestellt": "Freigestellt (Hintergrund entfernt)", "bearbeitet": "Von dir bearbeitet",
+                                    "ki-bearbeitet": "Vom KI-Assistenten bearbeitet", "auftrag": "Aus dem Auftrag übernommen"}[herkunft])
+                    if ist_bild:
+                        tip.append("Klick: im Editor zeigen")
+                        it.setIcon(QIcon(_symbol_mit_stern(p, haupt)))
                     else:
                         it.setText("📐\n" + p.name)
+                        tip.append("Doppelklick: in 3D ansehen")
+                    it.setToolTip(p.name + "\n" + "\n".join(tip))
                     self.liste.addItem(it)
+        self.liste.setCurrentRow(-1)
         self.liste.blockSignals(False)
-        mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) if k.modell else {}
         self.beschr.blockSignals(True)
         if self.beschr.toPlainText() != mj.get("anweisung", mj.get("beschreibung", "")):
             self.beschr.setPlainText(mj.get("anweisung", mj.get("beschreibung", "")))
@@ -1070,44 +1471,67 @@ class _Werkbank(QWidget):
             if "max_dreiecke" in e:
                 self._setze_detail(e.get("max_dreiecke"))
         self.ziel.blockSignals(False)
-        # Eingabe wählen: bisherige, sonst die in modell.json, sonst die erste
-        if aktuell is None or not any(self.liste.item(i).data(Qt.UserRole) == str(aktuell) for i in range(self.liste.count())):
-            self._pfad = None
-            wunsch = (md / "quellen" / mj["eingabe"]) if (md is not None and mj.get("eingabe")) else None
-            reihe = -1
-            for i in range(self.liste.count()):
-                pi = Path(self.liste.item(i).data(Qt.UserRole))
-                if pi.suffix.lower() in BILD:
-                    if reihe < 0:
-                        reihe = i
-                    if wunsch is not None and pi == wunsch:
-                        reihe = i
-                        break
-            if reihe >= 0:
-                self._vorschau = None
-                self.liste.setCurrentRow(reihe)
-            elif self._vorschau is None:
-                self.canvas.bild = type(self.canvas.bild)()
-                self.canvas.update()
-        # Auftrag, Anhänge und – ohne Bild – der Zustand „Noch keine Version“
-        hat_bild = any(Path(self.liste.item(i).data(Qt.UserRole)).suffix.lower() in BILD for i in range(self.liste.count()))
-        self.liste.setVisible(self.liste.count() > 0)          # leer: Platz für die Anhänge
-        versionen = kern.wert("projekte.versionen_liste", md, standard=[]) if md is not None else []
+        # Auftrag und Anhänge (vor der Bildwahl: auch Anhangbilder können in den Editor)
         self._auftrag = self._finde_auftrag()
-        self._auftrag_zeigen(mj, versionen, hat_bild)
+        a = self._auftrag
+        self._anh_liste = kern.wert("auftraege.anhaenge", k.projekt, a["id"], standard=[]) if a else []
+        if self._vorschau is not None:                       # angesehener Anhang inzwischen übernommen → seine Kopie
+            q = self._uebernommen_map().get(str(self._vorschau))
+            if q is not None:
+                aktuell, self._vorschau = q, None
+            elif not self._vorschau.is_file() or str(self._vorschau) not in {x["pfad"] for x in self._anh_liste}:
+                self._vorschau = None
+                self.canvas.bild = type(self.canvas.bild)()
+        pfade = [Path(self.liste.item(i).data(Qt.UserRole)) for i in range(self.liste.count())]
+        bilder = [p for p in pfade if p.suffix.lower() in BILD]
+        if self._vorschau is not None:
+            pass                                             # Vorschau bleibt im Editor (Zoom bleibt)
+        elif aktuell is not None and aktuell in bilder:
+            self._pfad = aktuell                             # gleiches Bild bleibt – nur die Markierung in der Liste neu setzen
+            self.liste.blockSignals(True)
+            self.liste.setCurrentRow(pfade.index(aktuell))
+            self.liste.blockSignals(False)
+            if not self.canvas.hat_bild() and self.canvas.lade(str(aktuell)):
+                self._lade_markierungen(aktuell)
+        else:
+            # Erstes Öffnen: das Hauptbild, sonst das erste Bild der Eingaben, sonst ein Anhangbild als Vorschau
+            self._pfad = None
+            wunsch = (md / "quellen" / haupt_name) if (md is not None and haupt_name) else None
+            ziel = wunsch if wunsch in bilder else (bilder[0] if bilder else None)
+            if ziel is not None:
+                self.liste.setCurrentRow(pfade.index(ziel))
+            else:
+                anh_bilder = [x for x in self._anh_liste if x["art"] == "bild"]
+                wahl = anhang_ui.hauptbild(self._anh_liste) or (anh_bilder[0] if anh_bilder else None)
+                if wahl is not None and k.modell and self.canvas.lade(wahl["pfad"]):
+                    self._vorschau = Path(wahl["pfad"])
+                    self._anpassung_synchron()
+                    self.b_speichern.setEnabled(False)
+                else:
+                    self.canvas.bild = type(self.canvas.bild)()
+                    self.canvas.update()
+        hat_bild = bool(bilder)
+        self.liste.setVisible(self.liste.count() > 0)          # leer: Platz für die Anhänge
+        self._versionen = kern.wert("projekte.versionen_liste", md, standard=[]) if md is not None else []
+        self._auftrag_zeigen(mj, self._versionen, hat_bild)
 
     def _eingabe_gewaehlt(self, item, _=None):
         if item is None:
             return
         p = Path(item.data(Qt.UserRole))
         if p.suffix.lower() in BILD:
+            if not self._laedt and p != self._pfad:
+                self._vor_wechsel()                   # Markierungen/Änderungen am bisherigen Bild nicht verlieren
             self._pfad = p
+            self._vorschau = None
             self.canvas.lade(str(p))
             self._lade_markierungen(p)
             self.b_speichern.setEnabled(False)
             self._anpassung_synchron()
             if not self._laedt:
-                self._speicher_timer.start()          # gewähltes Bild wird die Eingabe (modell.json „eingabe“)
+                self._speicher_timer.start()          # ohne Hauptbild wird das gewählte Bild das Hauptbild
+                self._galerie_gewollt = False
+                self._mitte_zeigen()
 
     def _geaendert(self):
         self.b_speichern.setEnabled(self.canvas.bild_geaendert or self.canvas.anpassung_offen())
@@ -1142,8 +1566,9 @@ class _Werkbank(QWidget):
                 k.meldung.emit(f"Markierungen konnten nicht gespeichert werden: {e}")
         daten = {"einstellungen": self.einstellungen(), "anweisung": self.beschr.toPlainText()}
         md = k.modell_dir()
-        if self._pfad is not None and md is not None and self._pfad.parent == md / "quellen" and self._pfad.is_file():
-            daten["eingabe"] = self._pfad.name
+        if (self._pfad is not None and md is not None and self._pfad.parent == md / "quellen" and self._pfad.is_file()
+                and self._hauptbild() is None):
+            daten["eingabe"] = self._pfad.name               # noch kein Hauptbild: das gezeigte Bild wird es
         kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, daten)
 
     def einstellungen(self) -> dict:
@@ -1185,8 +1610,7 @@ class _Werkbank(QWidget):
         self._galerie_gewollt = False
         ziel = self.anhang_uebernehmen(pfad)
         if ziel is not None:
-            self._vorschau = None
-            self._mitte_zeigen()
+            self.zeige_bild(ziel)
         return ziel
 
     def _modus(self, name):
@@ -1208,9 +1632,9 @@ class _Werkbank(QWidget):
         self.fenster.importieren(pfade, self.kontext.bereich, self.kontext.modell)
 
     def _waehle(self):
-        pfade, _ = QFileDialog.getOpenFileNames(self, "Dateien wählen")
+        pfade, _ = QFileDialog.getOpenFileNames(self, "Bilder oder 3D-Dateien wählen (mehrere gehen auch)")
         if pfade:
-            self._import(pfade)
+            self.ablegen(pfade)
 
     def _einfuegen(self):
         img = QGuiApplication.clipboard().image()
@@ -1218,14 +1642,13 @@ class _Werkbank(QWidget):
             return
         p = Path(tempfile.mkdtemp(prefix="knetomati_")) / "eingefuegt.png"
         img.save(str(p))
-        self._import([str(p)])
+        self.ablegen([str(p)])
 
     # ---------- Neue Quelle ablegen ----------
-    def _als_quelle_ablegen(self, bild: QImage | Path, name: str, herkunft: str, mit_markierungen: bool = False) -> Path | None:
-        """Legt ein Bild als neue Eingabe (Quelle) ab, macht es zur aktuellen Eingabe und wählt es in der Liste.
-
-        Das Original bleibt unberührt. Rückgabe: Pfad der neuen Quelle oder None.
-        """
+    def _quelle_anlegen(self, bild: QImage | Path, name: str, herkunft: str, mit_markierungen: bool = False,
+                        von: Path | None = None) -> Path | None:
+        """Legt ein Bild als neue Quelle ab, ohne neu zu laden. Die neue Fassung erbt von ``von`` die Ansicht und – war ``von``
+        das Hauptbild oder gibt es noch keins – auch die Rolle als Hauptbild."""
         k = self.kontext
         if not k.modell:
             return None
@@ -1235,6 +1658,7 @@ class _Werkbank(QWidget):
         else:
             import shutil
             shutil.copyfile(bild, tmp)
+        haupt = self._hauptbild()
         ok, e = kern.rufe("import_dateien.importieren", k.projekt, k.bereich, k.modell, str(tmp), "ki_eingabe", None, herkunft, "eigen")
         if not ok:
             k.meldung.emit("Speichern nicht möglich: " + str(e))
@@ -1244,17 +1668,35 @@ class _Werkbank(QWidget):
         if mit_markierungen and self.canvas.markierungen:
             self._mark_datei(neu).write_text(json.dumps(self.canvas.markierungen_relativ(), ensure_ascii=False, indent=1),
                                              encoding="utf-8")
-        kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": e["datei"]})
-        self._pfad = None                      # damit neu_laden die neue Quelle wählt
-        k.aktualisieren()
+        ansicht = self._quell_info.get(von.name, {}).get("ansicht") if von is not None else None
+        if ansicht:
+            kern.rufe("import_dateien.ansicht_setzen", k.projekt, k.bereich, k.modell, neu.name, ansicht)
+        if haupt is None or von is None or von == haupt:
+            kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": e["datei"]})
+        return neu
+
+    def _als_quelle_ablegen(self, bild: QImage | Path, name: str, herkunft: str, mit_markierungen: bool = False) -> Path | None:
+        """Legt ein Bild als neue Eingabe (Quelle) ab und zeigt sie im Editor. Das Original bleibt unberührt.
+
+        Rückgabe: Pfad der neuen Quelle oder None."""
+        neu = self._quelle_anlegen(bild, name, herkunft, mit_markierungen, von=self._pfad)
+        if neu is None:
+            return None
+        self._pfad = None                      # damit neu_laden nicht am alten Bild hängen bleibt
+        self.kontext.aktualisieren()
         self._waehle_quelle(neu)
         return neu
 
-    def _waehle_quelle(self, pfad: Path):
+    def _waehle_quelle(self, pfad: Path) -> bool:
         for i in range(self.liste.count()):
             if self.liste.item(i).data(Qt.UserRole) == str(pfad):
+                if self.liste.currentRow() == i:              # gleiche Zeile: Signal käme nicht – trotzdem (neu) zeigen
+                    self.liste.blockSignals(True)
+                    self.liste.setCurrentRow(-1)
+                    self.liste.blockSignals(False)
                 self.liste.setCurrentRow(i)
-                return
+                return True
+        return False
 
     # ---------- Freistellen ----------
     def _frei_text_setzen(self, text: str, rolle="ok"):
@@ -1347,6 +1789,9 @@ class _Werkbank(QWidget):
         """Wieder die Eingabe von vor dem Freistellen wählen (die freigestellte Datei bleibt erhalten)."""
         if self._vor_frei is None:
             return
+        k = self.kontext
+        if self._pfad is not None and self._pfad == self._hauptbild():   # das freigestellte war das Hauptbild: altes wieder nehmen
+            kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": self._vor_frei.name})
         self._waehle_quelle(self._vor_frei)
         self._speicher_timer.stop()
         self._speichere_alles()
@@ -1361,10 +1806,7 @@ class _Werkbank(QWidget):
         if not self.canvas.hat_bild() or not k.modell:
             return None
         self.canvas.anpassung_anwenden()
-        stamm = self._pfad.stem if self._pfad else "eingabe"
-        if not stamm.endswith("_bearbeitet"):
-            stamm += "_bearbeitet"
-        neu = self._als_quelle_ablegen(self.canvas.als_bild(), stamm + ".png", "bearbeitet", mit_markierungen=True)
+        neu = self._als_quelle_ablegen(self.canvas.als_bild(), self._name_bearbeitet(self._pfad), "bearbeitet", mit_markierungen=True)
         if neu is None:
             return None
         self.b_speichern.setEnabled(False)
@@ -1386,8 +1828,12 @@ class _Werkbank(QWidget):
         k = self.kontext
         if not self._vor_aktion():
             return
+        haupt = self._hauptbild()
+        if haupt is not None and self._pfad != haupt:
+            self.zeige_bild(haupt)                            # geknetet wird das Hauptbild – und genau das sieht man dann
+            k.meldung.emit(f"Geknetet wird das Hauptbild ★ {haupt.name}.")
         if not self.canvas.hat_bild():
-            k.meldung.emit("Bitte links ein Bild als Eingabe wählen.")
+            k.meldung.emit("Bitte zuerst ein Bild hineinziehen oder links eins wählen.")
             return
         bild = self._pfad
         if self.canvas.bild_geaendert or self.canvas.anpassung_offen() or bild is None:
@@ -1421,6 +1867,17 @@ class _Werkbank(QWidget):
         self._speichere_alles()
         anweisung = self.beschr.toPlainText().strip()
         kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"status": "vorbereitet"})
+        alt = self._auftrag
+        if alt is not None and alt.get("status") in ("eingang", "zurueck", "freigegeben", "in_arbeit"):
+            # Es gibt schon einen offenen Auftrag: keinen zweiten anlegen, nur den Satz für den Assistenten zeigen
+            k.aktualisieren()
+            satz = f"Prüf den Auftrag {alt['id']} im Projekt {k.projekt_name()}"
+            self.uebergabe_hinweis.setText(f"Der Auftrag liegt schon vor. Sag deiner KI-Session: „{satz}“")
+            self.uebergabe_hinweis.show()
+            k.meldung.emit(f"Auftrag {alt['id']} gibt es schon – kein zweiter angelegt. Bilder und Wünsche sind gespeichert.")
+            self._uebergabe_dialog = UebergabeDialog(self.window(), satz)
+            self._uebergabe_dialog.open()
+            return
         mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={})
         e = self.einstellungen()
         ok, a = kern.rufe("auftraege.anlegen", k.projekt, {

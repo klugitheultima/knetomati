@@ -59,6 +59,10 @@ def modell_lesen(projekt: str, bereich: str, modell: str) -> dict:
     return {"projekt": projekt, "bereich": bereich, "modell": mj, "pfad": str(md),
             "einstellungen": mj.get("einstellungen", {}), "anweisung": mj.get("anweisung", ""),
             "eingabe": str(eingabe) if eingabe else None,
+            # Mehrere Bilder (Ansichten vorn/seitlich …): geknetet wird nur das Hauptbild (= eingabe), die übrigen sind Vorlage
+            "ansichten": [{"datei": q["datei"], "pfad": q["pfad"], "ansicht": q.get("ansicht", ""),
+                           "hauptbild": bool(eingabe) and Path(q["pfad"]) == Path(eingabe)}
+                          for q in quellen if Path(q["pfad"]).suffix.lower() in _BILD_ENDUNGEN and Path(q["pfad"]).is_file()],
             "quellen": quellen, "versionen": vers,
             "auftraege": [a for a in auftraege.liste(projekt) if a.get("modell") == modell],
             "bilder": bilder[:2]}

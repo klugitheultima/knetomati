@@ -29,8 +29,10 @@ def markierungen_lesen(version_dir) -> list:
     return d.json_lesen(Path(version_dir) / "markierungen.json", [])
 
 
-def markierung_hinzu(version_dir, text: str, punkt, kamera, arten=None) -> dict:
-    """``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen."""
+def markierung_hinzu(version_dir, text: str, punkt, kamera, arten=None, pose: dict | None = None) -> dict:
+    """``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen.
+    ``pose``: Zustand, in dem das Modell beim Markieren stand (z. B. {"name": "Ausgefahren", "clip": …, "stelle": "ende"},
+    siehe core.dienste.zustaende.pose_von); fehlt in Ruhe und bei alten Markierungen."""
     liste = markierungen_lesen(version_dir)
     eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text,
                "punkt": [float(x) for x in punkt],
@@ -38,6 +40,8 @@ def markierung_hinzu(version_dir, text: str, punkt, kamera, arten=None) -> dict:
                "erledigt": False}
     if arten:
         eintrag["arten"] = [str(a) for a in arten]
+    if isinstance(pose, dict) and pose:
+        eintrag["pose"] = {k: pose[k] for k in ("id", "name", "art", "clip", "zeit", "stelle", "gelenke") if pose.get(k) is not None}
     liste.append(eintrag)
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
     return eintrag

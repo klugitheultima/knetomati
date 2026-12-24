@@ -95,6 +95,7 @@ def _bruecke_klasse():
         sig_gelenk_wert = Signal(str, float)
         sig_clip = Signal(str)
         sig_abfahren_fertig = Signal()
+        sig_zustand = Signal(str)
 
         @Slot()
         def bereit(self): self.sig_bereit.emit()
@@ -131,6 +132,9 @@ def _bruecke_klasse():
 
         @Slot()
         def abfahrenFertig(self): self.sig_abfahren_fertig.emit()
+
+        @Slot(str)
+        def zustandStand(self, t): self.sig_zustand.emit(t)
     return Bruecke
 
 
@@ -147,6 +151,7 @@ class Ansicht3D(QWidget):
     gelenk_wert = Signal(str, float)      # Bewegung: Gelenkstellung beim Abfahren (Name, Grad bzw. m)
     clip_stand = Signal(dict)             # Bewegung: {name, zeit, dauer, laeuft, tempo}
     abfahren_fertig = Signal()
+    zustand_stand = Signal(dict)          # Zustände: {zustand, spielt, laeuft, clips} – z. B. „Abspielen fertig“
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -213,6 +218,7 @@ class Ansicht3D(QWidget):
         self._br.sig_gelenk_wert.connect(self.gelenk_wert)
         self._br.sig_clip.connect(self._js_clip)
         self._br.sig_abfahren_fertig.connect(self.abfahren_fertig)
+        self._br.sig_zustand.connect(self._js_zustand)
         self._kanal = QWebChannel(self._ansicht.page())
         self._kanal.registerObject("bruecke", self._br)
         self._ansicht.page().setWebChannel(self._kanal)
@@ -266,6 +272,12 @@ class Ansicht3D(QWidget):
     def _js_clip(self, text: str):
         try:
             self.clip_stand.emit(json.loads(text))
+        except ValueError:
+            pass
+
+    def _js_zustand(self, text: str):
+        try:
+            self.zustand_stand.emit(json.loads(text))
         except ValueError:
             pass
 
@@ -434,6 +446,41 @@ class Ansicht3D(QWidget):
 
     def clip_stopp(self):
         self._js("viewer.clipStopp()")
+
+    # ---------- Zustände (Ruhe, ausgefahren …; siehe core/dienste/zustaende.py) ----------
+    def zustaende_definieren(self, gelenke: list[dict] | None, zustaende: list[dict] | None = None):
+        """Gelenk-Definitionen (zustaende.ermitteln()["gelenke"]) und alle Zustände des Modells (ohne Ruhe; die Kamera
+        passt sich beim Laden an die Hülle über alle an, damit sie beim Umschalten stehen bleiben kann)."""
+        z = [x for x in (zustaende or []) if x.get("art") != "ruhe"]
+        self._js(f"viewer.zustandDefinieren && viewer.zustandDefinieren({json.dumps(list(gelenke or []))}, {json.dumps(z)})")
+
+    def zustand_setzen(self, spec: dict | None, weich: bool = True):
+        """Modell (beide Seiten im Vergleich) in einen Zustand stellen; None = Ruhe. Die Kamera bleibt, wo sie ist."""
+        self._js(f"viewer.zustand && viewer.zustand({json.dumps(spec)}, {'true' if weich else 'false'})")
+
+    def zustand_abspielen(self, spec: dict | None, clip: str | None = None):
+        """Einen Clip einmal abspielen (ohne Angabe: den des Zustands) und danach im gewählten Zustand stehen bleiben."""
+        self._js(f"viewer.zustandAbspielen && viewer.zustandAbspielen({json.dumps(spec)}, {json.dumps(clip)})")
+
+    def zustand_stopp(self):
+        self._js("viewer.zustandStopp && viewer.zustandStopp()")
+
+    def zustand_bild(self, spec: dict | None, ziel: Path, fertig=None, px: int = 512) -> bool:
+        """Quadratisches Bild der gezeigten Version im Zustand ``spec`` speichern (unsichtbar, Kamera bleibt)."""
+        if self._ansicht is None or not self._bereit:
+            return False
+
+        def rueck(daten):
+            if not daten or "," not in daten:
+                if fertig:
+                    fertig(None)
+                return
+            Path(ziel).parent.mkdir(parents=True, exist_ok=True)
+            Path(ziel).write_bytes(base64.b64decode(daten.split(",", 1)[1]))
+            if fertig:
+                fertig(Path(ziel))
+        self._ansicht.page().runJavaScript(f"viewer.zustandBild ? viewer.zustandBild({json.dumps(spec)}, {int(px)}) : ''", rueck)
+        return True
 
     def teile_markieren(self, namen: list[str], punkte: list | None = None):
         """Teile rot einfärben und Berührstellen als rote Punkte zeigen (leere Liste = aufheben)."""

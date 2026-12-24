@@ -988,7 +988,10 @@ class Hauptfenster(QMainWindow):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
             n = len(e.mimeData().urls())
-            self.ablage_ebene.zeigen("Loslassen – daraus wird ein neues Modell" if n == 1 else f"Loslassen – {n} Dateien übernehmen")
+            if self._offene_werkbank() is not None:
+                self.ablage_ebene.zeigen(f"Loslassen – kommt in die Eingaben von „{self.kontext.modell}“")
+            else:
+                self.ablage_ebene.zeigen("Loslassen – daraus wird ein neues Modell" if n == 1 else f"Loslassen – {n} Dateien übernehmen")
 
     def dragLeaveEvent(self, e):
         self.ablage_ebene.verstecken()
@@ -996,8 +999,18 @@ class Hauptfenster(QMainWindow):
     def dropEvent(self, e):
         self.ablage_ebene.verstecken()
         pf = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        if pf:
+        wb = self._offene_werkbank()
+        if pf and wb is not None:
+            wb.ablegen(pf)                       # Werkstatt mit Modell: Anhänge direkt übernehmen, eigene Bilder in die Eingaben
+        elif pf:
             self.importieren(pf, self.kontext.bereich, self.kontext.modell)
+
+    def _offene_werkbank(self):
+        """Die Werkbank, falls gerade die Werkstatt mit einem Modell zu sehen ist (sonst None)."""
+        w = getattr(self, "seiten", {}).get("werkstatt")
+        if w is None or self.aktuelle_ansicht() != "werkstatt" or not (self.kontext.projekt and self.kontext.modell):
+            return None
+        return getattr(w, "werkbank", None)
 
     # ---------- Beenden ----------
     def closeEvent(self, e):

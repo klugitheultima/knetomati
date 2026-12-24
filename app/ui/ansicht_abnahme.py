@@ -7,6 +7,8 @@ Doppelklick auf eine Kachel oder auf das große Bild öffnet die 3D-Ansicht. Ent
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
@@ -156,6 +158,17 @@ class EntscheidKachel(_FlaechenKnopf):
             w.setToolTip("Vorlage (das Bild, aus dem geknetet wurde)")
             w.move(5, self.bild.height() - 47)
             self.vorlage = w
+        self.zustand = None
+        if v.get("zustand_bild"):                            # Klappteile: die ausgefahrene Stellung klein oben rechts
+            zp = zustand_marke(v["zustand_bild"], 76)
+            if not zp.isNull():
+                w = self._durchlaessig(QLabel(self.bild))
+                w.setPixmap(zp)
+                w.setFixedSize(zp.size())
+                name = entscheidung_zustand_name(v["zustand_bild"])
+                w.setToolTip(f"Zustand „{name}“ – so sieht das Modell in dieser Stellung aus")
+                w.move(self.bild.width() - zp.width() - 4, 4)
+                self.zustand = w
         kopf = QHBoxLayout()
         kopf.setSpacing(6)
         self.name = self._durchlaessig(label("", None))
@@ -211,6 +224,44 @@ class EntscheidKachel(_FlaechenKnopf):
             p.setPen(QPen(alpha(ORANGE if hover else MAGENTA, 0.8 if hover else 0.45), 1.5 if hover else 1.2))
         p.setBrush(Qt.NoBrush)
         p.drawPath(pfad)
+
+
+def entscheidung_zustand_name(pfad) -> str:
+    return kern.wert("zustaende.bild_name", Path(pfad), standard="Zustand")
+
+
+def zustand_marke(pfad, groesse=62) -> QPixmap:
+    """Kleines Bild einer Stellung mit magentafarbenem Rand und Namen unten (für die Kacheln)."""
+    from PySide6.QtGui import QPainter, QPen, QFont
+    quelle = QPixmap(str(pfad))
+    if quelle.isNull():
+        return QPixmap()
+    pm = QPixmap(groesse, groesse)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    from PySide6.QtGui import QPainterPath
+    pfad_r = QPainterPath()
+    pfad_r.addRoundedRect(1, 1, groesse - 2, groesse - 2, 9, 9)
+    p.setClipPath(pfad_r)
+    p.fillRect(pm.rect(), QColor(5, 4, 12, 235))
+    bild = quelle.scaled(groesse, groesse, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    p.drawPixmap((groesse - bild.width()) // 2, (groesse - bild.height()) // 2, bild)
+    p.fillRect(0, groesse - 16, groesse, 16, QColor(5, 4, 12, 210))
+    f = QFont(p.font())
+    f.setPixelSize(10)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("#ffffff"))
+    text = p.fontMetrics().elidedText(entscheidung_zustand_name(pfad), Qt.ElideRight, groesse - 6)
+    p.drawText(0, groesse - 16, groesse, 16, Qt.AlignCenter, text)
+    p.setClipping(False)
+    p.setPen(QPen(QColor(FARBEN["magenta"]), 1.5))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(1, 1, groesse - 2, groesse - 2, 9, 9)
+    p.end()
+    return pm
 
 
 class _GrossesBild(BildFeld):
@@ -421,6 +472,10 @@ class VorschauPanel(Flaeche):
     def _zeige_bild(self):
         n = len(self._bilder)
         self.gross.setze_bild(self._bilder[self._nr] if n else None)
+        if self.gross.titel != "EINGABE":                    # Zustandsbild: Titel sagt, welche Stellung man sieht
+            zb = n and entscheidung.ist_zustandsbild(self._bilder[self._nr])
+            self.gross.titel = ("ERGEBNIS · " + entscheidung_zustand_name(self._bilder[self._nr]).upper()) if zb else "ERGEBNIS"
+            self.gross.update()
         if self.b_vergleich.isChecked():
             self.vergleicher.setze(getattr(self, "_quelle", None), self._bilder[self._nr] if n else None, ("Eingabe", "Ergebnis"))
         mehr = n > 1
@@ -643,7 +698,7 @@ class AbnahmeAnsicht(QWidget):
             vorige = max([x for x in nummern if x < n], default=None)
             vergleich = vergleichstext(mans[n], mans.get(vorige), n, vorige)
             vd = md / "versionen" / f"v{n}"
-            bilder = sorted((vd / "vorschau").glob("*.png"), key=entscheidung._ansicht_nr) if (vd / "vorschau").is_dir() else []
+            bilder = entscheidung.bilder_der_version(vd)
         self.vorschau.setze_versionen(nummern, self._gezeigt, abgenommen, eingabe is not None, vergleich)
         self.vorschau.setze_bilder(bilder)
         pos = [x["bereich"] + x["modell"] for x in self._wartend]

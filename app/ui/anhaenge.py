@@ -162,10 +162,13 @@ def _groesse(n: int) -> str:
 class AnhangKacheln(QListWidget):
     """Anhänge als Kacheln. Doppelklick (oder Enter) = ansehen, Rechtsklick = Menü.
 
-    Signale: ``ansehen(pfad)``; ``uebernehmen(pfad)`` nur, wenn ``mit_uebernehmen`` an ist (Bild/GLB als Quelle ins Modell)."""
+    Signale: ``ansehen(pfad)``; ``uebernehmen(pfad)`` nur, wenn ``mit_uebernehmen`` an ist (Bild/GLB als Quelle ins Modell);
+    ``gewaehlt(pfad)`` bei einem einfachen Klick auf ein Bild (Werkstatt: im Editor zeigen).
+    Mit ``mit_uebernehmen`` lassen sich die Einträge auch herausziehen (als Datei-Links, z. B. in die Eingaben)."""
 
     ansehen = Signal(str)
     uebernehmen = Signal(str)
+    gewaehlt = Signal(str)
 
     def __init__(self, kante=64, mit_uebernehmen=False, liste=False):
         super().__init__()
@@ -187,7 +190,46 @@ class AnhangKacheln(QListWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menue)
         self.itemActivated.connect(lambda it: self.ansehen.emit(it.data(Qt.UserRole)))
+        self.itemClicked.connect(lambda it: it.data(Qt.UserRole + 1) == "bild" and self.gewaehlt.emit(it.data(Qt.UserRole)))
+        self.currentItemChanged.connect(lambda it, _=None: it is not None and self.hasFocus() and it.data(Qt.UserRole + 1) == "bild"
+                                        and self.gewaehlt.emit(it.data(Qt.UserRole)))      # Pfeiltasten blättern mit
+        if mit_uebernehmen:
+            self.setDragEnabled(True)
+            self.setDragDropMode(QListWidget.DragOnly)
+            self.setDefaultDropAction(Qt.CopyAction)
         self._liste: list[dict] = []
+
+    def mimeData(self, items):                      # Ziehen: ganz normale Datei-Links, wie aus dem Dateimanager
+        from app.ui.bildleiste import mime_fuer
+        return mime_fuer([it.data(Qt.UserRole) for it in items])
+
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+    def supportedDropActions(self):
+        return Qt.CopyAction
+
+    def zeige_uebernommen(self, pfade: set[str]):
+        """„✓“ vor Anhängen, die schon als Quelle im Modell liegen."""
+        for i in range(self.count()):
+            it = self.item(i)
+            a = next((x for x in self._liste if x["pfad"] == it.data(Qt.UserRole)), None)
+            if a is None or it.icon().isNull():
+                continue
+            it.setText(("✓ " if a["pfad"] in pfade else "") + a["datei"])
+
+    def markiere(self, pfad):
+        """Zeigt, welcher Anhang gerade im Editor ist (oder keiner)."""
+        self.blockSignals(True)
+        try:
+            for i in range(self.count()):
+                if self.item(i).data(Qt.UserRole) == (str(pfad) if pfad else None):
+                    self.setCurrentRow(i)
+                    return
+            self.setCurrentRow(-1)
+            self.clearSelection()
+        finally:
+            self.blockSignals(False)
 
     def setze(self, anhaenge: list[dict]):
         """anhaenge: Liste aus ``auftraege.anhaenge`` ({datei, pfad, art, bytes})."""
@@ -200,7 +242,8 @@ class AnhangKacheln(QListWidget):
             it.setData(Qt.UserRole, a["pfad"])
             it.setData(Qt.UserRole + 1, a["art"])
             it.setToolTip(f"{a['datei']}\n{ART_TEXT.get(a['art'], 'Datei')} · {_groesse(a.get('bytes', 0))}\n"
-                          "Doppelklick: ansehen" + (" · Rechtsklick: übernehmen" if self.mit_uebernehmen and a["art"] in ("bild", "3d") else ""))
+                          + ("Klick: im Editor zeigen · Doppelklick: groß ansehen" if self.mit_uebernehmen and a["art"] == "bild" else "Doppelklick: ansehen")
+                          + ("\nIn „Eingaben“ oder auf das Bild ziehen: übernehmen" if self.mit_uebernehmen and a["art"] in ("bild", "3d") else ""))
             pm = daumen(a["pfad"], self.kante) if a["art"] == "bild" else None
             if pm is not None:
                 it.setIcon(QIcon(pm))
@@ -328,10 +371,31 @@ KACHEL_MIN, KACHEL_MAX = 250, 400      # Breite der Bildfläche – die Galerie 
 
 
 class _Bildflaeche(QLabel):
+    """Vorschaufläche einer Kachel: Klick löst ``geklickt`` aus, Ziehen nimmt die Datei mit (z. B. in die Eingaben)."""
     geklickt = Signal()
 
-    def mouseReleaseEvent(self, e):
+    def __init__(self):
+        super().__init__()
+        self.pfad: str | None = None
+        self._druck = None
+
+    def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            self._druck = e.position().toPoint()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        from PySide6.QtWidgets import QApplication
+        if self._druck is not None and self.pfad and \
+                (e.position().toPoint() - self._druck).manhattanLength() >= QApplication.startDragDistance():
+            self._druck = None
+            from app.ui.bildleiste import ziehen_starten
+            ziehen_starten(self, [self.pfad], self.pixmap())
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._druck is not None:
+            self._druck = None
             self.geklickt.emit()
         super().mouseReleaseEvent(e)
 
@@ -356,7 +420,9 @@ class AnhangKachel(QFrame):
         self.bild.setProperty("rolle", "kachelbild")
         self.bild.setAlignment(Qt.AlignCenter)
         self.bild.setCursor(Qt.PointingHandCursor)
-        self.bild.geklickt.connect(lambda: galerie.ansehen.emit(self.pfad))
+        self.bild.pfad = self.pfad if a["art"] in ("bild", "3d") else None
+        # Bild: Klick zeigt es im Editor (Galerie geht zu). 3D und Text: Klick öffnet das Ansehen-Fenster.
+        self.bild.geklickt.connect(lambda: (galerie.zeigen if a["art"] == "bild" else galerie.ansehen).emit(self.pfad))
         l.addWidget(self.bild)
         art_ = a["art"]
         info = ART_TEXT.get(art_, "Datei") + " · " + _groesse(a.get("bytes", 0))
@@ -369,7 +435,7 @@ class AnhangKachel(QFrame):
                     info += f" · {g[0]} × {g[1]} px"
             else:
                 self.bild.setText("🖼️\nnicht lesbar")
-            self.bild.setToolTip("Klick: groß ansehen")
+            self.bild.setToolTip("Klick: im Editor zeigen · Ziehen: in „Eingaben“ übernehmen")
         elif art_ == "3d":
             self.bild.setText("🧊\n3D-Vorschau wird gezeichnet …")
             self.bild.setToolTip("Klick: in 3D ansehen (drehen, zoomen)")
@@ -391,6 +457,10 @@ class AnhangKachel(QFrame):
         self.marke = label("✓ übernommen" if uebernommen else ("★ Hauptbild" if haupt else ""), "etikett", art="skript" if uebernommen else "ki")
         self.marke.setVisible(uebernommen or haupt)
         kopf.layout().addWidget(self.marke)
+        self.im_editor = label("● im Editor", "etikett")
+        self.im_editor.setObjectName("kachel_im_editor")
+        self.im_editor.hide()
+        kopf.layout().addWidget(self.im_editor)
         l.addWidget(kopf)
         l.addWidget(label(info, "klein"))
         self.knoepfe = {}
@@ -440,11 +510,14 @@ class AnhangKachel(QFrame):
 
 
 class AnhangGalerie(QWidget):
-    """Alle Anhänge eines Auftrags groß nebeneinander (bricht um). Signale: arbeiten, ansehen, vergleich (je Pfad)."""
+    """Alle Anhänge eines Auftrags groß nebeneinander (bricht um). Signale: arbeiten, ansehen, vergleich, zeigen (je Pfad).
+
+    ``zeigen``: Klick auf die Vorschau eines Bildes – die Werkstatt zeigt es im Editor (nur ansehen, nichts wird kopiert)."""
 
     arbeiten = Signal(str)
     ansehen = Signal(str)
     vergleich = Signal(str)
+    zeigen = Signal(str)
 
     def __init__(self, parent=None):
         from app.hintergrund import Hintergrund
@@ -492,6 +565,11 @@ class AnhangGalerie(QWidget):
         b = self._kachel_breite(e.size().width())
         for k in self.kacheln.values():
             k.setze_breite(b)
+
+    def markiere(self, pfad):
+        """„● im Editor“ an der Kachel des Bildes, das gerade im Editor ist."""
+        for p, k in self.kacheln.items():
+            k.im_editor.setVisible(p == (str(pfad) if pfad else None))
 
     def _glb_fertig(self, pfad, img):
         k = self.kacheln.get(pfad)
