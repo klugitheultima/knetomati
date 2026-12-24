@@ -88,13 +88,37 @@ class _FertigZeichen(QWidget):
         p.drawPolyline([QPointF(44, 62), QPointF(55, 73), QPointF(78, 47)])
 
 
-class _LeerZustand(Flaeche):
-    """Alles entschieden: freundlicher, leuchtender Leerzustand."""
+# ---------------------------------------------------------------------------------------------- Offene Aufträge (Leerzustand)
+# Reihenfolge und Wortlaut der Statuszeile im Kasten „Alles entschieden“
+OFFEN_STATUS = (("zurueck", "bei der KI"), ("in_arbeit", "wird geknetet"), ("freigegeben", "freigegeben"), ("eingang", "im Eingang"))
 
-    def __init__(self, zur_werkstatt):
+
+def offene_auftraege(projekt: str) -> dict:
+    """{status: Anzahl} der Aufträge, die noch unterwegs sind (Eingang, freigegeben, in Arbeit, bei der KI)."""
+    zaehler = {s: 0 for s, _ in OFFEN_STATUS}
+    if projekt:
+        for a in kern.wert("auftraege.liste", projekt, standard=[]) or []:
+            if a.get("status") in zaehler:
+                zaehler[a["status"]] += 1
+    return zaehler
+
+
+def offen_zeile(zaehler: dict) -> str:
+    """„2 bei der KI · 1 im Eingang“ – nur die Status, die vorkommen."""
+    return " · ".join(f"{zaehler[s]} {wort}" for s, wort in OFFEN_STATUS if zaehler.get(s))
+
+
+KNETEN_TIPP = ("Öffnet die Werkstatt. Dort ziehst du ein eigenes Bild hinein (Foto, Zeichnung, Konzept) und drückst „Kneten!“ – "
+               "die lokale KI macht daraus ein 3D-Modell. Ist es fertig, wartet es hier auf dein Urteil.")
+
+
+class _LeerZustand(Flaeche):
+    """Alles entschieden: sagt, was als Nächstes sinnvoll ist – offene Aufträge ansehen oder ein eigenes Bild kneten."""
+
+    def __init__(self, zu_auftraegen, zur_werkstatt):
         super().__init__("karte")
         l = QHBoxLayout(self)
-        l.setContentsMargins(34, 24, 34, 24)
+        l.setContentsMargins(34, 22, 34, 22)
         l.setSpacing(26)
         l.addWidget(_FertigZeichen(), 0, Qt.AlignVCenter)
         sp = QVBoxLayout()
@@ -107,20 +131,285 @@ class _LeerZustand(Flaeche):
         sp.addWidget(self.titel)
         self.text = label("", "dim", wort=True)
         sp.addWidget(self.text)
-        self.b_werkstatt = knopf("🖐️ Neues kneten", "primaer", zur_werkstatt)
-        sp.addSpacing(6)
-        sp.addWidget(self.b_werkstatt, 0, Qt.AlignLeft)
+        self.status = label("", None, wort=True)              # „Als Nächstes: 2 bei der KI · 1 im Eingang“
+        self.status.setStyleSheet("color: #ffffff; font-weight: 600;")
+        sp.addSpacing(4)
+        sp.addWidget(self.status)
+        reihe = QHBoxLayout()
+        reihe.setSpacing(10)
+        self.b_auftraege = knopf("📋 Offene Aufträge ansehen", "primaer", zu_auftraegen,
+                                 ("Offene Aufträge ansehen", "Wechselt zur Auftragstafel: Dort siehst du, was im Eingang liegt, "
+                                  "was freigegeben ist, was gerade geknetet wird und woran deine KI arbeitet."))
+        reihe.addWidget(self.b_auftraege)
+        self.b_werkstatt = knopf("🖐️ Eigenes Bild in 3D kneten …", None, zur_werkstatt, ("Eigenes Bild in 3D kneten", KNETEN_TIPP))
+        reihe.addWidget(self.b_werkstatt)
+        reihe.addStretch(1)
+        sp.addLayout(reihe)
+        self.kneten_info = label("„Eigenes Bild in 3D kneten …“ öffnet die Werkstatt: Bild hineinziehen, „Kneten!“ drücken – "
+                                 "das fertige Modell erscheint danach hier.", "klein", wort=True)
+        sp.addWidget(self.kneten_info)
         sp.addStretch(1)
         l.addLayout(sp, 1)
+        self.zaehler: dict = {}
 
-    def setze(self, fertig: int, gesamt: int):
+    def setze(self, fertig: int, gesamt: int, zaehler: dict | None = None):
+        self.zaehler = dict(zaehler or {})
+        n = sum(self.zaehler.values())
         if gesamt:
             self.titel.setText("Alles entschieden")
-            self.text.setText(f"{fertig} von {gesamt} Modellen geschafft. Sobald die KI etwas Neues geknetet hat, erscheint es hier.")
+            self.text.setText(f"{fertig} von {gesamt} Modellen geschafft. Sobald etwas Neues fertig geknetet ist, erscheint es hier.")
         else:
             self.titel.setText("Gerade wartet nichts auf dich")
-            self.text.setText("Sobald ein Modell fertig geknetet ist, erscheint es hier. Neues anstoßen kannst du in der Werkstatt "
-                              "(Bild hineinziehen, „Kneten!“).")
+            self.text.setText("Sobald ein Modell fertig geknetet ist, erscheint es hier.")
+        if n:
+            self.status.setText(f"Noch unterwegs: {offen_zeile(self.zaehler)}.")
+            self.b_auftraege.setText(f"📋 Offene Aufträge ansehen ({n})")
+        else:
+            self.status.setText("Keine offenen Aufträge. Neues entsteht, wenn du ein eigenes Bild knetest oder einen Auftrag anlegst.")
+        self.b_auftraege.setVisible(bool(n))
+
+
+# ---------------------------------------------------------------------------------------------- „Schon entschieden“: Filter
+ARTEN = (("zurueck", "Zurückgegeben"), ("abgenommen", "Abgenommen"), ("bereitgestellt", "Bereitgestellt"), ("verworfen", "Verworfen"))
+SORTIERUNGEN = (("neueste", "Neueste zuerst"), ("aelteste", "Älteste zuerst"), ("name", "Name A–Z"), ("ort", "Projekt / Bereich"))
+LETZTE_N = 8                # so viele Abgenommene/Bereitgestellte zeigt die Übersicht, solange „alle zeigen“ aus ist
+GEKLAPPT = ("abgenommen", "bereitgestellt")
+FILTER_SCHLUESSEL = "entscheiden_filter"
+FILTER_STANDARD = {"arten": [a for a, _ in ARTEN], "projekte": "aktuell", "bereich": "", "sortierung": "neueste", "alle_zeigen": False}
+
+
+def filter_laden() -> dict:
+    """Gespeicherter Filter (Einstellungen des Nutzers in ``oberflaeche.json``), fehlende Teile vom Standard."""
+    from app import merker
+    f = dict(FILTER_STANDARD)
+    gespeichert = merker.wert(FILTER_SCHLUESSEL, {})
+    if isinstance(gespeichert, dict):
+        f.update({k: v for k, v in gespeichert.items() if k in FILTER_STANDARD})
+    return f
+
+
+def filter_speichern(f: dict) -> None:
+    from app import merker
+    merker.setze(FILTER_SCHLUESSEL, {k: f.get(k, v) for k, v in FILTER_STANDARD.items()})
+
+
+def art_von(v: dict) -> str:
+    """Wie wurde entschieden? verworfen / bereitgestellt (abgenommen und ausgeliefert) / abgenommen / zurueck."""
+    if v.get("modell_status") == "verworfen":
+        return "verworfen"
+    if v.get("status") == "abgenommen":
+        return "bereitgestellt" if v.get("modell_status") == "bereitgestellt" else "abgenommen"
+    return "zurueck"
+
+
+def gewaehlte_projekte(f: dict, aktuell: str, alle: list[str]) -> list[str]:
+    """Projekt-IDs laut Filter: „aktuell“, „alle“ oder eine Liste (nur noch vorhandene; leer = aktuelles)."""
+    p = f.get("projekte", "aktuell")
+    if p == "alle":
+        return list(alle)
+    if isinstance(p, list):
+        auswahl = [x for x in p if x in alle]
+        if auswahl:
+            return auswahl
+    return [aktuell] if aktuell else []
+
+
+class _ProjektSicht:
+    """Minimaler Kontext für ``versionen_uebersicht`` eines anderen Projekts (nur lesen)."""
+
+    def __init__(self, pid: str):
+        self.projekt = pid
+
+    def baum(self) -> dict:
+        return kern.wert("projekte.baum", self.projekt, standard={"bereiche": []})
+
+
+def entschiedene(kontext, projekte: list[str], namen: dict | None = None) -> list[dict]:
+    """Alle entschiedenen Modelle der Projekte (neueste Version je Modell) mit ``projekt``, ``projekt_name``, ``art``, ``zeit``.
+    ``zeit`` ist der letzte Stand des Manifests (bei Abnahme/Rückgabe geschrieben) – Grundlage für „neueste zuerst“."""
+    namen = namen or {}
+    out = []
+    for pid in projekte:
+        sicht = kontext if pid == kontext.projekt else _ProjektSicht(pid)
+        for v in versionen_uebersicht(sicht, mit_verworfen=True):
+            if not (v["status"] in ENTSCHIEDEN or v["modell_status"] == "verworfen"):
+                continue
+            ok, md = kern.rufe("projekte.modell_pfad", pid, v["bereich"], v["modell"])
+            try:
+                zeit = (md / "versionen" / f"v{v['version']}" / "manifest.json").stat().st_mtime if ok else 0.0
+            except OSError:
+                zeit = 0.0
+            out.append(dict(v, projekt=pid, projekt_name=namen.get(pid, pid), art=art_von(v), zeit=zeit))
+    return out
+
+
+def _passt_suche(v: dict, suche: str) -> bool:
+    s = suche.strip().lower()
+    return not s or any(s in str(v.get(k, "")).lower() for k in ("name", "modell", "bereich_name", "projekt_name"))
+
+
+def filtern(liste: list[dict], f: dict, suche: str = "") -> tuple[list[dict], int, dict]:
+    """Wendet den Filter an. Liefert (gezeigte, versteckte Abgenommene/Bereitgestellte, Anzahl je Art).
+    Die Zahlen je Art gelten nach Bereich und Suche (damit die Chips sagen, wie viele es jeweils gibt)."""
+    vor = [v for v in liste if (not f.get("bereich") or v.get("bereich_name") == f["bereich"]) and _passt_suche(v, suche)]
+    anzahl = {a: sum(1 for v in vor if v["art"] == a) for a, _ in ARTEN}
+    arten = set(f.get("arten") or [])
+    treffer = [v for v in vor if v["art"] in arten]
+    versteckt = 0
+    if not f.get("alle_zeigen") and not suche.strip():
+        geklappt = sorted((v for v in treffer if v["art"] in GEKLAPPT), key=lambda v: v.get("zeit", 0), reverse=True)
+        weg = {id(v) for v in geklappt[LETZTE_N:]}
+        versteckt = len(weg)
+        treffer = [v for v in treffer if id(v) not in weg]
+    s = f.get("sortierung", "neueste")
+    if s == "aelteste":
+        treffer.sort(key=lambda v: v.get("zeit", 0))
+    elif s == "name":
+        treffer.sort(key=lambda v: v["name"].lower())
+    elif s == "ort":
+        treffer.sort(key=lambda v: (v.get("projekt_name", "").lower(), v["bereich_name"].lower(), v["name"].lower()))
+    else:
+        treffer.sort(key=lambda v: v.get("zeit", 0), reverse=True)
+    return treffer, versteckt, anzahl
+
+
+class FilterLeiste(QWidget):
+    """Filter über „Schon entschieden“: Chips je Art, Projekt-Auswahl, Bereich, Suche, Sortierung. Meldet ``geaendert``."""
+
+    geaendert = Signal()
+
+    def __init__(self, f: dict):
+        super().__init__()
+        self.f = dict(f)
+        self._projekte: list[dict] = []
+        self._still = False
+        fl = FlowLayout(self, 8)
+        self.chips: dict = {}
+        for art, name in ARTEN:
+            b = knopf(name, "chip", checkbar=True,
+                      tip=(name, "Ein- oder ausblenden. Abgenommene und Bereitgestellte zeigt die Übersicht nur die letzten "
+                                 f"{LETZTE_N}, bis du „alle zeigen“ wählst." if art in GEKLAPPT else "Ein- oder ausblenden."))
+            b.setChecked(art in self.f["arten"])
+            b.toggled.connect(self._arten_neu)
+            fl.addWidget(b)
+            self.chips[art] = b
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QMenu
+        self.b_projekte = knopf("Projekt: aktuelles ▾", "werkzeug", None,
+                                ("Projekte", "Welche Projekte die Übersicht zeigt: das aktuelle, alle oder eine Auswahl. "
+                                 "Bei mehreren trägt jede Karte ein Projekt-Schild; ein Klick darauf wechselt ins Projekt."))
+        self.menue = QMenu(self)
+        self.menue.aboutToShow.connect(self._menue_bauen)
+        self.b_projekte.setMenu(self.menue)
+        fl.addWidget(self.b_projekte)
+        self.bereich = QComboBox()
+        self.bereich.setToolTip("Nur einen Bereich zeigen")
+        self.bereich.currentIndexChanged.connect(self._bereich_neu)
+        fl.addWidget(self.bereich)
+        self.suche = QLineEdit()
+        self.suche.setPlaceholderText("🔍 Suchen …")
+        self.suche.setClearButtonEnabled(True)
+        self.suche.setFixedWidth(180)
+        self.suche.setToolTip("Sucht in Modellname, Bereich und Projekt. Beim Suchen werden alle Treffer gezeigt.")
+        self.suche.textChanged.connect(lambda _: self._melde(speichern=False))
+        fl.addWidget(self.suche)
+        self.sortierung = QComboBox()
+        for key, name in SORTIERUNGEN:
+            self.sortierung.addItem(name, key)
+        self.sortierung.setCurrentIndex(max(0, self.sortierung.findData(self.f["sortierung"])))
+        self.sortierung.setToolTip("Reihenfolge der Karten")
+        self.sortierung.currentIndexChanged.connect(self._sortierung_neu)
+        fl.addWidget(self.sortierung)
+
+    # ---------- von außen ----------
+    def setze_daten(self, projekte: list[dict], bereiche: list[str], anzahl: dict):
+        """Projektliste, verfügbare Bereiche und Zahlen je Art (ohne ``geaendert`` auszulösen)."""
+        self._still = True
+        self._projekte = projekte
+        from PySide6.QtGui import QFont, QFontMetrics
+        for art, name in ARTEN:
+            b = self.chips[art]
+            b.setText(f"{name} ({anzahl.get(art, 0)})")
+            fett = QFont(b.font())                           # angehakt ist die Schrift fetter: Breite danach bemessen
+            fett.setWeight(QFont.ExtraBold)
+            b.setMinimumWidth(QFontMetrics(fett).horizontalAdvance(b.text()) + 32)
+        gewaehlt = self.f.get("bereich", "")
+        self.bereich.clear()
+        self.bereich.addItem("Alle Bereiche", "")
+        for b in bereiche:
+            self.bereich.addItem(b, b)
+        i = self.bereich.findData(gewaehlt)
+        self.bereich.setCurrentIndex(i if i >= 0 else 0)
+        self.b_projekte.setText(self._projekt_text())
+        self._still = False
+
+    def _projekt_text(self) -> str:
+        p = self.f.get("projekte", "aktuell")
+        if p == "alle":
+            return "Projekte: alle ▾"
+        if isinstance(p, list) and p:
+            namen = {x["id"]: x["name"] for x in self._projekte}
+            da = [x for x in p if x in namen]
+            if len(da) == 1:
+                return f"Projekt: {namen[da[0]]} ▾"
+            if da:
+                return f"Projekte: {len(da)} gewählt ▾"
+        return "Projekt: aktuelles ▾"
+
+    # ---------- Bedienung ----------
+    def _menue_bauen(self):
+        self.menue.clear()
+        p = self.f.get("projekte", "aktuell")
+        for key, text in (("aktuell", "Aktuelles Projekt"), ("alle", "Alle Projekte")):
+            a = self.menue.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(p == key)
+            a.triggered.connect(lambda _=False, k_=key: self.setze_projekte(k_))
+        self.menue.addSeparator()
+        auswahl = set(p) if isinstance(p, list) else set()
+        for pr in self._projekte:
+            a = self.menue.addAction(pr["name"])
+            a.setCheckable(True)
+            a.setChecked(pr["id"] in auswahl)
+            a.setToolTip("Mehrfachauswahl: jedes angehakte Projekt wird gezeigt")
+            a.triggered.connect(lambda an, pid=pr["id"]: self._projekt_umschalten(pid, an))
+
+    def _projekt_umschalten(self, pid: str, an: bool):
+        p = self.f.get("projekte")
+        auswahl = list(p) if isinstance(p, list) else []
+        if an and pid not in auswahl:
+            auswahl.append(pid)
+        elif not an and pid in auswahl:
+            auswahl.remove(pid)
+        self.setze_projekte(auswahl or "aktuell")
+
+    def setze_projekte(self, wert):
+        self.f["projekte"] = wert
+        self.b_projekte.setText(self._projekt_text())
+        self._melde()
+
+    def _arten_neu(self, *_):
+        self.f["arten"] = [a for a, _ in ARTEN if self.chips[a].isChecked()]
+        self._melde()
+
+    def _bereich_neu(self, *_):
+        if not self._still:
+            self.f["bereich"] = self.bereich.currentData() or ""
+            self._melde()
+
+    def _sortierung_neu(self, *_):
+        self.f["sortierung"] = self.sortierung.currentData() or "neueste"
+        self._melde()
+
+    def setze_alle_zeigen(self, an: bool):
+        self.f["alle_zeigen"] = bool(an)
+        self._melde()
+
+    def _melde(self, speichern=True):
+        if self._still:
+            return
+        if speichern:
+            filter_speichern(self.f)
+        self.geaendert.emit()
 
 
 class EntscheidKachel(_FlaechenKnopf):
@@ -505,7 +794,10 @@ class AbnahmeAnsicht(QWidget):
         super().__init__()
         self.fenster, self.kontext = fenster, kontext
         self._wartend: list[dict] = []
-        self._fertige: list[dict] = []
+        self._fertige: list[dict] = []                         # gezeigte (gefilterte) Entschiedene
+        self._alle_fertigen: list[dict] = []                   # alle Entschiedenen der gewählten Projekte
+        self._projekte: list[dict] = []
+        self._mehrere_projekte = False
         self._gewaehlt: tuple[str, str] | None = None         # (Bereich, Modell) der ausgewählten Kachel
         aussen = QVBoxLayout(self)
         aussen.setContentsMargins(14, 12, 14, 14)
@@ -547,18 +839,33 @@ class AbnahmeAnsicht(QWidget):
         l = QVBoxLayout(inhalt)
         l.setContentsMargins(0, 0, 8, 6)
         l.setSpacing(10)
-        self.leer = _LeerZustand(lambda: kontext.gehe_zu.emit("werkstatt"))
+        self.leer = _LeerZustand(lambda: kontext.gehe_zu.emit("auftraege"), lambda: kontext.gehe_zu.emit("werkstatt"))
         l.addWidget(self.leer)
         self.warte_titel = h3("Wartet auf dich")
         l.addWidget(self.warte_titel)
         self.warte = QWidget()
         self.warte_l = FlowLayout(self.warte, 12)
         l.addWidget(self.warte)
+        fk = QHBoxLayout()
+        fk.setSpacing(10)
         self.fertig_titel = h3("Schon entschieden")
-        l.addWidget(self.fertig_titel)
+        fk.addWidget(self.fertig_titel)
+        self.fertig_zahl = label("", "klein")
+        fk.addWidget(self.fertig_zahl, 0, Qt.AlignBottom)
+        fk.addStretch(1)
+        l.addLayout(fk)
+        self.filter = FilterLeiste(filter_laden())
+        self.filter.geaendert.connect(self._filter_neu)
+        l.addWidget(self.filter)
         self.fertig = QWidget()
         self.fertig_l = FlowLayout(self.fertig, 12)
         l.addWidget(self.fertig)
+        self.filter_leer = label("Nichts passt zu diesem Filter. Schalte oben eine Art wieder ein oder leere die Suche.", "dim", wort=True)
+        l.addWidget(self.filter_leer)
+        self.b_mehr = knopf("", "werkzeug", self._alle_umschalten,
+                            ("Alle zeigen", f"Abgenommene und Bereitgestellte zeigt die Übersicht sonst nur die letzten {LETZTE_N}, "
+                             "damit sie nicht alles überschwemmen. Die Wahl wird gemerkt."))
+        l.addWidget(self.b_mehr, 0, Qt.AlignLeft)
         l.addStretch(1)
         self.vorschau = VorschauPanel()
         self.vorschau.oeffnen.connect(self.oeffne_gewaehlte)
@@ -593,35 +900,22 @@ class AbnahmeAnsicht(QWidget):
         self.titel.setText(f"Entscheiden – {k.projekt_name()}" if k.projekt else "Entscheiden")
         alle = versionen_uebersicht(k, mit_verworfen=True)
         self._wartend = [v for v in alle if entscheidung.wartet(k, v)]
-        self._fertige = [v for v in alle if v["status"] in ENTSCHIEDEN or v["modell_status"] == "verworfen"][:24]
+        self._fertige = self._fertige_laden()
         nummer, gesamt = fortschritt(k)
         self.fortschritt_text.setText(f"{nummer} von {gesamt} entschieden" if gesamt else "nichts zu entscheiden")
         self.fortschritt.setze(nummer, gesamt)
         self.fortschritt.setVisible(bool(gesamt))
         self.b_alle.setVisible(bool(self._wartend))
         self.leer.setVisible(not self._wartend)
-        self.leer.setze(nummer, gesamt)
+        self.leer.setze(nummer, gesamt, offene_auftraege(k.projekt) if not self._wartend else None)
         for i, v in enumerate(self._wartend, 1):
             c = EntscheidKachel(v, kachel_daten(k, v), i, len(self._wartend))
             self._verdrahte(c, v)
             self.warte_l.addWidget(c)
             self._kacheln.append(c)
-        for v in self._fertige:
-            if v["modell_status"] == "verworfen":
-                text, farbe = "verworfen", FARBEN["line"]
-            elif v["status"] == "abgenommen":
-                text, farbe = "abgenommen ✓", STATUS_FARBEN["fertig"]
-            else:
-                text, farbe = "zurückgegeben", STATUS_FARBEN["arbeit"]
-            c = Kachel(v["vorschau"], v["name"], f"v{v['version']} · {v['bereich_name']}", text, farbe, vorlage=v.get("quelle"))
-            c.setToolTip("Klick = Vorschau · Doppelklick = in 3D ansehen")
-            self._verdrahte(c, v)
-            self.fertig_l.addWidget(c)
-            self._fertig_kacheln.append(c)
+        self._fertige_bauen()
         for w in (self.warte_titel, self.warte):
             w.setVisible(bool(self._wartend))
-        for w in (self.fertig_titel, self.fertig):
-            w.setVisible(bool(self._fertige))
         self.warte.updateGeometry()
         self.fertig.updateGeometry()
         if self._gewaehlt and self._finde(*self._gewaehlt) is None:
@@ -631,13 +925,102 @@ class AbnahmeAnsicht(QWidget):
             self._automatisch_weiter = False
             self.waehle(self._wartend[0]["bereich"], self._wartend[0]["modell"])
 
+    # ---------- „Schon entschieden“ mit Filter ----------
+    def _projektliste(self) -> list[dict]:
+        return kern.wert("projekte.liste", standard=[]) or []
+
+    def _fertige_laden(self) -> list[dict]:
+        """Alle entschiedenen Modelle der gewählten Projekte (ungefiltert); gefiltert wird in ``_fertige_bauen``."""
+        k = self.kontext
+        self._projekte = self._projektliste()
+        ids = gewaehlte_projekte(self.filter.f, k.projekt, [p["id"] for p in self._projekte])
+        namen = {p["id"]: p["name"] for p in self._projekte}
+        self._alle_fertigen = entschiedene(k, ids, namen)
+        self._mehrere_projekte = len(ids) > 1 or any(pid != k.projekt for pid in ids)
+        return self._alle_fertigen
+
+    def _fertige_bauen(self):
+        """Kacheln unter „Schon entschieden“ laut Filter (ohne die Daten neu zu lesen)."""
+        leeren(self.fertig_l)
+        self._fertig_kacheln = []
+        f = self.filter.f
+        gezeigt, versteckt, anzahl = filtern(self._alle_fertigen, f, self.filter.suche.text())
+        bereiche = sorted({v["bereich_name"] for v in self._alle_fertigen}, key=str.lower)
+        self.filter.setze_daten(self._projekte, bereiche, anzahl)
+        self._fertige = gezeigt
+        for v in gezeigt:
+            self.fertig_l.addWidget(self._fertig_kachel(v))
+        da = bool(self._alle_fertigen)
+        for w in (self.fertig_titel, self.fertig_zahl, self.filter):
+            w.setVisible(da)
+        self.fertig.setVisible(bool(gezeigt))
+        self.filter_leer.setVisible(da and not gezeigt)
+        self.fertig_zahl.setText(f"{len(gezeigt)} von {len(self._alle_fertigen)} gezeigt" if da else "")
+        geklappt = sum(1 for v in self._alle_fertigen if v["art"] in GEKLAPPT and v["art"] in f.get("arten", []))
+        if versteckt:
+            self.b_mehr.setText(f"▾ Alle zeigen ({versteckt} weitere Abgenommene/Bereitgestellte)")
+        else:
+            self.b_mehr.setText(f"▴ Nur die letzten {LETZTE_N} Abgenommenen/Bereitgestellten zeigen")
+        self.b_mehr.setVisible(da and (versteckt > 0 or (bool(f.get("alle_zeigen")) and geklappt > LETZTE_N)))
+        self.fertig.updateGeometry()
+
+    def _fertig_kachel(self, v: dict) -> Kachel:
+        text, farbe = {"verworfen": ("verworfen", FARBEN["line"]), "abgenommen": ("abgenommen ✓", STATUS_FARBEN["fertig"]),
+                       "bereitgestellt": ("bereitgestellt ✓", STATUS_FARBEN["fertig"])}.get(v["art"], ("zurückgegeben", STATUS_FARBEN["arbeit"]))
+        c = Kachel(v["vorschau"], v["name"], f"v{v['version']} · {v['bereich_name']}", text, farbe, vorlage=v.get("quelle"))
+        fremd = v.get("projekt", self.kontext.projekt) != self.kontext.projekt
+        c.setToolTip(("Klick wechselt ins Projekt „" + v["projekt_name"] + "“ und zeigt das Modell · Doppelklick = in 3D ansehen")
+                     if fremd else "Klick = Vorschau · Doppelklick = in 3D ansehen")
+        c.projekt_schild = None
+        if self._mehrere_projekte:                       # Projekt-Schild, sobald mehr als das aktuelle Projekt gezeigt wird
+            s = label("", "etikett", art="skript")
+            s.setText(s.fontMetrics().elidedText("▣ " + v["projekt_name"], Qt.ElideRight, 150))
+            s.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            c.layout().addWidget(s, 0, Qt.AlignLeft)
+            c.setFixedHeight(c.sizeHint().height())
+            c.projekt_schild = s
+        self._verdrahte(c, v)
+        self._fertig_kacheln.append(c)
+        return c
+
+    def _filter_neu(self):
+        """Filter geändert: Projekte neu laden (falls nötig) und die Kacheln neu legen; die Auswahl bleibt, wenn sie noch zu sehen ist."""
+        self._fertige_laden()
+        self._fertige_bauen()
+        if self._gewaehlt and self._finde(*self._gewaehlt) is None:
+            self._gewaehlt = None
+        self._zeige_auswahl()
+
+    def _alle_umschalten(self):
+        self.filter.setze_alle_zeigen(not self.filter.f.get("alle_zeigen"))
+
     def _verdrahte(self, c, v: dict):
         c.version = v
-        c.clicked.connect(lambda _=False, v=v: self.waehle(v["bereich"], v["modell"]))
-        c.doppelt.connect(lambda v=v: self.oeffne(v))
+        c.clicked.connect(lambda _=False, v=v: self._klick(v))
+        c.doppelt.connect(lambda v=v: self._doppelt(v))
+
+    def _ins_projekt(self, v: dict) -> bool:
+        """Karte aus einem anderen Projekt: erst dorthin wechseln. True, wenn gewechselt wurde."""
+        pid = v.get("projekt")
+        if pid and pid != self.kontext.projekt:
+            self.kontext.setze_projekt(pid)
+            return True
+        return False
+
+    def _klick(self, v: dict):
+        self._ins_projekt(v)
+        self.waehle(v["bereich"], v["modell"])
+
+    def _doppelt(self, v: dict):
+        if self._ins_projekt(v):
+            v = self._finde(v["bereich"], v["modell"]) or v
+        self.oeffne(v)
 
     def _finde(self, bereich: str, modell: str) -> dict | None:
-        return next((v for v in self._wartend + self._fertige if (v["bereich"], v["modell"]) == (bereich, modell)), None)
+        """Eintrag im aktuellen Projekt (Karten anderer Projekte werden erst nach dem Wechsel auswählbar)."""
+        p = self.kontext.projekt
+        return next((v for v in self._wartend + self._fertige
+                     if (v["bereich"], v["modell"]) == (bereich, modell) and v.get("projekt", p) == p), None)
 
     def _zeige_auswahl(self):
         """Hebt die gewählte Kachel hervor und füllt die Vorschau – ohne etwas umzubauen."""
