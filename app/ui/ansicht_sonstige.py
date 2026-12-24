@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBo
 from app import kern, merker
 from app.theme import FARBEN, STATUS, etikett_stil
 from app.ui.bausteine import h2, karte, knopf, label, mit_mikro, zeile
+from app.ui.diktat_knopf import wache
 from app.ui.deko import CYAN, ORANGE, alpha, organisch
 from app.ui.hovercard import karte as hoverkarte
 from app.ui.panel_stil import Hinweiskarte, _FlaechenKnopf
@@ -205,8 +206,10 @@ class WissenAnsicht(QWidget):
         l.addWidget(label("Notizen, Budgets und Erfahrungen deines Projekts – für dich und für deine KI-Assistenten.", "dim", wort=True))
         self.frage = QLineEdit()
         self.frage.setPlaceholderText("Frag etwas: „Welche Polygonzahl für Gebäude?“")
-        self.frage.returnPressed.connect(self.neu)
-        l.addWidget(zeile(mit_mikro(self.frage), knopf("Suchen", "primaer", self.neu)))
+        suchen = wache(self.frage, self.neu, lambda: self.b_suchen, leer_ok=True)          # erst Diktat übertragen, dann suchen
+        self.frage.returnPressed.connect(suchen)
+        self.b_suchen = knopf("Suchen", "primaer", suchen)
+        l.addWidget(zeile(mit_mikro(self.frage), self.b_suchen))
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.NoFrame)

@@ -43,6 +43,13 @@ class Diktat:
         if not ok:
             raise RuntimeError(grund)
         import sounddevice as sd
+        if self._strom is not None:          # alte Aufnahme nie offen liegen lassen (Mikrofon „hängt“ sonst)
+            try:
+                self._strom.stop()
+                self._strom.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._strom = None
         self._teile = []
 
         def _cb(daten, frames, zeit, status):

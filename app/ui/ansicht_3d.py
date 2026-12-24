@@ -14,7 +14,7 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
@@ -24,6 +24,7 @@ from app.ui import entscheidung
 from app.ui.aenderung_chips import SYMBOL as ART_SYMBOL, AenderungsChips, kurztext as art_kurztext
 from app.ui.bausteine import Segment, h2, knopf, label, mit_mikro, rahmen, textfeld, zeile
 from app.ui.dialoge import _Dialog
+from app.ui.diktat_knopf import wache
 from app.ui.material_panel import MaterialAbschnitt
 from app.ui.hovercard import karte
 from app.theme import FARBEN, GROESSE
@@ -183,6 +184,7 @@ class Ansicht3DSeite(QWidget):
         self.fenster, self.kontext = fenster, kontext
         self._ausstehend: dict[str, dict] = {}    # job_id -> Nachbearbeitung (neue Version fertigstellen)
         self._neu_punkt = None                    # (punkt, kamera) der noch unbenannten Markierung
+        self._neu_allgemein = False               # neuer Wunsch ohne Stelle (💬)
         self._marken: list[dict] = []
         self._letzter_ordner: Path | None = None  # zuletzt gespeichert (Startordner für „Speichern unter“)
         self._anm_vd: Path | None = None
@@ -495,18 +497,26 @@ class Ansicht3DSeite(QWidget):
         self.b_stelle = knopf("⭕  Stelle am Modell markieren", "gross", klick=lambda: self.b_markieren.setChecked(True),
                               tip=("Stelle markieren", "Schaltet oben „Markieren“ ein. Danach klickst du auf die Stelle am Modell und schreibst dazu, was sich ändern soll."))
         m2.addWidget(self.b_stelle)
+        self.b_allgemein = knopf("💬  + Allgemeiner Wunsch (ohne Stelle)", "gross", klick=lambda: self.allgemeiner_wunsch(),
+                                 tip=("Allgemeiner Wunsch", "Ein Wunsch fürs ganze Modell, ohne eine Stelle anzuklicken – "
+                                      "mit Text, Diktat und Änderungsarten wie bei einer Markierung."))
+        m2.addWidget(self.b_allgemein)
         self.neu_box = rahmen("wunsch", "v", 8, (12, 12, 12, 12))
         nb = self.neu_box.layout()
         self.marke_hinweis = label("", "warn", wort=True)
         nb.addWidget(self.marke_hinweis)
         self.neu_text = QLineEdit()
         self.neu_text.setPlaceholderText("Was soll sich an dieser Stelle ändern?")
-        self.neu_text.returnPressed.connect(self._marke_anlegen)
+        # Speichern während des Diktats: erst übertragen, dann mit vollem Text speichern (diktat_knopf.wache)
+        marke_speichern = wache(self.neu_text, self._marke_anlegen, lambda: self.b_marke)
+        self.neu_text.returnPressed.connect(marke_speichern)
         nb.addWidget(mit_mikro(self.neu_text))
         self.neu_arten = AenderungsChips()                    # was an dieser Stelle anders werden soll
         nb.addWidget(self.neu_arten)
-        self.b_marke = knopf("＋ Wunsch speichern", "primaer", klick=self._marke_anlegen)
+        self.b_marke = knopf("＋ Wunsch speichern", "primaer", klick=marke_speichern)
         nb.addWidget(self.b_marke)
+        for taste in ("Ctrl+Return", "Ctrl+Enter"):
+            QShortcut(QKeySequence(taste), self.neu_box, activated=self.b_marke.click, context=Qt.WidgetWithChildrenShortcut)
         self.neu_box.hide()
         m2.addWidget(self.neu_box)
         m2.addSpacing(6)
@@ -561,7 +571,8 @@ class Ansicht3DSeite(QWidget):
         bo = QVBoxLayout(self.box_offen)
         bo.setContentsMargins(0, 0, 0, 0)
         bo.setSpacing(8)
-        self.b_ok = GrosserKnopf("✓  Passt so – abnehmen", "", "primaer", self._abnehmen)
+        self.b_ok = GrosserKnopf("✓  Passt so – abnehmen", "", "primaer",
+                                 wache(self.anmerkung, self._abnehmen, lambda: self.b_ok, leer_ok=True))
         karte(self.b_ok, "Passt so – abnehmen", "Das Modell ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.", "",
               "Danach kannst du es speichern; die Abnahme lässt sich zurücknehmen.")
         bo.addWidget(self.b_ok)
@@ -569,13 +580,15 @@ class Ansicht3DSeite(QWidget):
         zwei.setSpacing(8)
         self.b_nachbessern = GrosserKnopf("↻  Nachbessern", "", "neutral", self._nachbessern_zeigen)
         karte(self.b_nachbessern, "Nachbessern", "Schickt deine Wünsche und Markierungen zurück: neu kneten oder den KI-Assistenten beauftragen.")
-        self.b_weg = GrosserKnopf("✗  Verwerfen", "", "gefahr", self._verwerfen)
+        self.b_weg = GrosserKnopf("✗  Verwerfen", "", "gefahr",
+                                  wache(self.anmerkung, self._verwerfen, lambda: self.b_weg, leer_ok=True))
         karte(self.b_weg, "Verwerfen", "Das Modell fliegt aus der Warteschlange. Du kannst es später wieder aufnehmen.")
         zwei.addWidget(self.b_nachbessern)
         zwei.addWidget(self.b_weg)
         bo.addLayout(zwei)
         # Nachbessern öffnet ein kleines Menü mit zwei Wegen (spart Platz im Panel)
-        self.nachbessern_menue, self.b_neu_kneten, self.b_ki = entscheidung.baue_nachbessern_menue(self, self._neu_kneten, self._ki_beauftragen)
+        self.nachbessern_menue, self.b_neu_kneten, self.b_ki = entscheidung.baue_nachbessern_menue(
+            self, wache(self.anmerkung, self._neu_kneten, leer_ok=True), wache(self.anmerkung, self._ki_beauftragen, leer_ok=True))
         u.addWidget(self.box_offen)
 
         self.box_fertig = QWidget()
@@ -1449,10 +1462,26 @@ class Ansicht3DSeite(QWidget):
         self.ansicht.markier_modus(an)
 
     def _markiert(self, punkt, kamera):
+        self._neu_allgemein = False
         self._neu_punkt = (punkt, kamera)
         nr = len(self._marken) + 1
         self._marken_senden([{"nr": nr, "text": "(neu)", "punkt": punkt, "erledigt": False}])
         self.marke_hinweis.setText(f"Stelle {nr} gesetzt – schreib (oder diktiere) jetzt, was sich hier ändern soll.")
+        self.neu_box.show()
+        self.schublade_oeffnen("wuensche")
+        self.neu_text.setFocus()
+
+    def allgemeiner_wunsch(self):
+        """Wunsch ohne Stelle: derselbe Wunschdialog (Text, Diktat, Arten), gespeichert ohne Punkt (allgemein: true)."""
+        if self.kontext.version_dir() is None:
+            self._meld("Erst ein Modell mit Version wählen.", False)
+            return
+        if self._neu_punkt is not None:                  # angefangene Markierung verwerfen (ihr „(neu)“-Marker verschwindet)
+            self._neu_punkt = None
+            self._marken_senden()
+        self.b_markieren.setChecked(False)
+        self._neu_allgemein = True
+        self.marke_hinweis.setText("💬 Allgemeiner Wunsch fürs ganze Modell – schreib (oder diktiere), was sich ändern soll.")
         self.neu_box.show()
         self.schublade_oeffnen("wuensche")
         self.neu_text.setFocus()
@@ -1467,11 +1496,12 @@ class Ansicht3DSeite(QWidget):
             self.marke_hinweis.setText("Bitte schreib, was sich ändern soll.")
             self.neu_box.show()
             return
-        if self._neu_punkt is None:
-            self.marke_hinweis.setText("Erst oben ⭕ Markieren einschalten und eine Stelle am Modell anklicken.")
+        if self._neu_punkt is None and not self._neu_allgemein:
+            self.marke_hinweis.setText("Erst oben ⭕ Markieren einschalten und eine Stelle am Modell anklicken – "
+                                       "oder „💬 Allgemeiner Wunsch (ohne Stelle)“ wählen.")
             self.neu_box.show()
             return
-        punkt, kamera = self._neu_punkt
+        punkt, kamera = self._neu_punkt if self._neu_punkt is not None else (None, None)
         arten = self.neu_arten.arten()
         ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera, arten=arten, pose=self.zustand_pose())
         if not ok:
@@ -1480,6 +1510,7 @@ class Ansicht3DSeite(QWidget):
         self.neu_text.clear()
         self.neu_arten.leeren()
         self._neu_punkt = None
+        self._neu_allgemein = False
         self.neu_box.hide()
         self.b_markieren.setChecked(False)
         self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
@@ -1489,13 +1520,17 @@ class Ansicht3DSeite(QWidget):
         offen = sum(1 for m_ in self._marken if not m_.get("erledigt"))
         leeren(self.wuensche)
         if not self._marken:
-            self.wuensche.addWidget(label("Noch keine Wünsche. Klick auf „Stelle am Modell markieren“ und dann aufs Modell.", "text", wort=True))
+            self.wuensche.addWidget(label("Noch keine Wünsche. Klick auf „Stelle am Modell markieren“ und dann aufs Modell – "
+                                         "oder äußere einen allgemeinen Wunsch ohne Stelle.", "text", wort=True))
         for m in self._marken:
             erledigt = bool(m.get("erledigt"))
             f = rahmen("wunsch", "v", 8, (12, 10, 12, 10))
             oben = QHBoxLayout()
             oben.setSpacing(10)
-            nr = label(str(m.get("nr", "")), "nr", erledigt="true" if erledigt else "false")
+            allg = entscheidung.ist_allgemein(m)
+            nr = label("💬" if allg else str(m.get("nr", "")), "nr", erledigt="true" if erledigt else "false")
+            if allg:
+                nr.setToolTip(f"Allgemeiner Wunsch {m.get('nr', '')} – ohne Stelle am Modell")
             nr.setFixedSize(24, 24)
             nr.setAlignment(Qt.AlignCenter)
             oben.addWidget(nr, 0, Qt.AlignTop)
@@ -1522,8 +1557,12 @@ class Ansicht3DSeite(QWidget):
                                   ("Wunsch löschen", "Entfernt diesen Wunsch. Danach erscheint kurz „Rückgängig“, falls es ein Versehen war.")))
             f.layout().addLayout(unten)
             f.setCursor(Qt.PointingHandCursor)
-            karte(f, f"Wunsch {m.get('nr', '')}", "Klick springt in der 3D-Ansicht zum Blickwinkel dieser Markierung"
-                  + (f" und stellt den Zustand „{m['pose'].get('name', '')}“ ein." if m.get("pose") else "."))
+            if allg:
+                karte(f, f"Allgemeiner Wunsch {m.get('nr', '')}", "Gilt fürs ganze Modell, ohne bestimmte Stelle."
+                      + (f" Klick stellt den Zustand „{m['pose'].get('name', '')}“ ein." if m.get("pose") else ""))
+            else:
+                karte(f, f"Wunsch {m.get('nr', '')}", "Klick springt in der 3D-Ansicht zum Blickwinkel dieser Markierung"
+                      + (f" und stellt den Zustand „{m['pose'].get('name', '')}“ ein." if m.get("pose") else "."))
             f.mousePressEvent = lambda e, mm=m: self._springe(mm)
             self.wuensche.addWidget(f)
         self._marken_senden()
@@ -1534,6 +1573,8 @@ class Ansicht3DSeite(QWidget):
         jetzt = self.zustand_pose()
         out = []
         for m in self._marken:
+            if not m.get("punkt"):                       # allgemeiner Wunsch: kein Marker am Modell
+                continue
             pose = m.get("pose")
             out.append({"nr": m["nr"], "text": m.get("text", ""), "punkt": m["punkt"], "erledigt": bool(m.get("erledigt")),
                         "andere": not kern.wert("zustaende.gleich", pose, jetzt, standard=True),

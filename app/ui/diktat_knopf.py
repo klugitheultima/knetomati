@@ -2,12 +2,19 @@
 
 „Sprich jetzt“ erscheint erst, wenn das Mikrofon wirklich aufnimmt (vorher gingen beim ersten Diktat die ersten
 Worte verloren: Bausteine laden + Mikrofon öffnen dauern gut eine Sekunde). Eingefügt wird immer am Ende des Feldes,
-nie über eine Markierung hinweg."""
+nie über eine Markierung hinweg.
+
+Abschicken während des Diktats: Jeder Abschicken-/Speichern-Knopf neben einem diktierbaren Feld läuft über
+``wache(feld, aktion, knopf)`` bzw. ``nach_diktat(...)``. Läuft gerade eine Aufnahme (oder Übertragung), wird sie
+beendet, „✍ wird übertragen …“ angezeigt, das Transkript angehängt und erst DANN die Aktion mit dem vollständigen Text
+ausgeführt (``DiktatKnopf.fertig_dann``). Früher lief die Aktion sofort mit dem halben (oft leeren) Text, die Aufnahme
+lief weiter und das Transkript landete später in einem schon geleerten/versteckten Feld."""
 
 from __future__ import annotations
 
 import time
 
+import shiboken6
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QTextEdit, QToolTip, QWidget
@@ -41,6 +48,7 @@ class DiktatKnopf(QPushButton):
         if _hg is None:
             _hg = Hintergrund()
         self.ziel = ziel
+        ziel._diktat_knopf = self        # damit nach_diktat() den Knopf zum Feld findet
         self.setProperty("rolle", "mikro")
         self.setCheckable(True)
         self.setFixedSize(34, 34)
@@ -51,6 +59,73 @@ class DiktatKnopf(QPushButton):
         self._startet = False            # Mikrofon wird gerade geöffnet
         self._stop_wartet = False        # schon wieder ausgeschaltet, bevor das Mikrofon offen war
         self._t_klick = 0.0
+        self._uebertraegt = False        # Aufnahme beendet, Sprache wird erkannt
+        self._danach = None              # (aktion, sperr_knopf, leer_ok, alter_text, war_aktiv) – nach dem Diktat ausführen
+
+    # ---------- Abschicken während des Diktats ----------
+    def aktiv(self) -> bool:
+        """Nimmt gerade auf, öffnet das Mikrofon oder überträgt noch."""
+        return bool(self.isChecked() or self._startet or self._stop_wartet or self._uebertraegt)
+
+    def fertig_dann(self, aktion, knopf: QWidget | None = None, leer_ok: bool = False) -> bool:
+        """Aktion nach dem Diktat ausführen. Läuft nichts: sofort (True). Sonst Aufnahme beenden, Transkript anhängen
+        und danach ``aktion()`` aufrufen (False). ``knopf`` (der Abschicken-Knopf) ist so lange gesperrt und zeigt
+        „✍ wird übertragen …“. ``leer_ok=False``: bleibt das Feld leer, kommt ein Hinweis statt der Aktion."""
+        if not self.aktiv():
+            aktion()
+            return True
+        if self._danach is not None:          # schon eine Aktion vorgemerkt (Doppelklick, Enter): nicht doppelt
+            return False
+        alt = None
+        if isinstance(knopf, QPushButton):
+            alt = knopf.text()
+            knopf.setText("✍ wird übertragen …")
+        war = knopf.isEnabled() if knopf is not None else True
+        if knopf is not None:
+            knopf.setEnabled(False)
+        self._danach = (aktion, knopf, leer_ok, alt, war)
+        protokoll.log("Diktat: Abschicken gedrückt – Aufnahme wird beendet und übertragen")
+        if self.isChecked():
+            self.setChecked(False)            # -> _umschalten(False): anhalten bzw. auf das Mikrofon warten
+        self.setText("✍")
+        self._zeige("✍ wird übertragen … danach wird automatisch gespeichert")
+        return False
+
+    def _danach_ausfuehren(self, ok: bool, fehler: str = ""):
+        if self._danach is None:
+            return
+        aktion, knopf, leer_ok, alt, war = self._danach
+        self._danach = None
+        if knopf is not None and shiboken6.isValid(knopf):
+            if alt is not None:
+                knopf.setText(alt)
+            knopf.setEnabled(war)
+        if not ok:
+            t = f"Diktat fehlgeschlagen ({fehler}) – nichts abgeschickt, dein Text bleibt stehen."
+            self._zeige(t)
+            protokoll.log(t)
+            return
+        if not leer_ok and not self._feldtext().strip():
+            t = "Nichts verstanden und das Feld ist leer – nichts gespeichert. Bitte nochmal sprechen oder tippen."
+            self._zeige(t)
+            protokoll.log(t)
+            return
+        aktion()
+
+    def _feldtext(self) -> str:
+        z = self.ziel
+        if isinstance(z, QLineEdit):
+            return z.text()
+        if isinstance(z, (QPlainTextEdit, QTextEdit)):
+            return z.toPlainText()
+        return ""
+
+    def hideEvent(self, e):
+        """Dialog geschlossen / Seite gewechselt während der Aufnahme: Mikrofon nicht offen lassen – anhalten,
+        Erkanntes landet trotzdem im Feld."""
+        if not e.spontaneous() and self.isChecked():
+            self.setChecked(False)
+        super().hideEvent(e)
 
     def _sperren(self, grund: str):
         self._gesperrt = True
@@ -76,6 +151,8 @@ class DiktatKnopf(QPushButton):
             self._t_klick = time.monotonic()
 
             def fertig(ok, wert):
+                if not shiboken6.isValid(self):
+                    return
                 self._startet = False
                 if not ok:
                     self._stop_wartet = False
@@ -86,6 +163,7 @@ class DiktatKnopf(QPushButton):
                     self.blockSignals(False)
                     self._zeige("Diktat nicht möglich: " + str(wert).split(": ", 1)[-1])
                     protokoll.log("Diktat nicht möglich: " + str(wert).split(": ", 1)[-1])
+                    self._danach_ausfuehren(False, "Mikrofon nicht nutzbar")
                     return
                 ms = round((time.monotonic() - self._t_klick) * 1000)
                 protokoll.log(f"Diktat: Aufnahme läuft (Mikrofon nach {ms} ms bereit)")
@@ -111,12 +189,21 @@ class DiktatKnopf(QPushButton):
             self._anhalten(d)
 
     def _anhalten(self, d):
+        self._uebertraegt = True
         self.setEnabled(False)
-        self.setText("⏳")
-        self._zeige("Erkenne Sprache …" if modell_bereit() else
-                    "Sprachmodell wird einmalig geladen (≈ 480 MB) – bitte kurz warten …")
+        if self._danach is not None:
+            self.setText("✍")
+            self._zeige("✍ wird übertragen … danach wird automatisch gespeichert" if modell_bereit() else
+                        "✍ wird übertragen – Sprachmodell wird einmalig geladen (≈ 480 MB), dann wird gespeichert …")
+        else:
+            self.setText("⏳")
+            self._zeige("Erkenne Sprache …" if modell_bereit() else
+                        "Sprachmodell wird einmalig geladen (≈ 480 MB) – bitte kurz warten …")
 
         def fertig(ok, wert):
+            if not shiboken6.isValid(self):
+                return
+            self._uebertraegt = False
             self.setText("🎤")
             if not self._gesperrt:
                 self.setEnabled(True)
@@ -129,6 +216,7 @@ class DiktatKnopf(QPushButton):
                 self._einfuegen(str(wert).strip())
             else:
                 self._zeige("Nichts verstanden – bitte etwas lauter oder länger sprechen.")
+            self._danach_ausfuehren(ok, "" if ok else str(wert).split(": ", 1)[-1])
         _hg.starte(d.stop, fertig=fertig)
 
     def _einfuegen(self, text: str):
@@ -143,6 +231,24 @@ class DiktatKnopf(QPushButton):
             alt = z.toPlainText()
             c.insertText(("" if not alt or alt.endswith((" ", "\n")) else " ") + text)
             z.setTextCursor(c)
+
+
+def nach_diktat(feld: QWidget, aktion, knopf: QWidget | None = None, leer_ok: bool = False) -> bool:
+    """Aktion sofort ausführen – oder, falls ins Feld gerade diktiert wird, erst nach der Übertragung (siehe Modulkopf)."""
+    k = getattr(feld, "_diktat_knopf", None)
+    if k is None or not shiboken6.isValid(k):
+        aktion()
+        return True
+    return k.fertig_dann(aktion, knopf, leer_ok)
+
+
+def wache(feld: QWidget, aktion, knopf=None, leer_ok: bool = False):
+    """Slot für clicked/returnPressed: ``knopf`` darf ein Widget oder eine Funktion sein, die es liefert
+    (wenn der Knopf erst danach gebaut wird)."""
+    def slot(*_):
+        kn = knopf() if callable(knopf) and not isinstance(knopf, QWidget) else knopf
+        return nach_diktat(feld, aktion, kn, leer_ok)
+    return slot
 
 
 def modell_bereit() -> bool:

@@ -7,13 +7,14 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtGui import QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QPlainTextEdit, QTableWidget, QVBoxLayout, QWidget)
 
 from app import kern, protokoll
 from app.hintergrund import Hintergrund
 from app.ui.bausteine import (Ablage, Segment, h2, knopf, label, mit_mikro, textfeld, zeile)
+from app.ui.diktat_knopf import wache
 
 ART_TEXT = {"referenz": "Referenzbild", "ki_eingabe": "Eingabe für KI", "vorlage": "Vorlage zum Nachbearbeiten",
             "rohform": "Rohform", "textur": "Textur", "fremd_asset": "Fremdes Asset"}
@@ -57,10 +58,15 @@ class _Dialog(QDialog):
         g.setColorAt(1, QColor(255, 43, 214, 0))
         p.fillRect(0, 0, self.width(), 4, g)
 
-    def fuss(self, ok_text: str, ok_klick):
-        self.ok = knopf(ok_text, "primaer", ok_klick)
+    def fuss(self, ok_text: str, ok_klick, diktat: QWidget | None = None, leer_ok: bool = True):
+        """OK-Knopf + Abbrechen. ``diktat``: diktierbares Feld – läuft dort noch ein Diktat, wird erst übertragen,
+        dann ``ok_klick`` ausgeführt. Strg+Enter wirkt wie der OK-Knopf."""
+        klick = wache(diktat, ok_klick, lambda: self.ok, leer_ok) if diktat is not None else ok_klick
+        self.ok = knopf(ok_text, "primaer", klick)
         self.l.addSpacing(6)
         self.l.addWidget(zeile("|", knopf("Abbrechen", klick=self.reject), self.ok))
+        for taste in ("Ctrl+Return", "Ctrl+Enter"):
+            QShortcut(QKeySequence(taste), self, activated=self.ok.click)
 
     def feld(self, text: str):
         self.l.addWidget(label(text, "dim"))
@@ -93,11 +99,16 @@ class FeedbackDialog(_Dialog):
         self.mit_log.setChecked(True)
         self.l.addWidget(self.mit_bild)
         self.l.addWidget(self.mit_log)
-        self.fuss("Senden", self._senden)
+        self.hinweis = label("", "bad", wort=True)
+        self.hinweis.hide()
+        self.l.addWidget(self.hinweis)
+        self.fuss("Senden", self._senden, diktat=self.text, leer_ok=False)
 
     def _senden(self):
         text = self.text.toPlainText().strip()
-        if not text:
+        if not text:                    # früher stumm: Klick schien „nicht zu funktionieren“
+            self.hinweis.setText("Bitte schreib oder diktiere erst, was passiert ist oder was du dir wünschst.")
+            self.hinweis.show()
             self.text.setFocus()
             return
         art = ["fehler", "wunsch", "frage"][self.art.index()]
@@ -194,7 +205,7 @@ class ImportDialog(_Dialog):
         self.l.addWidget(label("Die Lizenz sperrt nichts – das Programm weist nur darauf hin.", "klein"))
         self.status = label("", "dim", wort=True)
         self.l.addWidget(self.status)
-        self.fuss("Importieren", self._los)
+        self.fuss("Importieren", self._los, diktat=self.notiz)
         self._lizenz_hinweis()
 
     def _gewaehlte_lizenzen(self) -> list[str]:
@@ -382,7 +393,7 @@ class NeuerAuftragDialog(_Dialog):
         self.l.addWidget(self.nacht)
         self.fehler = label("", "bad", wort=True)
         self.l.addWidget(self.fehler)
-        self.fuss("Anlegen", self._anlegen)
+        self.fuss("Anlegen", self._anlegen, diktat=self.was)
 
     def _mass_dazu(self):
         z = MassZeile()

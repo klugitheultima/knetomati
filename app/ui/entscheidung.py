@@ -170,10 +170,19 @@ def _art_vorsatz(arten) -> str:
     return f"[{t}] " if t else ""
 
 
+def ist_allgemein(m: dict) -> bool:
+    """Allgemeiner Wunsch ohne Stelle am Modell (neu: ``allgemein: true``; robust auch, wenn nur ``punkt`` fehlt)."""
+    return bool(m.get("allgemein")) or not m.get("punkt")
+
+
+def _ohne_stelle(m: dict) -> str:
+    return "(allgemein, ohne Stelle) " if ist_allgemein(m) else ""
+
+
 def wunsch_text(vd: Path | None, frei: str | None = None, marken: list | None = None) -> str:
     """„1) [Oberfläche & Farbe] Klinge matter; …“ – die Art steht nur davor, wenn sie angegeben ist (alte Markierungen: ohne)."""
     offen = [m for m in (marken if marken is not None else offene_markierungen(vd)) if not m.get("erledigt")]
-    teile = [f"{m['nr']}) {_art_vorsatz(m.get('arten'))}{m['text']}" for m in offen]
+    teile = [f"{m['nr']}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m['text']}" for m in offen]
     frei = anmerkung(vd) if frei is None else frei.strip()
     if frei:
         teile.append(frei)
@@ -221,7 +230,7 @@ def offene_anmerkungen(md: Path | None) -> list[tuple[int, str]]:
         if man.get("status") == "abgenommen":
             continue
         for m in offene_markierungen(vd):
-            out.append((n, f"{m.get('nr', '')}) {_art_vorsatz(m.get('arten'))}{m.get('text', '')}".strip()))
+            out.append((n, f"{m.get('nr', '')}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m.get('text', '')}".strip()))
         frei = (man.get("anmerkung") or "").strip()
         if frei:
             out.append((n, frei))

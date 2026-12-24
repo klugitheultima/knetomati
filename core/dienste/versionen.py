@@ -29,15 +29,23 @@ def markierungen_lesen(version_dir) -> list:
     return d.json_lesen(Path(version_dir) / "markierungen.json", [])
 
 
-def markierung_hinzu(version_dir, text: str, punkt, kamera, arten=None, pose: dict | None = None) -> dict:
-    """``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen.
+def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None, pose: dict | None = None) -> dict:
+    """``punkt`` None = allgemeiner Wunsch ohne Stelle am Modell: gespeichert ohne ``punkt``, mit ``allgemein: true``
+    (alte Einträge haben immer einen Punkt und kein ``allgemein`` – Leser prüfen ``m.get("punkt")``).
+    ``kamera`` ist optional (Blickwinkel beim Wünschen). ``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen.
     ``pose``: Zustand, in dem das Modell beim Markieren stand (z. B. {"name": "Ausgefahren", "clip": …, "stelle": "ende"},
     siehe core.dienste.zustaende.pose_von); fehlt in Ruhe und bei alten Markierungen."""
     liste = markierungen_lesen(version_dir)
-    eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text,
-               "punkt": [float(x) for x in punkt],
-               "kamera": {"pos": list(kamera.get("pos", [])), "ziel": list(kamera.get("ziel", []))},
-               "erledigt": False}
+    eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text}
+    if punkt is not None:
+        eintrag["punkt"] = [float(x) for x in punkt]
+    else:
+        eintrag["allgemein"] = True
+    if isinstance(kamera, dict) and kamera.get("pos") and kamera.get("ziel"):
+        eintrag["kamera"] = {"pos": list(kamera.get("pos", [])), "ziel": list(kamera.get("ziel", []))}
+    elif punkt is not None:
+        eintrag["kamera"] = {"pos": list((kamera or {}).get("pos", [])), "ziel": list((kamera or {}).get("ziel", []))}
+    eintrag["erledigt"] = False
     if arten:
         eintrag["arten"] = [str(a) for a in arten]
     if isinstance(pose, dict) and pose:

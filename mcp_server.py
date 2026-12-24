@@ -111,7 +111,7 @@ TOOLS = [
               "nur_pruefen": {"type": "boolean", "description": "nur die Spec prüfen und normalisiert zurückgeben"}},
              ["projekt", "bereich", "modell", "teile"]), False),
     ("modell_lesen", "Alles zur Vorbereitung eines Modells: Einstellungen, Anweisung, Quellen mit Pfaden und Bild-Markierungen, "
-     "Versionen mit Manifest und 3D-Markierungen, Vorschau-PNGs; liefert Eingabebild und letzte Vorschau als Bild mit.",
+     "Versionen mit Manifest und 3D-Markierungen (Wünsche; allgemein: true = ohne Stelle, dann ohne punkt), Vorschau-PNGs; liefert Eingabebild und letzte Vorschau als Bild mit.",
      _schema({"projekt": _S, "bereich": _S, "modell": _S}, ["projekt", "bereich", "modell"]), True),
     ("auftrag_freigeben", "Auftrag freigeben (Status freigegeben); das offene Programm holt ihn ab und knetet. "
      "Optional Einstellungen (aufloesung, max_dreiecke, textur, varianten, weg) und Anweisung setzen.",

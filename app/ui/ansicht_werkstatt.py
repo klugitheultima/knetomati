@@ -16,6 +16,7 @@ from app.theme import FARBEN
 from app.hintergrund import Hintergrund
 from app.ui.bausteine import (Ablage, Optionen, Schritte, Segment, eigenschaft, h2, h3, karte, knopf, label, mit_mikro, rahmen, textfeld,
                               zeile)
+from app.ui.diktat_knopf import nach_diktat, wache
 from app.ui.anhaenge import AnhangGalerie, AnhangKacheln
 from app.ui import anhaenge as anhang_ui
 from app.ui.bildcanvas import BildCanvas
@@ -102,7 +103,7 @@ class _Schnellstart(QWidget):
         self.text = textfeld(hoehe=96, platzhalter="Was soll entstehen? z. B. „Wikinger-Axt mit Wolfskopf, Runen leuchten blau“ – 🎤 zum Diktieren")
         self.text.textChanged.connect(self._schritte_neu)
         mitte.addWidget(mit_mikro(self.text))
-        self.kneten = knopf("🖐️ Kneten!", "primaer", self._los,
+        self.kneten = knopf("🖐️ Kneten!", "primaer", wache(self.text, self._los, lambda: self.kneten, leer_ok=True),
                             ("Kneten!", "Startet sofort: Projekt, Modell und Auftrag legt das Programm selbst an.", "",
                              "Es braucht dafür nur ein Bild. Der Wunsch hilft, ist aber freiwillig."))
         eigenschaft(self.kneten, gross="true")
@@ -402,7 +403,7 @@ class _Werkbank(QWidget):
                              tip=("Zum Hauptbild machen", "Geknetet wird immer genau ein Bild – das Hauptbild ★. Die anderen Bilder "
                                   "bleiben als Ansichten dabei (für dich und den KI-Assistenten)."))
         self.b_haupt.setObjectName("werkstatt_hauptbild")
-        self.b_bereit_kneten = knopf("🖐 Jetzt kneten", "primaer", lambda: self._kneten())
+        self.b_bereit_kneten = knopf("🖐 Jetzt kneten", "primaer", lambda: self._kneten_nach_diktat(self.b_bereit_kneten))
         self.b_bereit_kneten.setObjectName("bereit_kneten")
         self.b_bereit_ki = knopf("🤖 An die KI geben", klick=lambda: self._bereit_ki())
         self.b_bereit_ki.setObjectName("bereit_ki")
@@ -513,7 +514,7 @@ class _Werkbank(QWidget):
         self.gpu_text = label("GPU: Status wird gelesen …", wort=True)
         self.gpu.layout().addWidget(self.gpu_text)
         fl.addWidget(self.gpu)
-        self.b_kneten = knopf("🖐 Jetzt kneten", "primaer", self._kneten,
+        self.b_kneten = knopf("🖐 Jetzt kneten", "primaer", lambda: self._kneten_nach_diktat(self.b_kneten),
                               ("Jetzt kneten", "Die KI baut aus deinem Bild ein 3D-Modell – hier auf deinem Rechner, etwa 1–2 Minuten.", "",
                                "Die Grafikkarte gehört dabei ganz dem Kneten."))
         eigenschaft(self.b_kneten, gross="true")
@@ -523,7 +524,7 @@ class _Werkbank(QWidget):
         self.kneten_info.setObjectName("kneten_info")
         self.kneten_info.setTextFormat(Qt.RichText)
         fl.addWidget(self.kneten_info)
-        self.b_uebergabe = knopf("🤖 KI-Assistent beauftragen", klick=self._uebergeben,
+        self.b_uebergabe = knopf("🤖 KI-Assistent beauftragen", klick=wache(self.beschr, self._uebergeben, lambda: self.b_uebergabe, leer_ok=True),
                                  tip=("KI-Assistent beauftragen", "Legt einen Auftrag an. Dein KI-Assistent (Claude Code / Codex) liest Wünsche und Markierungen, "
                                                                   "bearbeitet das Bild bei Bedarf und knetet dann. Du bekommst einen Satz zum Kopieren.",
                                       "", "Nichts startet von allein – der Assistent holt den Auftrag ab."))
@@ -1823,6 +1824,10 @@ class _Werkbank(QWidget):
         frei = st.get("frei", True)
         eigenschaft(self.gpu, rolle="gpu" if frei else "gpu_belegt")
         self.gpu_text.setText(f"GPU {'frei' if frei else 'belegt'} · {(gesamt - belegt) / 1024:.1f} GB verfügbar".replace(".", ","))
+
+    def _kneten_nach_diktat(self, knopf_=None):
+        """Läuft noch ein Diktat in „Was soll entstehen?“, erst übertragen, dann kneten (Wunsch ist freiwillig)."""
+        nach_diktat(self.beschr, self._kneten, knopf_, leer_ok=True)
 
     def _kneten(self):
         k = self.kontext

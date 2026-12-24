@@ -184,6 +184,7 @@ const api = {
   setzeMarkierungen(liste) { marken.forEach(m => m.el.remove()); marken = [];
     const host = document.getElementById('marken');
     (liste || []).forEach(m => {
+      if (!m.punkt) return;                        // allgemeiner Wunsch ohne Stelle: kein Marker am Modell
       const el = document.createElement('div'); el.className = 'm3d' + (m.erledigt ? ' erledigt' : '') + (m.andere ? ' anderePose' : '');
       el.innerHTML = '<b>' + m.nr + '</b><span></span>';
       el.querySelector('span').textContent = m.nr + ' · ' + (m.text || '') + (m.pose_name ? '  (Zustand: ' + m.pose_name + ')' : '');
