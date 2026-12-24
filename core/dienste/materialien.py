@@ -334,8 +334,11 @@ def farbquelle(projekt: str, bereich: str, modell: str, version: int) -> tuple[i
 
 
 def anwenden_auf_datei(projekt: str, glb_ein, glb_aus, plaetze: list[str], optionen: dict | None = None,
-                       katalog: dict | None = None, oben: str | None = None) -> dict:
+                       katalog: dict | None = None, oben: str | None = None, farben_aus=None) -> dict:
     """Kern von `materialien_anwenden`: Plätze auflösen, Blender, Warnungen – schreibt nur `glb_aus`.
+
+    `farben_aus` (optional): GLB mit Vertexfarben; die Geometrie kommt aus `glb_ein`, die Farbe je Fläche aus der
+    nächstgelegenen Fläche dieser Datei (für Versionen, deren Normalen nach dem Materialschritt verbessert wurden).
 
     Legt weder Version noch Manifest an (das machen die Aufrufer: die UI-Version und die Kneten-Kette).
     Gibt {"zuordnung", "cluster", "warnungen", "geglaettet", "bereiche", "aufgeloest", "optionen"} zurück."""
@@ -353,7 +356,8 @@ def anwenden_auf_datei(projekt: str, glb_ein, glb_aus, plaetze: list[str], optio
     tmp = Path(tempfile.mkdtemp(prefix="materialien_"))
     try:
         konfig = tmp / "konfig.json"
-        konfig.write_text(json.dumps({"plaetze": aufgeloest, "optionen": optionen}, ensure_ascii=False), encoding="utf-8")
+        opt_blender = dict(optionen, farben_aus=str(farben_aus)) if farben_aus else optionen
+        konfig.write_text(json.dumps({"plaetze": aufgeloest, "optionen": opt_blender}, ensure_ascii=False), encoding="utf-8")
         erg = blender.ausfuehren("materialien.py", glb_ein, glb_aus, konfig, oben, timeout=900)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -363,7 +367,7 @@ def anwenden_auf_datei(projekt: str, glb_ein, glb_aus, plaetze: list[str], optio
             warnungen.append(f"„{p['name']}“ steht nicht im Katalog: Erkennung nur über die Zuordnung der übrigen Farben.")
     return {"zuordnung": erg["zuordnung"], "cluster": erg["cluster"], "warnungen": warnungen,
             "geglaettet": erg.get("geglaettet", 0), "bereiche": erg.get("bereiche"),
-            "aufgeloest": aufgeloest, "optionen": optionen}
+            "bereichsregeln": erg.get("bereichsregeln") or [], "aufgeloest": aufgeloest, "optionen": optionen}
 
 
 def manifest_felder(erg: dict, plaetze: list[str], quelle_version: int, materialnamen: list[str],
@@ -388,12 +392,16 @@ def katalog_ergaenzen(projekt: str, erg: dict, herkunft: str) -> None:
 
 
 def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, plaetze: list[str],
-                         optionen: dict | None = None, katalog: dict | None = None, lernen_aus_auftrag: bool = True) -> dict:
+                         optionen: dict | None = None, katalog: dict | None = None, lernen_aus_auftrag: bool = True,
+                         geometrie_der_version: bool = False, hinweis: str | None = None) -> dict:
     """Wendet benannte Materialplätze auf `version` an und legt eine **neue Version** an (für die Oberfläche).
 
     Hat `version` selbst schon Materialien, werden die Farben aus ihrer Quelle geholt (`farbquelle`).
     Ablauf: Katalog laden → `anwenden_auf_datei` (Blender) → neue Version mit modell.glb, Vorschau, manifest.json
     (materialien, materialzuordnung) und materialzuordnung.json.
+    `geometrie_der_version=True`: Netz und Normalen kommen aus `version` selbst, nur die Farben aus der Farbquelle
+    (je Fläche die nächstgelegene). Standard: alles aus der Farbquelle (wie bisher).
+    `hinweis`: Klartext, der an `hinweise` im Manifest der neuen Version angehängt wird.
     Gibt {"version", "pfad", "zuordnung", "cluster", "warnungen", …} zurück."""
     quelle = projekte.version_pfad(projekt, bereich, modell, version)
     q_version, glb_ein = farbquelle(projekt, bereich, modell, version)
@@ -402,9 +410,15 @@ def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, 
     if not plaetze:
         raise ValueError("Keine Materialplätze angegeben.")
     oben = projekte.lade(projekt).get("einheiten", {}).get("oben", "+Y")
+    farben_aus = None
+    eigene = quelle / "modell.glb"
+    if geometrie_der_version and eigene.is_file() and eigene.resolve() != glb_ein.resolve():
+        farben_aus, glb_geo = glb_ein, eigene
+    else:
+        glb_geo = glb_ein
     n, vdir = projekte.neue_version(projekt, bereich, modell)
     try:
-        erg = anwenden_auf_datei(projekt, glb_ein, vdir / "modell.glb", plaetze, optionen, katalog, oben)
+        erg = anwenden_auf_datei(projekt, glb_geo, vdir / "modell.glb", plaetze, optionen, katalog, oben, farben_aus=farben_aus)
     except BaseException:
         shutil.rmtree(vdir, ignore_errors=True)   # keine halbe Version zurücklassen
         raise
@@ -424,12 +438,15 @@ def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, 
         shutil.copy2(glb_ein, vdir / quelldatei)
     ergebnis = {"version": n, "pfad": str(vdir), "quelle_version": int(q_version), "plaetze": plaetze,
                 "zuordnung": erg["zuordnung"], "cluster": erg["cluster"], "warnungen": warnungen,
-                "geglaettet": erg["geglaettet"], "bereiche": erg["bereiche"]}
+                "geglaettet": erg["geglaettet"], "bereiche": erg["bereiche"], "bereichsregeln": erg["bereichsregeln"],
+                "geometrie_version": int(version) if farben_aus else int(q_version)}
     d.json_schreiben(vdir / "materialzuordnung.json", ergebnis)
     manifest = dict(alt)
     manifest.update({"modell": modell, "version": n, "erstellt": d.jetzt(), "dreiecke": info["dreiecke"],
                      "masse_m": info["masse"], **manifest_felder(erg, plaetze, q_version, info["materialien"], quelldatei),
                      "dateien": {"modell.glb": d.sha256_datei(vdir / "modell.glb")}, "status": "abnahme"})
+    if hinweis:
+        manifest["hinweise"] = [*(manifest.get("hinweise") or []), str(hinweis)]
     versionen.manifest_schreiben(vdir, manifest)
     if lernen_aus_auftrag:
         katalog_ergaenzen(projekt, erg, herkunft)

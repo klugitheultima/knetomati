@@ -19,7 +19,8 @@ from app import kern, protokoll
 from app.theme import FARBEN
 from app.ui.bausteine import knopf, label
 from app.ui.deko import CYAN, MAGENTA, alpha
-from app.ui.panel_stil import Abschnitt, leeren
+from app.ui.hovercard import karte
+from app.ui.panel_stil import FaltAbschnitt, leeren
 
 BLANKO = "#c8c8c8"
 
@@ -41,15 +42,15 @@ class _PlatzZeile(QWidget):
         self.platz = platz
         self.chip = QColor(chipfarbe)
         self.setFixedHeight(30)
-        self.setToolTip(self._tipp())
+        karte(self, self.platz["platz"], self._tipp())
 
     def _tipp(self) -> str:
         p = self.platz
-        t = f"{p['platz']}: {prozent(p['anteil'])} der Oberfläche"
+        t = f"{prozent(p['anteil'])} der Oberfläche haben dieses Material."
         if p.get("umfaerbbar"):
-            t += f"\numfärbbar ({p['umfaerbbar']}): das Spiel setzt hier die Teamfarbe ein"
+            t += " Teamfarbe: Das Spiel setzt hier die Farbe des jeweiligen Teams ein."
         if not p.get("gefunden", True):
-            t += "\nim Modell keine passende Fläche gefunden"
+            t += " Im Modell wurde keine passende Fläche gefunden."
         return t
 
     def setze_chip(self, farbe: str):
@@ -83,13 +84,13 @@ class _PlatzZeile(QWidget):
             f2 = self.font()
             f2.setPixelSize(10)
             p.setFont(f2)
-            w = p.fontMetrics().horizontalAdvance("umfärbbar") + 12
+            w = p.fontMetrics().horizontalAdvance("Teamfarbe") + 12
             r = QRectF(x + nb + 8, 4, w, 14)
             p.setPen(QPen(alpha(MAGENTA, 0.9), 1))
             p.setBrush(alpha(MAGENTA, 0.16))
             p.drawRoundedRect(r, 6, 3)
             p.setPen(QColor("#ff9be9"))
-            p.drawText(r, Qt.AlignCenter, "umfärbbar")
+            p.drawText(r, Qt.AlignCenter, "Teamfarbe")
         # Anteilsbalken
         breite = max(self.width() - 26, 1) * min(max(d["anteil"], 0.0), 1.0)
         p.setPen(Qt.NoPen)
@@ -113,11 +114,12 @@ class _Hintergrund(QObject):
         threading.Thread(target=lauf, daemon=True, name="knetomati-material").start()
 
 
-class MaterialAbschnitt(Abschnitt):
+class MaterialAbschnitt(FaltAbschnitt):
     """Der Abschnitt „Materialien“ im Seitenpanel der 3D-Ansicht."""
 
     def __init__(self, kontext, ansicht, melde):
-        super().__init__("M", "Materialien", "Aus welchem Stoff welche Fläche ist. Prozent = Anteil an der Oberfläche.")
+        super().__init__("", "Materialien", "Das Spiel braucht benannte Materialien wie Beton, Stahl oder Teamfarbe. "
+                                           "Hier siehst du, welche Fläche welches Material bekommt.", offen=False)
         self.kontext, self.ansicht, self._melde = kontext, ansicht, melde
         self._uebersicht: dict | None = None
         self._ctx: tuple | None = None            # (projekt, bereich, modell, version)
@@ -131,21 +133,42 @@ class MaterialAbschnitt(Abschnitt):
         self._hg = _Hintergrund()
         self._hg.fertig.connect(self._hintergrund_fertig)
 
+        self.schritt = 1                           # 1 Ansehen · 2 Korrigieren · 3 Ergebnis
+        self.leer_text = label("", "dim", wort=True)       # Leerzustand: erklärt, was zu tun ist
+        self.add(self.leer_text)
+        self.schritt_leiste = QWidget()
+        sl = QHBoxLayout(self.schritt_leiste)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(4)
+        self._schritt_chips = []
+        for nr, text, tip in ((1, "Ansehen", "Liste der Materialien. Mit „Materialien zeigen“ färbst du jedes Material im Bild in eine eigene, grelle Farbe."),
+                              (2, "Korrigieren", "Stimmt eine Fläche nicht? Klick sie am Modell an und sag, welches Material sie sein soll."),
+                              (3, "Ergebnis", "Danach entsteht eine neue Version mit der verbesserten Zuordnung. Die alte bleibt erhalten.")):
+            c = label(f"{nr}  {text}", "etikett")
+            karte(c, text, tip)
+            sl.addWidget(c)
+            self._schritt_chips.append(c)
+        sl.addStretch(1)
+        self.add(self.schritt_leiste)
         self.liste = QVBoxLayout()
         self.liste.setSpacing(1)
         self.add(self.liste)
         self.warnung = label("", "klein", wort=True)
         self.add(self.warnung)
+        self.zuordnen_text = label("", "unterzeile", wort=True)
+        self.add(self.zuordnen_text)
         self.b_zuordnen = knopf("▶ Materialien jetzt zuordnen", "primaer", self._zuordnen,
-                                "Sortiert die Flächen nach den Plätzen aus dem Auftrag (neue Version)")
+                                ("Materialien zuordnen", "Sortiert die Flächen des Modells nach den Materialien aus dem Auftrag. Es entsteht eine neue Version.",
+                                 "", "Das braucht das Spiel, damit es später Beton von Stahl und Teamfarbe unterscheiden kann."))
         self.add(self.b_zuordnen)
         self.b_zeigen = knopf("🧱 Materialien zeigen", "werkzeug", checkbar=True,
-                              tip="Färbt jedes Material im Bild in eine eigene Kontrastfarbe. Die Datei der Version bleibt unverändert.")
+                              tip=("Materialien zeigen", "Färbt jedes Material im Bild in eine eigene, grelle Farbe (Teamfarbe = Magenta). Nur zum Ansehen: Die Datei bleibt unverändert."))
         self.b_zeigen.toggled.connect(self._zeigen)
         self.add(self.b_zeigen)
 
-        self.b_flaeche = knopf("🎯 Diese Fläche = …", "werkzeug", checkbar=True,
-                               tip="Klick aufs Modell, dann den Platz wählen: das Programm merkt sich die Farbe für den Platz")
+        self.b_flaeche = knopf("🎯 Falsche Fläche korrigieren", "werkzeug", checkbar=True,
+                               tip=("Fläche korrigieren", "Klick am Modell auf eine Stelle und wähle, welches Material sie sein soll. Das Programm merkt sich die Farbe dieser Stelle für das Material.",
+                                    "", "Danach wird neu zugeordnet. Das gilt auch für spätere Modelle."))
         self.b_flaeche.toggled.connect(self._waehlen)
         self.add(self.b_flaeche)
         self.box = QWidget()
@@ -159,20 +182,31 @@ class MaterialAbschnitt(Abschnitt):
         self.chip = QWidget()
         self.chip.setFixedSize(18, 18)
         zl.addWidget(self.chip)
-        zl.addWidget(label("Diese Fläche =", "dim"))
+        zl.addWidget(label("Diese Fläche ist", "dim"))
         self.wahl = QComboBox()
         self.wahl.setEditable(True)
-        self.wahl.setToolTip("Platz aus der Liste wählen oder einen neuen Namen eintippen")
+        karte(self.wahl, "Material wählen", "Aus der Liste wählen oder einen neuen Namen eintippen.")
         zl.addWidget(self.wahl, 1)
         bl.addLayout(zl)
-        self.b_lernen = knopf("✓ Lernen und neu zuordnen", "primaer", self._lernen,
-                              "Merkt sich die Farbe dieser Stelle für den Platz und ordnet danach alles neu zu (neue Version)")
+        self.b_lernen = knopf("✓ Merken und neu zuordnen", "primaer", self._lernen,
+                              ("Merken und neu zuordnen", "Merkt sich die Farbe dieser Stelle für das Material und ordnet danach alles neu zu. Es entsteht eine neue Version."))
         bl.addWidget(self.b_lernen)
+        self.b_abbrechen = knopf("✕ Abbrechen", "gefahr", lambda: self.b_flaeche.setChecked(False),
+                                 ("Abbrechen", "Verwirft die Auswahl. Es wird nichts geändert."))
+        bl.addWidget(self.b_abbrechen)
         self.box.hide()
         self.add(self.box)
         self.status = label("", "klein", wort=True)
         self.add(self.status)
-        self.setVisible(False)
+        self._schritt_setzen(1)
+
+    def _schritt_setzen(self, nr: int):
+        """Zeigt, in welchem Schritt man ist (1 Ansehen, 2 Korrigieren, 3 Ergebnis)."""
+        self.schritt = nr
+        for i, c in enumerate(self._schritt_chips, start=1):
+            c.setStyleSheet("" if i != nr else f"background: {FARBEN['accent']}; color: {FARBEN['auf_akzent']}; font-weight: 700; "
+                                              "border: 1px solid #ffb066;")
+            c.setContentsMargins(4, 1, 4, 1)
 
     # ---------- Anzeige ----------
     def zeige(self, projekt, bereich, modell, version, auftrag) -> bool:
@@ -193,11 +227,29 @@ class MaterialAbschnitt(Abschnitt):
         if projekt and version is not None:
             u = kern.wert("materialien.uebersicht", projekt, bereich, modell, version, auftrag, standard=None)
         self._uebersicht = u
-        self.setVisible(bool(u))
+        self.setVisible(True)
         self._baue_liste()
-        if not u:
+        leer = not u
+        self.leer_text.setVisible(leer)
+        self.erklaerung.setVisible(not leer)          # im Leerzustand sagt der Text darunter schon alles – spart Platz im Panel
+        self.schritt_leiste.setVisible(not leer)
+        for w in (self.b_zuordnen, self.b_zeigen, self.b_flaeche, self.zuordnen_text, self.warnung):
+            w.setVisible(False)
+        if leer:
+            self.leer_text.setText("Für dieses Modell sind keine Materialien festgelegt. Schreib sie im Auftrag unter „Materialplätze“ auf "
+                                   "(z. B. Beton, Stahl, Teamfarbe) und lass neu kneten – dann erscheinen sie hier." if projekt and version is not None
+                                   else "Wähle ein Modell mit einer Version, dann siehst du hier seine Materialien.")
+            self.setze_zusammenfassung("keine")
+            self.setze_offen(False)
             return False
+        self.setze_offen(True)
+        self._schritt_setzen(1)
+        self.setze_zusammenfassung(f"{len(u['plaetze'])} Materialien")
         self.b_zuordnen.setVisible(not u["angewendet"])
+        self.zuordnen_text.setVisible(not u["angewendet"])
+        self.zuordnen_text.setText("Noch nicht zugeordnet: Der Auftrag verlangt " + ", ".join(u["angefordert"][:5]) +
+                                   ("…" if len(u["angefordert"]) > 5 else "") + ". Mit dem Knopf sortiert das Programm die Flächen danach (neue Version)."
+                                   if u["angefordert"] else "")
         self.b_zeigen.setVisible(u["angewendet"])
         self.b_flaeche.setVisible(u["kann_lernen"])
         w = u["warnungen"]
@@ -274,9 +326,13 @@ class MaterialAbschnitt(Abschnitt):
     def _waehlen(self, an: bool):
         self.ansicht.waehl_modus(an)
         if an:
-            self.status.setText("Klick auf die Stelle am Modell, deren Material du festlegen willst.")
+            self._schritt_setzen(2)
+            self.status.setText("Klick im 3D-Bild auf die Stelle, deren Material du festlegen willst.")
         else:
             self._punkt_loeschen()
+            if self.schritt == 2:
+                self._schritt_setzen(1)
+                self.status.setText("")
 
     def waehlen_aus(self):
         """Von außen: Fläche-wählen ausschalten (z. B. wenn „Markieren“ eingeschaltet wird)."""
@@ -299,7 +355,7 @@ class MaterialAbschnitt(Abschnitt):
         self._punkt, self._farbe = list(punkt), str(farbe)
         self.ansicht.zielpunkt(punkt)
         self.chip.setStyleSheet(f"background: {farbe}; border: 1px solid #ffffff88; border-radius: 5px;")
-        self.punkt_text.setText(f"Stelle gewählt, Farbe {farbe}. Welcher Platz soll das sein?")
+        self.punkt_text.setText(f"Stelle gewählt, Farbe {farbe}. Welches Material soll das sein?")
         self.status.setText("")
         self.box.show()
 
@@ -315,7 +371,7 @@ class MaterialAbschnitt(Abschnitt):
             return
         platz = self.wahl.currentText().strip()
         if not platz:
-            self.status.setText("Bitte einen Platz wählen oder einen Namen eintippen.")
+            self.status.setText("Bitte ein Material wählen oder einen Namen eintippen.")
             return
         projekt, bereich, modell, version = self._ctx
         ok, r = kern.rufe("materialien.lernen", projekt, platz, self._farbe, f"fläche gewählt {modell} v{version}")
@@ -336,8 +392,10 @@ class MaterialAbschnitt(Abschnitt):
             return
         self._jobs[jid] = f"{platz}: {self._farbe} {art}"
         protokoll.log(f"Materialien: {platz} = {self._farbe} ({art}), Job {jid}")
-        self.status.setText(f"{self._farbe} → {platz} ({art}). Materialien werden neu zugeordnet – eine neue Version entsteht …")
+        farbe_txt = self._farbe
         self.b_flaeche.setChecked(False)
+        self._schritt_setzen(3)
+        self.status.setText(f"{farbe_txt} → {platz} ({art}). Materialien werden neu zugeordnet – eine neue Version entsteht …")
 
     def _zuordnen(self):
         """Materialien aus dem Auftrag auf die gezeigte Version anwenden (wenn sie noch keine hat)."""
@@ -351,6 +409,7 @@ class MaterialAbschnitt(Abschnitt):
         jid = ws.einreihen("materialien", {"projekt": projekt, "bereich": bereich, "modell": modell,
                                            "version": int(version), "plaetze": self._uebersicht["angefordert"]})
         self._jobs[jid] = "Materialien zuordnen"
+        self._schritt_setzen(3)
         self.status.setText("Materialien werden zugeordnet – eine neue Version entsteht …")
 
     # ---------- Jobs ----------

@@ -39,9 +39,23 @@ class _Dialog(QDialog):
         self.setWindowTitle(titel)
         self.setMinimumWidth(breite)
         self.l = QVBoxLayout(self)
-        self.l.setContentsMargins(18, 18, 18, 18)
-        self.l.setSpacing(6)
-        self.l.addWidget(h2(titel))
+        self.l.setContentsMargins(26, 22, 26, 22)
+        self.l.setSpacing(8)
+        self.kopf_titel = label(titel, "h1")
+        from app.theme import kopf_schrift
+        kopf_schrift(self.kopf_titel, 26)
+        self.l.addWidget(self.kopf_titel)
+
+    def paintEvent(self, e):
+        """Dunkle Fläche mit leuchtendem Orange-Magenta-Streifen oben – gleiche Handschrift wie die Seiten."""
+        from PySide6.QtGui import QColor, QLinearGradient, QPainter
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#1d1436"))
+        g = QLinearGradient(0, 0, self.width(), 0)
+        g.setColorAt(0, QColor("#ff8a2a"))
+        g.setColorAt(0.6, QColor("#ff4f9a"))
+        g.setColorAt(1, QColor(255, 43, 214, 0))
+        p.fillRect(0, 0, self.width(), 4, g)
 
     def fuss(self, ok_text: str, ok_klick):
         self.ok = knopf(ok_text, "primaer", ok_klick)

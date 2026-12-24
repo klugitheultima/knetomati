@@ -21,7 +21,8 @@ INSTRUCTIONS = """Knet-O-MatI: lokale Werkstatt für 3D-Modelle (Projekt → Ber
 Ablauf: projekte → projekt_baum(projekt) → auftrag_anlegen(projekt, titel, masse, …) legt einen Auftrag im Status
 „eingang“ an; Timo gibt frei, die Werkstatt erzeugt das Modell und Timo nimmt in der App ab. Du kannst nicht abnehmen.
 modell_info zeigt Manifest und GLB-Daten (Dreiecke, Maße in Metern), lieferungen die fertig bereitgestellten Modelle.
-Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitung) → umsetzen → feedback_status(id, erledigt, antwort)."""
+Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitung) → umsetzen → feedback_status(id, erledigt, antwort).
+360°-Fotos: rundum_ansehen(pfad) → Ansicht wählen (rundum_ansicht_ausschneiden) → rundum_als_quelle(projekt, bereich, modell, pfad, ansicht)."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -36,6 +37,22 @@ _PLAETZE = {"type": "array", "items": {"type": "string"},
             "description": "Benannte Materialplätze des Modells, z. B. [\"ConcreteDark\", \"Concrete\", \"Steel\", \"Team\", \"LightWarm\"]. "
                            "Das Programm ordnet nach dem Kneten jede Fläche per Farbe einem Platz zu und legt je Platz ein benanntes Material an "
                            "(Team-Plätze sind umfärbbar markiert)."}
+
+
+_TEILE = {"type": "array", "items": {"type": "object"},
+          "description": "Baugruppe: Liste von Teilen. Teil = {name, art: ki|prozedural|abgetrennt|anker (leerer Knoten, anker_art), baustein (prozedural), "
+                         "parameter {}, quelle {Trennregel} (abgetrennt), ersetzt {Trennregel}|[…] (KI-Fassung entfernen), "
+                         "position [x,y,z] oder {von_trennung: Regelname, index, anker: mitte|unten|oben, versatz}, "
+                         "drehung [rx,ry,rz] Grad, eltern, beweglich {art: scharnier|schiene|drehen, achse, punkt, grenzen}|null, "
+                         "material, kollision: einfach|genau|null, extras {} (freie Knoten-extras), ursprung [x,y,z] (Knotenlage fester Teile), "
+                         "verbinden (Baustein ins Eltern-Mesh), drehung_lokal ([x,y,z,w] | [rx,ry,rz] Grad | {achse, winkel_rad}: absolute "
+                         "lokale Grunddrehung/Ruhepose)}. Name als Knotenpfad „A/B/C“ setzt die Eltern, „/A“ = oberste Ebene. Meter, Y oben. Siehe doku/MCP.md „Baugruppen“."}
+
+
+_RUNDUM_PARAM = {"type": "object", "description": "Stitch-Parameter überschreiben, z. B. {\"fov\": 196, \"naht\": 4, "
+                 "\"horizont\": {\"pitch\": -5, \"roll\": 2}, \"linsen\": [{}, {\"yaw\": 0.3}]} (Grad; linsen: cx, cy, radius in Pixeln)"}
+_RUNDUM_ANSICHTEN = {"type": "array", "items": {"type": "object"},
+                     "description": "[{yaw (Grad, + = rechts), pitch (+ = hoch), fov (waagerecht), breite, hoehe, roll, versatz (Grad: Ausschnitt nach oben schieben ohne Kippen – Senkrechte bleiben senkrecht), name}]"}
 
 
 def _schema(props: dict, req: list[str]) -> dict:
@@ -65,8 +82,29 @@ TOOLS = [
               "max_dreiecke": {"type": "integer"},
               "masse": {"type": "array", "description": "Maße: [{was: hoehe|breite|tiefe|laenge|grundriss, wert, wert2, "
                         "einheit: m|cm|mm, art: genau|hoechstens|mindestens|bereich}]", "items": {"type": "object"}},
-              "materialplaetze": _PLAETZE},
+              "materialplaetze": _PLAETZE, "teile": _TEILE},
              ["bild"]), False),
+    ("baugruppen_wissen", "Wann ein Modell in Teile zerlegt wird: allgemeine Regeln und passende Modellarten (Fahrzeug, "
+     "Industrieanlage, …) mit prozeduralen Bausteinen, abzutrennenden beweglichen Teilen und Standard-Bewegungen.",
+     _schema({"text": {"type": "string", "description": "Titel/Beschreibung/Anweisung des Modells"}, "projekt": _S,
+              "modellart": _S}, []), True),
+    ("baugruppe_bauen", "Aus einer Version (KI-Form) und einer Teileliste eine neue Version als Baugruppe bauen: Teile "
+     "abtrennen oder KI-Fassungen entfernen, prozedurale Bausteine bauen, alles zu einer GLB mit benannten Knoten, "
+     "Gelenken und extras zusammensetzen. Läuft in Blender (keine GPU), dauert etwa eine Minute. Danach version_bewerten.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S,
+              "quell_version": {"type": "integer", "description": "Version mit der KI-Form (Standard: neueste)"},
+              "teile": _TEILE,
+              "clips": {"type": "array", "items": {"type": "object"},
+                        "description": "Drehspuren als glTF-Animationen: [{name, dauer (s), fps, schleife, spuren: "
+                                       "[{teil, achse [x,y,z], werte: [[t, winkel_rad], …], absolut (bool: Winkel = ganze lokale "
+                                       "Drehung statt zusätzlich zur Grunddrehung)}]}]"},
+              "export": {"type": "object",
+                         "description": "Exportoptionen (überschreiben Projekt-/Bereichsregeln [baugruppen]): wurzel (bool), "
+                                        "gelenke: eigener_knoten|im_teil, kollision (bool), szene_extras {}, max_dreiecke "
+                                        "(Budget ganzes Modell), max_surfaces (Prüfung), grenzschutz (bool), "
+                                        "ausrichtung {drehung, versatz}"},
+              "nur_pruefen": {"type": "boolean", "description": "nur die Spec prüfen und normalisiert zurückgeben"}},
+             ["projekt", "bereich", "modell", "teile"]), False),
     ("modell_lesen", "Alles zur Vorbereitung eines Modells: Einstellungen, Anweisung, Quellen mit Pfaden und Bild-Markierungen, "
      "Versionen mit Manifest und 3D-Markierungen, Vorschau-PNGs; liefert Eingabebild und letzte Vorschau als Bild mit.",
      _schema({"projekt": _S, "bereich": _S, "modell": _S}, ["projekt", "bereich", "modell"]), True),
@@ -84,12 +122,46 @@ TOOLS = [
     ("version_bewerten", "Prüfliste einer Version (Standard: neueste) gegen den Auftrag. Kein Abnehmen.",
      _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer"}, "auftrag": _S},
              ["projekt", "bereich", "modell"]), True),
+    ("rundum_ansehen", "360°-Foto ansehen (Equirect 2:1, Doppel-Fischauge oder .insp): Format, Stitch-Parameter "
+     "(Doppel-Fischauge wird automatisch entzerrt, Naht und Horizont geschätzt), Equirect-Vorschau, 8 Ansichten "
+     "rundherum und Fassaden-Vorschläge (yaw/pitch/fov) als Bilder.",
+     _schema({"pfad": _S, "parameter": _RUNDUM_PARAM, "neu": {"type": "boolean", "description": "Stitch neu schätzen statt gespeicherte Werte"}},
+             ["pfad"]), True),
+    ("rundum_ansicht_ausschneiden", "Perspektivische Einzelbilder aus einem 360°-Foto schneiden (ohne Modell; Ablage im "
+     "Werkstatt-Zwischenspeicher). ansichten = [{yaw, pitch, fov, breite, hoehe}] oder vorschlag rundherum|fassade.",
+     _schema({"pfad": _S, "ansichten": _RUNDUM_ANSICHTEN, "vorschlag": {"type": "string", "enum": ["rundherum", "fassade"]},
+              "parameter": _RUNDUM_PARAM}, ["pfad"]), True),
+    ("rundum_als_quelle", "Eine Ansicht aus einem 360°-Foto ausschneiden und als Quelle (ki_eingabe, Lizenz eigen, "
+     "Herkunft eigene Aufnahme, Ausschnitt- und Stitch-Parameter) ins Modell übernehmen; legt das Equirect einmal als "
+     "Referenz mit ab. Ohne ansicht: bester Fassaden-Vorschlag.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "pfad": _S,
+              "ansicht": {"type": "object", "description": "{yaw, pitch, fov, breite, hoehe, roll, versatz} in Grad/Pixeln"},
+              "vorschlag": {"type": "string", "enum": ["fassade", "rundherum"]},
+              "als_eingabe": {"type": "boolean", "description": "als aktuelle KI-Eingabe setzen (Standard ja)"},
+              "parameter": _RUNDUM_PARAM, "notiz": _S},
+             ["projekt", "bereich", "modell", "pfad"]), False),
     ("feedback_liste", "Feedback der Nutzer auflisten.", _schema({"status": {"type": "string"}}, []), True),
     ("feedback_holen", "Ein Feedback mit Text, Protokoll und Bildschirmfoto holen.",
      _schema({"id": _S}, ["id"]), True),
     ("feedback_status", "Feedback-Status setzen (neu|in_bearbeitung|erledigt) mit kurzer Antwort.",
      _schema({"id": _S, "status": {"type": "string", "enum": ["neu", "in_bearbeitung", "erledigt"]},
               "antwort": _S}, ["id", "status"]), False),
+    ("freilauf_pruefen", "Freilauf eines Gelenkteils prüfen: das Teil (Knoten samt Kindern) wird schrittweise um eine Achse "
+     "gedreht, je Stellung werden kleinster Abstand und Flächendurchdringungen zu festen Teilen gemessen (z. B. Turm über "
+     "Deck, gelenktes Rad im Radkasten). Nur lesen, keine GPU.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer", "description": "Standard: neueste"},
+              "beweglich": {"type": ["string", "array"], "items": {"type": "string"},
+                            "description": "Knotenpfad(e) des Drehteils, z. B. \"Turret\" oder \"Axle_F/Steer_FL\""},
+              "achse": {"type": "array", "items": {"type": "number"}, "description": "Drehachse [x,y,z] (Dateiachsen, Y oben)"},
+              "punkt": {"type": "array", "items": {"type": "number"}, "description": "Drehpunkt; Standard: Lage des Knotens"},
+              "von": {"type": "number", "description": "Startwinkel in Grad (Standard 0)"},
+              "bis": {"type": "number", "description": "Endwinkel in Grad (Standard 360)"},
+              "schritt": {"type": "number", "description": "Schrittweite in Grad (Standard 10)"},
+              "fest": {"type": "array", "items": {"type": "string"}, "description": "Gegenteile; Standard: alle anderen Netze"},
+              "ohne": {"type": "array", "items": {"type": "string"}, "description": "Knoten, die ganz ausgelassen werden"},
+              "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"},
+              "grenze": {"type": "number", "description": "Abstände bis zu diesem Wert genau messen (Standard 0,5 m)"}},
+             ["projekt", "bereich", "modell", "beweglich", "achse"]), True),
 ]
 
 
@@ -146,7 +218,22 @@ def call_tool(name: str, args: dict) -> dict:
             from core.dienste import schnell
             return _text(schnell.schnell_auftrag(a["bild"], a.get("anweisung", ""),
                                                  a.get("projekt") or "Schnelltests", a.get("qualitaet"),
-                                                 a.get("max_dreiecke"), a.get("masse"), a.get("materialplaetze")))
+                                                 a.get("max_dreiecke"), a.get("masse"), a.get("materialplaetze"),
+                                                 a.get("teile")))
+        if name == "baugruppen_wissen":
+            from core.dienste import baugruppen
+            return _text(baugruppen.vorschlag(a.get("text", ""), a.get("projekt"), a.get("modellart")))
+        if name == "baugruppe_bauen":
+            from core.dienste import baugruppen
+            spec = ({"teile": a["teile"], "clips": a.get("clips") or [], "export": a.get("export") or {}}
+                    if (a.get("clips") or a.get("export")) else a["teile"])
+            if a.get("nur_pruefen"):
+                s = baugruppen.spec_normalisieren(spec)
+                return _text({**s, "trennregeln": baugruppen.trennregeln(s["teile"])})
+            erg = baugruppen.baugruppe_bauen(a["projekt"], a["bereich"], a["modell"], a.get("quell_version"), spec)
+            vd = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], erg["version"])
+            erg["pruefliste"] = versionen.pruefliste(a["projekt"], None, vd)
+            return _text(erg)
         if name == "modell_lesen":
             from core.dienste import vorbereitung
             r = vorbereitung.modell_lesen(a["projekt"], a["bereich"], a["modell"])
@@ -175,6 +262,22 @@ def call_tool(name: str, args: dict) -> dict:
             from core.dienste import vorbereitung
             return _text(vorbereitung.version_bewerten(a["projekt"], a["bereich"], a["modell"],
                                                        a.get("version"), a.get("auftrag")))
+        if name == "freilauf_pruefen":
+            from core.dienste import freilauf
+            md = projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"])
+            vs = projekte.versionen_liste(md)
+            n = a.get("version", vs[-1] if vs else None)
+            if n is None:
+                raise ValueError("Das Modell hat noch keine Version")
+            g = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n) / "modell.glb"
+            if not g.is_file():
+                raise FileNotFoundError(f"Version {n} hat keine modell.glb")
+            erg = freilauf.glb_freilauf(g, a["beweglich"], a["achse"], a.get("punkt"), float(a.get("von", 0)),
+                                        float(a.get("bis", 360)), float(a.get("schritt", 10)), a.get("fest"),
+                                        a.get("ohne"), float(a.get("grenze", 0.5)), float(a.get("luft", 0)))
+            return _text({"version": n, **erg})
+        if name.startswith("rundum_"):
+            return _rundum(name, a)
         if name == "feedback_liste":
             return _text(feedback.liste(a.get("status")))
         if name == "feedback_holen":
@@ -196,6 +299,29 @@ def call_tool(name: str, args: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         return _fehler(f"{type(e).__name__}: {e}")
+
+
+def _rundum(name: str, a: dict) -> dict:
+    import base64
+    from core.dienste import rundum
+
+    def bild(p, kante=1024):
+        return {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(rundum.vorschau_jpeg(p, kante)).decode()}
+
+    pfad = str(Path(a["pfad"]).expanduser())
+    if name == "rundum_ansehen":
+        r = rundum.ansehen(pfad, a.get("parameter"), neu=bool(a.get("neu")))
+        return {"content": [{"type": "text", "text": json.dumps(r, ensure_ascii=False, indent=2)},
+                            bild(r["equirect_vorschau"]), bild(r["kontaktbogen"])]}
+    if name == "rundum_ansicht_ausschneiden":
+        r = rundum.ansichten_ausschneiden(pfad, a.get("ansichten"), a.get("vorschlag"), a.get("parameter"))
+        return {"content": [{"type": "text", "text": json.dumps(r, ensure_ascii=False, indent=2)}]
+                + [bild(v["pfad"], 512) for v in r[:8]]}
+    if name == "rundum_als_quelle":
+        r = rundum.als_quelle(a["projekt"], a["bereich"], a["modell"], pfad, a.get("ansicht"), a.get("vorschlag"),
+                              a.get("parameter"), a.get("als_eingabe", True), notiz=a.get("notiz", ""))
+        return {"content": [{"type": "text", "text": json.dumps(r, ensure_ascii=False, indent=2)}, bild(r["pfad"], 768)]}
+    return _fehler(f"Unbekanntes Werkzeug: {name}")
 
 
 def handle(msg: dict):

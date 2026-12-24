@@ -55,6 +55,7 @@ def _handler_klasse():
         def __init__(self, parent=None):
             super().__init__(parent)
             self.glb: Path | None = None
+            self.glb_vergleich: Path | None = None      # zweite Version im Vergleichsmodus (/vergleich.glb)
             self.zaehler = 0
 
         def requestStarted(self, job):
@@ -62,6 +63,8 @@ def _handler_klasse():
             datei = None
             if pfad.startswith("modell"):
                 datei = self.glb
+            elif pfad.startswith("vergleich"):
+                datei = self.glb_vergleich
             else:
                 kandidat = (WEB / pfad).resolve()
                 if WEB.resolve() in kandidat.parents:
@@ -87,6 +90,8 @@ def _bruecke_klasse():
         sig_gewaehlt = Signal(int)
         sig_flaeche = Signal(str)
         sig_bild = Signal(str)
+        sig_ansicht = Signal(str)
+        sig_vergleich = Signal(int)
 
         @Slot()
         def bereit(self): self.sig_bereit.emit()
@@ -108,6 +113,12 @@ def _bruecke_klasse():
 
         @Slot(int)
         def markierungGewaehlt(self, nr): self.sig_gewaehlt.emit(nr)
+
+        @Slot(str)
+        def ansichtGewaehlt(self, name): self.sig_ansicht.emit(name)
+
+        @Slot(int)
+        def vergleichGeladen(self, n): self.sig_vergleich.emit(n)
     return Bruecke
 
 
@@ -118,7 +129,9 @@ class Ansicht3D(QWidget):
     markierung_gewaehlt = Signal(int)
     flaeche_gewaehlt = Signal(list)       # [x, y, z] des Klickpunkts im „Fläche wählen“-Modus
     geladen = Signal(int)
+    ansicht_gewaehlt = Signal(str)        # Ansichtswürfel/Ansichtsknopf: vorne | hinten | links | rechts | oben | unten | iso | einpassen
     webgl_status = Signal(bool, str)
+    vergleich_geladen = Signal(int)       # Vergleichsversion geladen (Dreiecke)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -132,6 +145,9 @@ class Ansicht3D(QWidget):
         self._waehlen = False
         self._marken: list = []
         self._ansicht = None
+        self._kamera_behalten = False
+        self._vergleich: dict = {"glb": None, "art": "aus", "teil": 0.5, "namen": ("", "")}
+        self._kollision = False
         self._stapel = QStackedLayout(self)
         self._stapel.setContentsMargins(0, 0, 0, 0)
         self._stapel.setStackingMode(QStackedLayout.StackAll)
@@ -155,6 +171,8 @@ class Ansicht3D(QWidget):
         from PySide6.QtWebEngineWidgets import QWebEngineView
 
         self._ansicht = QWebEngineView(self)
+        self._ansicht.setContextMenuPolicy(Qt.NoContextMenu)            # kein englisches Browser-Menü; rechte Taste dreht/verschiebt
+        self._rechte_taste = "drehen"
         s = self._ansicht.settings()
         s.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
         s.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
@@ -175,6 +193,8 @@ class Ansicht3D(QWidget):
         self._br.sig_kein_webgl.connect(lambda: self._kein_webgl("WebGL ist auf diesem Rechner nicht verfügbar."))
         self._br.sig_gewaehlt.connect(self.markierung_gewaehlt)
         self._br.sig_flaeche.connect(self._js_flaeche)
+        self._br.sig_ansicht.connect(self.ansicht_gewaehlt)
+        self._br.sig_vergleich.connect(self.vergleich_geladen)
         self._kanal = QWebChannel(self._ansicht.page())
         self._kanal.registerObject("bruecke", self._br)
         self._ansicht.page().setWebChannel(self._kanal)
@@ -205,6 +225,7 @@ class Ansicht3D(QWidget):
         self._webgl = True
         self.webgl_status.emit(True, "WebGL aktiv")
         self._fallback.hide()
+        self._js(f"viewer.rechteTaste({json.dumps(self._rechte_taste)})")
         for c in self._wartend:
             self._ansicht.page().runJavaScript(c)
         self._wartend.clear()
@@ -214,7 +235,8 @@ class Ansicht3D(QWidget):
     def _lade_js(self) -> str:
         self._lieferant.glb = self._glb
         self._lieferant.zaehler += 1
-        return f"viewer.laden('knet://app/modell.glb?v={self._lieferant.zaehler}')"
+        behalten = "true" if self._kamera_behalten else "false"
+        return f"viewer.laden('knet://app/modell.glb?v={self._lieferant.zaehler}', {behalten})"
 
     def _js_markiert(self, text: str):
         try:
@@ -235,8 +257,10 @@ class Ansicht3D(QWidget):
         self._zeige_fallback(grund)
 
     # ---------- Öffentliche Methoden ----------
-    def laden(self, glb_pfad, vorschau_png=None):
-        """Lädt ein GLB. vorschau_png wird gezeigt, falls WebGL fehlt."""
+    def laden(self, glb_pfad, vorschau_png=None, kamera_behalten=False):
+        """Lädt ein GLB. vorschau_png wird gezeigt, falls WebGL fehlt.
+        kamera_behalten: Blickrichtung beibehalten (Versionen vergleichen – Drehungen bleiben sichtbar)."""
+        self._kamera_behalten = bool(kamera_behalten)
         self._glb = Path(glb_pfad) if glb_pfad else None
         self._vorschau = Path(vorschau_png) if vorschau_png else None
         if self._webgl is False:
@@ -253,6 +277,7 @@ class Ansicht3D(QWidget):
 
     def leeren(self):
         self._glb = None
+        self._vergleich.update(glb=None, art="aus")
         self._js("viewer.leeren()")
 
     def modus(self, name: str):
@@ -283,11 +308,68 @@ class Ansicht3D(QWidget):
     def kamera_setzen(self, pos, ziel):
         self._js(f"viewer.kamera({json.dumps(list(pos))},{json.dumps(list(ziel))})")
 
+    def ansicht_setzen(self, name: str):
+        """Ansicht von vorne, hinten, links, rechts, oben, unten oder iso (wie der Ansichtswürfel)."""
+        self._js(f"viewer.ansicht({json.dumps(name)})")
+
+    def einpassen(self):
+        self._js("viewer.einpassen()")
+
+    def rechte_taste(self, modus: str):
+        """„drehen“ oder „verschieben“: Belegung der rechten Maustaste im Viewer."""
+        self._rechte_taste = "verschieben" if modus == "verschieben" else "drehen"
+        self._js(f"viewer.rechteTaste({json.dumps(self._rechte_taste)})")
+
     def rts_kamera(self):
         self._js("viewer.rts()")
 
     def masstab(self, an: bool):
         self._js(f"viewer.masstab({'true' if an else 'false'})")
+
+    # ---------- Versionen vergleichen (zwei Ausschnitte im selben Canvas, eine gemeinsame Kamera) ----------
+    def vergleich_laden(self, glb_pfad, name_links: str, name_rechts: str):
+        """Lädt eine zweite Version zum Vergleich. Die Kamera bleibt stehen; beide Seiten drehen sich immer gemeinsam."""
+        glb = Path(glb_pfad) if glb_pfad else None
+        gleich = glb is not None and glb == self._vergleich["glb"] and (name_links, name_rechts) == self._vergleich["namen"]
+        self._vergleich.update(glb=glb, namen=(name_links, name_rechts))
+        if self._ansicht is None or glb is None or not glb.is_file():
+            return False
+        if gleich:                    # schon geladen: nicht neu laden (die Kamera bleibt ohnehin stehen)
+            return True
+        self._lieferant.glb_vergleich = glb
+        self._lieferant.zaehler += 1
+        self._js(f"viewer.vergleichLaden('knet://app/vergleich.glb?v={self._lieferant.zaehler}', "
+                 f"{json.dumps(name_links)}, {json.dumps(name_rechts)})")
+        return True
+
+    def vergleich_art(self, art: str):
+        """„nebeneinander“, „wischen“ oder „aus“."""
+        self._vergleich["art"] = art if art in ("nebeneinander", "wischen") else "aus"
+        self._js(f"viewer.vergleichArt({json.dumps(self._vergleich['art'])})")
+
+    def vergleich_teilung(self, anteil: float):
+        """Wischregler: 0 … 1, Anteil der linken (gezeigten) Version."""
+        self._vergleich["teil"] = max(0.02, min(0.98, float(anteil)))
+        self._js(f"viewer.vergleichTeilung({self._vergleich['teil']})")
+
+    def vergleich_beenden(self):
+        self._vergleich.update(glb=None, art="aus")
+        self._js("viewer.vergleichEntfernen()")
+
+    def vergleich_zustand(self) -> dict:
+        return dict(self._vergleich)
+
+    def kollision_zeigen(self, an: bool):
+        """Kollisionskörper als Drahtgitter einblenden (sonst unsichtbar)."""
+        self._kollision = bool(an)
+        self._js(f"viewer.kollisionZeigen({'true' if an else 'false'})")
+
+    def js_wert(self, code: str, rueck):
+        """Wertet einen JS-Ausdruck aus (für Tests und Diagnose); rueck(wert) kommt asynchron."""
+        if self._ansicht is None or not self._bereit:
+            return False
+        self._ansicht.page().runJavaScript(code, rueck)
+        return True
 
     def bild_speichern(self, ziel: Path, fertig=None):
         """Speichert den aktuellen Bildausschnitt als PNG."""

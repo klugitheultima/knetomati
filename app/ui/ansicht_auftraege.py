@@ -8,33 +8,45 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLa
                                QProgressBar, QScrollArea, QTextBrowser, QVBoxLayout, QWidget)
 
 from app import kern
-from app.theme import FARBEN, status_klasse
+from app.theme import FARBEN, GROESSE, STATUS, etikett_stil, status_art, status_klasse
 from app.ui.bausteine import h2, h3, karte, knopf, label, textfeld, zeile
 from app.ui.deko import STILE, Flaeche, alpha, organisch
 from app.ui.dialoge import NeuerAuftragDialog, _Dialog
 from app.ui.jobanzeige import AKTIV
-from app.ui.panel_stil import BildFeld
+from app.ui.panel_stil import BildFeld, Hinweiskarte
+from app.ui import hovercard
 
 MIME = "application/x-knetomati-auftrag"
 
 # (Name, Status beim Ablegen, angezeigte Status, Erklärung in einer Zeile)
 SPALTEN = [
-    ("Eingang", "eingang", ("eingang", "zurueck"), "Neu oder zurückgegeben – noch nichts passiert. Prüfen und freigeben."),
+    ("Eingang", "eingang", ("eingang",), "Neu angelegt – noch nichts passiert. Prüfen und freigeben."),
+    ("Bei der KI", "zurueck", ("zurueck",),
+     "Du hast nachbessern lassen – deine KI-Session arbeitet daran. Sag ihr: „Prüf den Auftrag …“"),
     ("Freigegeben", "freigegeben", ("freigegeben",), "Darf loslegen – das Programm startet es selbst, sobald die Grafikkarte frei ist."),
     ("In Arbeit", "in_arbeit", ("in_arbeit",), "Wird gerade geknetet. Das setzt nur das Programm, nicht du."),
     ("Wartet auf dich", "abnahme", ("abnahme",), "Ergebnis ist fertig und wartet auf dein Urteil."),
     ("Bereitgestellt", "bereitgestellt", ("bereitgestellt",),
      "Fertig und abgenommen; liegt zum Abholen bereit bzw. bei Schnelltests: fertig gespeichert."),
 ]
-STATUS_NAME = {"eingang": "Eingang", "zurueck": "Eingang (zurück)", "freigegeben": "Freigegeben", "in_arbeit": "In Arbeit",
+STATUS_NAME = {"eingang": "Eingang", "zurueck": "Bei der KI", "freigegeben": "Freigegeben", "in_arbeit": "In Arbeit",
                "abnahme": "Wartet auf dich", "bereitgestellt": "Bereitgestellt", "verworfen": "Verworfen"}
+# Wohin eine Karte von Hand gezogen werden darf (alles andere geht nur über die Knöpfe/das Programm).
+# „In Arbeit“ setzt nur das Programm; „Wartet auf dich“/„Bereitgestellt“ entstehen durch Kneten bzw. Abnehmen.
+ERLAUBT = {
+    "eingang": ("zurueck", "freigegeben"),
+    "zurueck": ("eingang", "freigegeben"),
+    "freigegeben": ("eingang",),
+    "abnahme": ("zurueck",),            # = nachbessern lassen
+    "bereitgestellt": ("abnahme",),     # = Abnahme zurücknehmen
+}
 WEG_TEXT = {"ki": "KI", "skript": "Skript", "hand": "Hand", "fremd": "Fremd"}
 
 
 MD_CSS = """
-body { color: #e9e6ff; font-size: 13px; }
-h1 { color: #ffffff; font-size: 20px; }
-h2 { color: #00f0ff; font-size: 12px; letter-spacing: 2px; }
+body { color: #f6f2ff; font-size: 15px; }
+h1 { color: #ffffff; font-size: 24px; }
+h2 { color: #ffb066; font-size: 17px; }
 a { color: #ff8a2a; }
 code { color: #ffb066; font-family: "DejaVu Sans Mono"; }
 td { padding: 3px 14px 3px 0; }
@@ -182,7 +194,7 @@ class Steckbrief(QWidget):
             self.werte[k] = w
             self.raster.addWidget(w, i, 1)
         r.addLayout(self.raster)
-        r.addWidget(label("ANWEISUNG", "klein"))
+        r.addWidget(label("Anweisung", "h3"))
         self.anweisung = label("", None, wort=True)
         self.anweisung.setProperty("rolle", "zitat")
         self.anweisung.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -195,7 +207,7 @@ class Steckbrief(QWidget):
     def zeige(self, d: dict, bild):
         self.bild.setze_bild(bild)
         self.status.setText(d["status"])
-        self.status.setStyleSheet(f"background: {d['farbe']}; color: #ffffff; padding: 3px 12px; border-radius: 11px; font-weight: 700;")
+        self.status.setStyleSheet(etikett_stil(d["farbe"]) + "font-size: 14px; padding: 3px 12px; border-radius: 11px;")
         self.weg.setText(d["weg"])
         self.weg.setProperty("art", {v: k for k, v in WEG_LANG.items()}.get(d["weg"], ""))
         self.weg.style().unpolish(self.weg)
@@ -244,12 +256,21 @@ class _Karte(QFrame):
     doppelt = Signal()
     menue = Signal(QPoint)
 
-    def __init__(self, auftrag_id: str, ziehbar=True):
+    def __init__(self, auftrag_id: str, ziehbar=True, status: str = ""):
         super().__init__()
         self.auftrag_id = auftrag_id
+        self.status = status
         self._ziehbar = ziehbar
         self._start = None
         self._gezogen = False
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        lay = self.layout()
+        if lay is not None and lay.hasHeightForWidth():            # umbrochene Titel nicht abschneiden
+            h = lay.heightForWidth(self.width())
+            if h > 0 and abs(h - self.minimumHeight()) > 1:
+                self.setMinimumHeight(h)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -263,7 +284,7 @@ class _Karte(QFrame):
             return
         self._gezogen = True
         md = QMimeData()
-        md.setData(MIME, self.auftrag_id.encode("utf-8"))
+        md.setData(MIME, f"{self.auftrag_id}\n{self.status}".encode("utf-8"))
         d = QDrag(self)
         d.setMimeData(md)
         pm = self.grab()
@@ -294,24 +315,33 @@ class _Spalte(Flaeche):
     def __init__(self, name: str, ziel: str, erklaerung: str):
         super().__init__("spalte")
         self.ziel = ziel
+        self.farbe = QColor(STATUS[status_art(ziel)]["farbe"])
         self._drueber = False
         self.setAcceptDrops(True)
-        self.setMinimumWidth(170)
+        self.setMinimumWidth(150)
         self.setMinimumHeight(250)
         l = QVBoxLayout(self)
         l.setContentsMargins(10, 10, 10, 14)
         l.setSpacing(6)
         kopf = QHBoxLayout()
         kopf.setSpacing(6)
-        self.kopf = label(name, "abschnitt")
-        self.kopf.setStyleSheet("margin-top: 0px;")
-        self.zahl = label("0", "plakette")
-        self.zahl.setFixedHeight(16)
+        sym = STATUS[status_art(ziel)]["symbol"]
+        self.kopf = label(f"{sym} {name}", "abschnitt")
+        self.kopf.setStyleSheet(f"margin-top: 0px; color: {self.farbe.lighter(115).name()};")
+        hovercard.karte(self.kopf, name, erklaerung)
+        self.zahl = label("0", None)
+        self.zahl.setAlignment(Qt.AlignCenter)
+        self.zahl.setMinimumWidth(24)
+        self.zahl.setFixedHeight(20)
+        c = self.farbe
+        self.zahl.setStyleSheet(f"background: {c.name()}; color: {FARBEN['auf_akzent']}; border-radius: 10px; font-weight: 800;"
+                                f"font-size: {GROESSE['mini']}px; padding: 0 6px;")
         kopf.addWidget(self.kopf)
-        kopf.addWidget(self.zahl)
         kopf.addStretch(1)
+        kopf.addWidget(self.zahl)
         l.addLayout(kopf)
-        self.erklaerung = label(erklaerung, "klein", wort=True)
+        self.erklaerung = label(erklaerung, "klein", wort=True)       # steht jetzt in der Hover-Karte am Spaltenkopf
+        self.erklaerung.hide()
         l.addWidget(self.erklaerung)
         self.inhalt = QVBoxLayout()
         self.inhalt.setSpacing(7)
@@ -320,6 +350,12 @@ class _Spalte(Flaeche):
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        p0 = QPainter(self)                                     # Statusfarbe als leuchtende Kante oben
+        p0.setRenderHint(QPainter.Antialiasing)
+        for b_, a_ in ((6, 0.12), (2.5, 0.9)):
+            p0.setPen(QPen(alpha(self.farbe, a_), b_, Qt.SolidLine, Qt.RoundCap))
+            p0.drawLine(QPointF(24, 2.5), QPointF(min(self.width() - 24, 110), 2.5))
+        p0.end()
         if self._drueber:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing)
@@ -329,15 +365,27 @@ class _Spalte(Flaeche):
             p.setPen(QPen(alpha(FARBEN["cyan"], 0.9), 2))
             p.drawPath(pfad)
 
+    def _darf(self, e) -> bool:
+        """Nur Spalten, in die die gezogene Karte wirklich darf, nehmen sie an (sonst Verbots-Zeiger)."""
+        if not e.mimeData().hasFormat(MIME):
+            return False
+        teile = bytes(e.mimeData().data(MIME)).decode("utf-8").split("\n")
+        status = teile[1] if len(teile) > 1 else ""
+        return self.ziel in ERLAUBT.get(status, ())
+
     def dragEnterEvent(self, e):
-        if e.mimeData().hasFormat(MIME):
+        if self._darf(e):
             e.acceptProposedAction()
             self._drueber = True
             self.update()
+        else:
+            e.ignore()
 
     def dragMoveEvent(self, e):
-        if e.mimeData().hasFormat(MIME):
+        if self._darf(e):
             e.acceptProposedAction()
+        else:
+            e.ignore()
 
     def dragLeaveEvent(self, e):
         self._drueber = False
@@ -346,9 +394,9 @@ class _Spalte(Flaeche):
     def dropEvent(self, e):
         self._drueber = False
         self.update()
-        if e.mimeData().hasFormat(MIME):
+        if self._darf(e):
             e.acceptProposedAction()
-            self.abgelegt.emit(bytes(e.mimeData().data(MIME)).decode("utf-8"), self.ziel)
+            self.abgelegt.emit(bytes(e.mimeData().data(MIME)).decode("utf-8").split("\n")[0], self.ziel)
 
 
 class _BearbeitenDialog(_Dialog):
@@ -378,17 +426,17 @@ class AuftraegeAnsicht(QWidget):
         self._karten: dict[str, _Karte] = {}
         l = QVBoxLayout(self)
         l.setContentsMargins(14, 14, 14, 14)
-        self.titel = h2("Aufträge")
+        self.titel = label("Aufträge", "h1")
         self.suche = QLineEdit()
         self.suche.setPlaceholderText("Suchen …")
         self.suche.setFixedWidth(200)
         self.suche.textChanged.connect(self.neu)
         self.b_neu = knopf("+ Neuer Auftrag", "primaer", self._neu)
         l.addWidget(zeile(self.titel, "|", self.suche, self.b_neu))
-        l.addWidget(label("Jede Karte ist ein Auftrag. Zieh sie mit der Maus in eine andere Spalte oder klick sie mit der rechten Maustaste an "
-                          "(z. B. „Zurück zur Bearbeitung“). Nur „In Arbeit“ setzt das Programm selbst.", "dim", wort=True))
+        self.hinweis = label("Karten ziehen oder rechts anklicken, um den Status zu ändern. Doppelklick öffnet das Ergebnis.", "dim", wort=True)
+        l.addWidget(self.hinweis)
         self.spalten = QHBoxLayout()
-        self.spalten.setSpacing(10)
+        self.spalten.setSpacing(8)
         l.addLayout(self.spalten)
         self.spaltenwidgets: list[_Spalte] = []
         for name, ziel, _stati, erkl in SPALTEN:
@@ -426,18 +474,51 @@ class AuftraegeAnsicht(QWidget):
         scroll.setWidget(self.detail)
         scroll.setFrameShape(QFrame.NoFrame)
         l.addWidget(scroll, 1)
-        self.leer = label("Noch keine Aufträge. Mit „+ Neuer Auftrag“ geht es los – oder in der Werkstatt ein Bild hineinziehen.",
-                          "dim", wort=True)
+        self.leer = Hinweiskarte("📋", "Noch keine Aufträge", "Ein Auftrag sagt, was gebaut werden soll – mit Bild, Maßen und "
+                                 "Wünschen. Du kannst auch einfach ein Bild ins Fenster ziehen: dann entsteht er von selbst.",
+                                 "+ Ersten Auftrag anlegen", self._neu)
         l.addWidget(self.leer)
+        l.addStretch(0)
         kontext.daten_geaendert.connect(self.neu)
         kontext.projekt_geaendert.connect(lambda _: self.neu())
         kontext.job_ereignis.connect(lambda e: self.neu())
+        self._stand = None
+        self._wacht = QTimer(self)                       # Änderungen von außen (KI/MCP schreibt auftrag.json) sparsam nachladen
+        self._wacht.setInterval(3000)
+        self._wacht.timeout.connect(self._pruefe_aussen)
         self.neu()
+
+    def _fingerabdruck(self):
+        k = self.kontext
+        if not k.projekt:
+            return None
+        try:
+            from core.dienste import auftraege
+            dd = auftraege._dir(k.projekt)
+            if not dd.is_dir():
+                return ()
+            return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in dd.glob("*/auftrag.json")))
+        except OSError:
+            return None
+
+    def _pruefe_aussen(self):
+        if self.isVisible() and self._fingerabdruck() != self._stand:
+            self.neu()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._wacht.start()
+        self._pruefe_aussen()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self._wacht.stop()
 
     # ---------- Aufbau ----------
     def neu(self, *_):
         k = self.kontext
         self.titel.setText(f"Aufträge – {k.projekt_name()}" if k.projekt else "Aufträge")
+        self._stand = self._fingerabdruck()
         self._auftraege = kern.wert("auftraege.liste", k.projekt, standard=[]) if k.projekt else []
         such = self.suche.text().strip().lower()
         for sp in self.spaltenwidgets:
@@ -453,7 +534,7 @@ class AuftraegeAnsicht(QWidget):
                        (not such or such in (a.get("titel", "") + a.get("beschreibung", "")).lower())]
             sp.zahl.setText(str(len(treffer)))
             if not treffer:
-                sp.inhalt.addWidget(label("Hierher ziehen" if name != "In Arbeit" else "Nichts in Arbeit", "unterzeile_aus", wort=True))
+                sp.inhalt.addWidget(label({"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern"}.get(name, "Hierher ziehen"), "unterzeile_aus", wort=True))
             for a in treffer:
                 c = self._job(a, cache)
                 self._karten[a["id"]] = c
@@ -486,19 +567,21 @@ class AuftraegeAnsicht(QWidget):
         return res
 
     def _job(self, a: dict, cache: dict | None = None) -> _Karte:
-        f = _Karte(a["id"], ziehbar=True)
+        st = a.get("status", "")
+        ziehbar = bool(ERLAUBT.get(st)) and not (st == "in_arbeit")
+        f = _Karte(a["id"], ziehbar=ziehbar, status=st)
         f.setProperty("rolle", "karte2")
-        f.setCursor(Qt.OpenHandCursor)
+        f.setCursor(Qt.OpenHandCursor if ziehbar else Qt.PointingHandCursor)   # nur Ziehbares zeigt die Hand zum Greifen
         n, vorschau = self._version_von(a, cache)
         h = QHBoxLayout(f)
-        h.setContentsMargins(8, 8, 8, 8)
-        h.setSpacing(8)
+        h.setContentsMargins(7, 7, 7, 7)
+        h.setSpacing(7)
         if vorschau is not None:
             bild = label("", "kachelbild")
             pm = QPixmap(str(vorschau))
-            bild.setFixedSize(46, 46)
+            bild.setFixedSize(48, 48)
             bild.setAlignment(Qt.AlignCenter)
-            bild.setPixmap(pm.scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            bild.setPixmap(pm.scaled(44, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             bild.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             h.addWidget(bild, 0, Qt.AlignTop)
         v = QVBoxLayout()
@@ -510,11 +593,11 @@ class AuftraegeAnsicht(QWidget):
         meta.setSpacing(6)
         m = label(WEG_TEXT.get(a.get("weg", ""), a.get("weg", "")), "etikett", art=a.get("weg", ""))
         meta.addWidget(m)
-        meta.addWidget(label(f"von: {a.get('absender', '')}", "klein"))
+        absender = label(a.get("absender", ""), "klein")
+        absender.setToolTip(f"Absender: {a.get('absender', '')}")
+        meta.addWidget(absender)
         if a.get("nacht"):
             meta.addWidget(label("🌙 Nacht", "klein"))
-        if a.get("status") == "zurueck":
-            meta.addWidget(label("↩ zurück", "warn"))
         meta.addStretch(1)
         v.addLayout(meta)
         if n is not None:
@@ -631,8 +714,6 @@ class AuftraegeAnsicht(QWidget):
         if alt == "in_arbeit" and self._laeuft(a):
             k.meldung.emit("Dieser Auftrag wird gerade geknetet – warte, bis er fertig ist.")
             return False
-        if ziel == "eingang":
-            ziel = "zurueck" if alt in ("abnahme", "bereitgestellt", "in_arbeit") else "eingang"
         if ziel == alt:
             return False
         n_abg = self._abgenommene_version(a) if (a.get("bereich") and a.get("modell")) else None

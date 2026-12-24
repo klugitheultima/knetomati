@@ -113,6 +113,22 @@ def bereich_anlegen(projekt_id: str, name: str) -> str:
     return bid
 
 
+def bereich_lade(projekt_id: str, bereich_id: str) -> dict:
+    p = _bereich_dir(projekt_id, bereich_id) / "bereich.json"
+    if not p.is_file():
+        raise FileNotFoundError(f"Bereich nicht gefunden: {bereich_id}")
+    return d.json_lesen(p)
+
+
+def bereich_speichern(projekt_id: str, bereich_id: str, aenderungen: dict) -> dict:
+    """Felder in bereich.json ergänzen/ändern (z. B. „baugruppen“: Exportregeln für alle Modelle des Bereichs)."""
+    p = _bereich_dir(projekt_id, bereich_id) / "bereich.json"
+    bj = bereich_lade(projekt_id, bereich_id)
+    bj.update(aenderungen)
+    d.json_schreiben(p, bj)
+    return bj
+
+
 def modell_anlegen(projekt_id: str, bereich_id: str, name: str) -> str:
     bd = _bereich_dir(projekt_id, bereich_id)
     if not bd.is_dir():

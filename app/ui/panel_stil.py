@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QVBoxLayout, QWidget)
 
-from app.theme import FARBEN
+from app.theme import FARBEN, GROESSE, etikett_stil
 from app.ui.bausteine import knopf, label, rahmen
 from app.ui.deko import CYAN, MAGENTA, ORANGE, alpha, glow, organisch
 
@@ -45,12 +45,12 @@ class _Nummer(QWidget):
     def __init__(self, text: str):
         super().__init__()
         self.text = text
-        self.setFixedSize(26, 26)
+        self.setFixedSize(28, 28)
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(1.5, 1.5, 23, 23)
+        r = QRectF(1.5, 1.5, 25, 25)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
         g.setColorAt(0, QColor("#ffa648"))
         g.setColorAt(1, QColor("#ff6a1e"))
@@ -99,11 +99,137 @@ class Abschnitt(QWidget):
         return w
 
 
+class _FaltKopf(QAbstractButton):
+    """Klickbare Kopfzeile eines einklappbaren Abschnitts: Nummer, Titel, kurze Zusammenfassung, Pfeil."""
+
+    def __init__(self, nr: str, titel: str):
+        super().__init__()
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        l = QHBoxLayout(self)
+        l.setContentsMargins(2, 4, 8, 4)
+        l.setSpacing(8)
+        if nr:
+            l.addWidget(self._durch(_Nummer(nr)), 0, Qt.AlignVCenter)
+        self.titel = self._durch(label(titel, "abschnitt"))
+        self.titel.setStyleSheet("margin-top: 0px;")
+        l.addWidget(self.titel)
+        self.summe = self._durch(label("", "klein"))
+        self.summe.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.summe.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # lange Kurztexte schneiden ab statt das Panel zu weiten
+        l.addWidget(self.summe, 1)
+        self.pfeil = self._durch(label("▾", "dim"))
+        l.addWidget(self.pfeil)
+        self.toggled.connect(lambda an: self.pfeil.setText("▾" if an else "▸"))
+
+    @staticmethod
+    def _durch(w):
+        w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        return w
+
+    def sizeHint(self):
+        return QSize(100, 34)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.underMouse():
+            p.fillPath(organisch(QRectF(self.rect()).adjusted(0, 1, 0, -1), 10, 3, 10, 3), alpha(CYAN, 0.08))
+        p.setPen(QPen(alpha(CYAN, 0.35 if self.underMouse() else 0.16), 1))
+        p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+
+
+class FaltAbschnitt(QWidget):
+    """Nummerierter, einklappbarer Abschnitt eines Seitenpanels. ``add()`` füllt den Inhalt, ``setze_zusammenfassung()``
+    zeigt rechts in der Kopfzeile einen Kurztext (auch wenn zugeklappt)."""
+
+    def __init__(self, nr: str, titel: str, erklaerung: str = "", offen=True):
+        super().__init__()
+        l = QVBoxLayout(self)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(4)
+        self.kopf = _FaltKopf(nr, titel)
+        self.titel = self.kopf.titel
+        l.addWidget(self.kopf)
+        self.rumpf = QWidget()
+        rl = QVBoxLayout(self.rumpf)
+        rl.setContentsMargins(0, 2, 0, 4)
+        rl.setSpacing(6)
+        self.erklaerung = label(erklaerung, "unterzeile", wort=True)
+        self.erklaerung.setVisible(bool(erklaerung))
+        rl.addWidget(self.erklaerung)
+        self.inhalt = QVBoxLayout()
+        self.inhalt.setSpacing(6)
+        self.inhalt.setContentsMargins(0, 0, 0, 0)
+        rl.addLayout(self.inhalt)
+        l.addWidget(self.rumpf)
+        self.kopf.toggled.connect(self.rumpf.setVisible)
+        self.kopf.setChecked(offen)
+        self.rumpf.setVisible(offen)
+
+    def add(self, w):
+        if isinstance(w, QWidget):
+            self.inhalt.addWidget(w)
+        else:
+            self.inhalt.addLayout(w)
+        return w
+
+    def setze_zusammenfassung(self, text: str):
+        self.kopf.summe.setText(text)
+
+    def ist_offen(self) -> bool:
+        return self.kopf.isChecked()
+
+    def setze_offen(self, an: bool):
+        self.kopf.setChecked(an)
+
+
+class Einklappbar(QWidget):
+    """Kopfzeile mit Pfeil; ein Klick klappt den Inhalt (``self.inhalt``) auf oder zu. Standardmäßig zu."""
+
+    def __init__(self, titel: str, offen=False):
+        super().__init__()
+        self._titel = titel
+        l = QVBoxLayout(self)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(6)
+        self.kopf = QPushButton()
+        self.kopf.setProperty("rolle", "falter")
+        self.kopf.setCheckable(True)
+        self.kopf.setCursor(Qt.PointingHandCursor)
+        self.kopf.toggled.connect(self._umschalten)
+        l.addWidget(self.kopf)
+        self.rumpf = QWidget()
+        self.inhalt = QVBoxLayout(self.rumpf)
+        self.inhalt.setContentsMargins(0, 0, 0, 0)
+        self.inhalt.setSpacing(6)
+        l.addWidget(self.rumpf)
+        self.kopf.setChecked(offen)
+        self._umschalten(offen)
+
+    def _umschalten(self, an: bool):
+        self.kopf.setText(("▾  " if an else "▸  ") + self._titel)
+        self.rumpf.setVisible(an)
+
+    def add(self, w):
+        self.inhalt.addWidget(w) if isinstance(w, QWidget) else self.inhalt.addLayout(w)
+        return w
+
+    def ist_offen(self) -> bool:
+        return self.kopf.isChecked()
+
+    def setze_offen(self, an: bool):
+        self.kopf.setChecked(an)
+
+
 def leeren(layout):
     """Entfernt alle Widgets/Unterlayouts aus einem Layout."""
     while layout.count():
         it = layout.takeAt(0)
         if it.widget():
+            it.widget().hide()            # sofort weg – deleteLater greift erst später
             it.widget().deleteLater()
         elif it.layout():
             leeren(it.layout())
@@ -207,7 +333,7 @@ class AktionsKnopf(_FlaechenKnopf):
         self.symbol = self._durchlaessig(QLabel(symbol))
         self.symbol.setFixedWidth(24)
         self.symbol.setAlignment(Qt.AlignCenter | Qt.AlignTop)
-        self.symbol.setStyleSheet("font-size: 17px;")
+        self.symbol.setStyleSheet("font-size: 19px;")
         l.addWidget(self.symbol, 0, Qt.AlignTop)
         sp = QVBoxLayout()
         sp.setSpacing(1)
@@ -225,8 +351,8 @@ class AktionsKnopf(_FlaechenKnopf):
         if spaeter:
             self.setEnabled(False)
             self.setCursor(Qt.ForbiddenCursor)
-            self.titel.setStyleSheet(f"color: {FARBEN['schalter_aus']}; font-weight: 700;")
-            self.symbol.setStyleSheet("font-size: 17px; color: #8f89b8;")
+            self.titel.setStyleSheet(f"color: {FARBEN['aus']}; font-weight: 700;")
+            self.symbol.setStyleSheet(f"font-size: 19px; color: {FARBEN['aus']};")
         if klick:
             self.clicked.connect(klick)
 
@@ -244,8 +370,8 @@ class AktionsKnopf(_FlaechenKnopf):
         an = self.isEnabled()
         hover = an and self.underMouse()
         if an:
-            p.fillPath(pfad, alpha(CYAN, 0.16) if self._unter else (alpha(CYAN, 0.10) if hover else QColor(31, 25, 70, 175)))
-            p.setPen(QPen(QColor(FARBEN["cyan"]) if hover else QColor(FARBEN["line"]), 1.2))
+            p.fillPath(pfad, alpha(CYAN, 0.18) if self._unter else (alpha(CYAN, 0.11) if hover else QColor(48, 36, 88, 190)))
+            p.setPen(QPen(QColor(FARBEN["cyan"]) if hover else QColor("#54448f"), 1.2))
         else:
             p.fillPath(pfad, QColor(23, 18, 51, 70))
             pen = QPen(QColor("#3a3470"), 1)
@@ -264,7 +390,7 @@ class GrosserKnopf(_FlaechenKnopf):
         super().__init__()
         self.ton = ton
         l = QVBoxLayout(self)
-        l.setContentsMargins(16, 8, 16, 9)
+        l.setContentsMargins(14, 8, 12, 9)
         l.setSpacing(0)
         self.titel = self._durchlaessig(label(titel, None, wort=True))
         self.untertext = self._durchlaessig(label(unter, None, wort=True))
@@ -272,10 +398,11 @@ class GrosserKnopf(_FlaechenKnopf):
             fg, fg2 = FARBEN["auf_akzent"], "#3a1c04"
         else:
             fg, fg2 = "#ffffff", FARBEN["dim"]
-        self.titel.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {fg};")
-        self.untertext.setStyleSheet(f"font-size: 11px; color: {fg2};")
+        self.titel.setStyleSheet(f"font-size: {GROESSE['gross' if ton == 'primaer' else 'text']}px; font-weight: 800; color: {fg};")
+        self.untertext.setStyleSheet(f"font-size: {GROESSE['klein']}px; color: {fg2};")
         l.addWidget(self.titel)
         l.addWidget(self.untertext)
+        self.untertext.setVisible(bool(unter))
         if ton == "primaer":
             self._glow = glow(self, ORANGE, 16, 0.45)
         if klick:
@@ -284,6 +411,7 @@ class GrosserKnopf(_FlaechenKnopf):
     def setze_text(self, titel: str, unter: str):
         self.titel.setText(titel)
         self.untertext.setText(unter)
+        self.untertext.setVisible(bool(unter))
 
     def setEnabled(self, an: bool):
         super().setEnabled(an)
@@ -315,6 +443,140 @@ class GrosserKnopf(_FlaechenKnopf):
             p.setPen(QPen(alpha(farbe, 0.95 if hover else 0.55), 1.3))
         p.setBrush(Qt.NoBrush)
         p.drawPath(pfad)
+
+
+# ---------------------------------------------------------------------------------------------- Kacheln + Schublade (3D-Ansicht)
+class HauptKachel(_FlaechenKnopf):
+    """Große Bereichs-Kachel (rechte Spalte der 3D-Ansicht): Nummer, Titel, eine Kurzinfo (``setze_info``), Pfeil.
+    Ein Klick öffnet die Schublade dieses Bereichs; die offene Kachel ist orange umrandet (``setze_gewaehlt``)."""
+
+    ECKEN = (18, 6, 18, 6)
+
+    def __init__(self, nr: str, titel: str, info: str = "", klick=None):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumHeight(78)
+        l = QHBoxLayout(self)
+        l.setContentsMargins(14, 12, 12, 12)
+        l.setSpacing(12)
+        self.nummer = self._durchlaessig(_Nummer(nr))
+        l.addWidget(self.nummer, 0, Qt.AlignTop)
+        sp = QVBoxLayout()
+        sp.setSpacing(3)
+        self.titel = self._durchlaessig(label(titel, None))
+        self.titel.setStyleSheet(f"font-size: {GROESSE['gross']}px; font-weight: 800; color: #ffffff;")
+        sp.addWidget(self.titel)
+        self.info = self._durchlaessig(label(info, None, wort=True))
+        self.info.setStyleSheet(f"font-size: {GROESSE['basis']}px; color: {FARBEN['dim']};")
+        sp.addWidget(self.info)
+        l.addLayout(sp, 1)
+        self.pfeil = self._durchlaessig(label("›", None))
+        self.pfeil.setStyleSheet(f"font-size: 26px; font-weight: 700; color: {FARBEN['dim']};")
+        l.addWidget(self.pfeil, 0, Qt.AlignVCenter)
+        if klick:
+            self.clicked.connect(klick)
+
+    def setze_info(self, text: str, ton: str | None = None):
+        """Kurzinfo unter dem Titel; ton „warn“ färbt sie gelb (z. B. offene Hinweise)."""
+        self.info.setText(text)
+        farbe = FARBEN["warn"] if ton == "warn" else FARBEN["dim"]
+        self.info.setStyleSheet(f"font-size: {GROESSE['basis']}px; color: {farbe};")
+
+    def setze_gewaehlt(self, an: bool):
+        super().setze_gewaehlt(an)
+        self.pfeil.setText("‹" if an else "›")
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        pfad = organisch(r, *self.ECKEN)
+        hover = self.isEnabled() and self.underMouse()
+        if self.gewaehlt:
+            p.fillPath(pfad, alpha(ORANGE, 0.16))
+            p.setPen(QPen(QColor(FARBEN["accent"]), 2))
+        else:
+            p.fillPath(pfad, alpha(CYAN, 0.16) if self._unter else (alpha(CYAN, 0.10) if hover else QColor(48, 36, 88, 190)))
+            p.setPen(QPen(QColor(FARBEN["cyan"]) if hover else QColor("#54448f"), 1.3))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(pfad)
+
+
+class Schublade(QWidget):
+    """Breite Bearbeitungs-Schublade neben der 3D-Bühne: Kopf (Nummer, großer Titel, Unterzeile, Schließen) und je Bereich
+    eine eigene, scrollbare Seite. ``seite(schluessel, …)`` legt eine Seite an und gibt ihr Layout zurück."""
+
+    geschlossen = Signal()
+
+    def __init__(self):
+        super().__init__()
+        aussen = QVBoxLayout(self)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        self.flaeche = rahmen("seiter", "v", 0, (8, 14, 6, 14))
+        aussen.addWidget(self.flaeche)
+        fl = self.flaeche.layout()
+        kopf = QHBoxLayout()
+        kopf.setContentsMargins(14, 2, 10, 10)
+        kopf.setSpacing(12)
+        self.nummer = _Nummer("")
+        kopf.addWidget(self.nummer, 0, Qt.AlignVCenter)
+        sp = QVBoxLayout()
+        sp.setSpacing(0)
+        self.titel = label("", "h2")
+        sp.addWidget(self.titel)
+        self.unter = label("", "unterzeile", wort=True)
+        sp.addWidget(self.unter)
+        kopf.addLayout(sp, 1)
+        self.b_zu = knopf("✕  Schließen", "leise", lambda: self.schliessen(),
+                          ("Schließen", "Klappt die Schublade wieder zu. Die 3D-Ansicht wird wieder breit."))
+        kopf.addWidget(self.b_zu, 0, Qt.AlignTop)
+        fl.addLayout(kopf)
+        fl.addWidget(trennlinie())
+        from PySide6.QtWidgets import QStackedWidget
+        self.stapel = QStackedWidget()
+        fl.addWidget(self.stapel, 1)
+        self._seiten: dict[str, tuple[QScrollArea, str, str, str]] = {}
+        self.aktuell: str | None = None
+        self.hide()
+
+    def seite(self, schluessel: str, nr: str, titel: str, unter: str = "") -> QVBoxLayout:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(16, 14, 14, 16)
+        lay.setSpacing(14)
+        scroll.setWidget(inner)
+        self.stapel.addWidget(scroll)
+        self._seiten[schluessel] = (scroll, nr, titel, unter)
+        return lay
+
+    def scroll(self, schluessel: str | None = None) -> QScrollArea | None:
+        e = self._seiten.get(schluessel or self.aktuell or "")
+        return e[0] if e else None
+
+    def zeige(self, schluessel: str):
+        scroll, nr, titel, unter = self._seiten[schluessel]
+        self.aktuell = schluessel
+        self.nummer.text = nr
+        self.nummer.update()
+        self.titel.setText(titel)
+        self.unter.setText(unter)
+        self.unter.setVisible(bool(unter))
+        self.stapel.setCurrentWidget(scroll)
+        self.show()
+
+    def schliessen(self):
+        if self.aktuell is None and self.isHidden():
+            return
+        self.aktuell = None
+        self.hide()
+        self.geschlossen.emit()
+
+    def ist_offen(self, schluessel: str | None = None) -> bool:
+        return not self.isHidden() and (schluessel is None or self.aktuell == schluessel)
 
 
 # ---------------------------------------------------------------------------------------------- Prüfliste
@@ -425,7 +687,7 @@ class Kachel(_FlaechenKnopf):
         if status:
             st = self._durchlaessig(label(status, "statusetikett"))
             if farbe:
-                st.setStyleSheet(f"background: {farbe};")
+                st.setStyleSheet(etikett_stil(farbe))
             l.addWidget(st, 0, Qt.AlignLeft)
         self.setFixedHeight(self.sizeHint().height())
 
@@ -435,11 +697,11 @@ class Kachel(_FlaechenKnopf):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         pfad = organisch(r, *self.ECKEN)
         hover = self.underMouse()
-        p.fillPath(pfad, alpha(ORANGE, 0.14) if self.gewaehlt else (alpha(CYAN, 0.10) if hover else QColor(23, 18, 51, 170)))
+        p.fillPath(pfad, alpha(ORANGE, 0.16) if self.gewaehlt else (alpha(ORANGE, 0.08) if hover else QColor(37, 26, 66, 190)))
         if self.gewaehlt:
             p.setPen(QPen(alpha(ORANGE, 1.0), 2.6))
         else:
-            p.setPen(QPen(alpha(ORANGE if hover else CYAN, 0.9 if hover else 0.35), 1.4 if hover else 1.1))
+            p.setPen(QPen(alpha(ORANGE if hover else QColor("#8170c8"), 0.95 if hover else 0.45), 1.6 if hover else 1.1))
         p.setBrush(Qt.NoBrush)
         p.drawPath(pfad)
 
@@ -480,7 +742,7 @@ class BildFeld(QWidget):
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         pfad = organisch(r, *self.ecken)
         g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, QColor("#0d0b24"))
+        g.setColorAt(0, QColor("#1a1232"))
         g.setColorAt(1, QColor(FARBEN["bild_dunkel"]))
         p.fillPath(pfad, g)
         p.save()
@@ -511,12 +773,12 @@ class BildFeld(QWidget):
         p.drawPath(pfad)
         # Beschriftung als kleine Kapsel oben links
         f = QFont(self.font())
-        f.setPixelSize(10)
+        f.setPixelSize(11)
         f.setBold(True)
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
         p.setFont(f)
         br = p.fontMetrics().horizontalAdvance(self.titel) + 18
-        kap = QRectF(r.left() + 10, r.top() + 10, br, 19)
+        kap = QRectF(r.left() + 10, r.top() + 10, br, 21)
         p.setPen(QPen(alpha(self.farbe, 0.8), 1))
         p.setBrush(QColor(5, 4, 12, 215))
         p.drawPath(organisch(kap, 9, 3, 9, 3))
@@ -538,7 +800,7 @@ class AmpelChip(QFrame):
         farbe = FARBEN["ok"] if ok is True else (FARBEN["bad"] if ok is False else FARBEN["warn"])
         l.addWidget(_Punkt(farbe))
         self.text = label(punkt, "klein")
-        self.text.setStyleSheet("color: #e9e6ff; font-size: 12px;")
+        self.text.setStyleSheet(f"color: {FARBEN['text']}; font-size: {GROESSE['klein']}px;")
         l.addWidget(self.text)
         self.ok = ok
         self.setToolTip(text or punkt)
@@ -577,3 +839,99 @@ class Fortschritt(QWidget):
                 p.fillPath(pfad, QColor(255, 255, 255, 22))
                 p.setPen(QPen(alpha(CYAN, 0.22), 1))
                 p.drawPath(pfad)
+
+
+# ---------------------------------------------------------------------------------------------- Vorher/Nachher
+class VorherNachher(QWidget):
+    """Zwei Bilder übereinander mit Schieberegler: links „Vorher“ (z. B. Eingabebild), rechts „Nachher“ (Ergebnis).
+    Ziehen (oder Klicken) verschiebt die Trennlinie; Pfeiltasten gehen in 5-%-Schritten."""
+
+    def __init__(self, min_groesse=(200, 200)):
+        super().__init__()
+        self.vorher, self.nachher = QPixmap(), QPixmap()
+        self.anteil = 0.5
+        self.namen = ("Vorher", "Nachher")
+        self.setMinimumSize(*min_groesse)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setCursor(Qt.SplitHCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+
+    def setze(self, vorher, nachher, namen=("Vorher", "Nachher")):
+        self.vorher = QPixmap(str(vorher)) if vorher else QPixmap()
+        self.nachher = QPixmap(str(nachher)) if nachher else QPixmap()
+        self.namen = namen
+        self.update()
+
+    def setze_anteil(self, a: float):
+        self.anteil = max(0.0, min(1.0, a))
+        self.update()
+
+    def _ziel(self):
+        return QRectF(self.rect()).adjusted(10, 10, -10, -10)
+
+    def mousePressEvent(self, e):
+        r = self._ziel()
+        self.setze_anteil((e.position().x() - r.left()) / max(1.0, r.width()))
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() & Qt.LeftButton:
+            self.mousePressEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Left, Qt.Key_Right):
+            self.setze_anteil(self.anteil + (0.05 if e.key() == Qt.Key_Right else -0.05))
+        else:
+            super().keyPressEvent(e)
+
+    def _male_bild(self, p: QPainter, pm: QPixmap, r: QRectF):
+        if pm.isNull():
+            return
+        gr = QSize(pm.width(), pm.height()).scaled(int(r.width()), int(r.height()), Qt.KeepAspectRatio)
+        p.drawPixmap(QRectF(r.center().x() - gr.width() / 2, r.center().y() - gr.height() / 2, gr.width(), gr.height()),
+                     pm, QRectF(pm.rect()))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        r = self._ziel()
+        pfad = organisch(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 22, 6, 22, 6)
+        p.fillPath(pfad, QColor(FARBEN["bild_dunkel"]))
+        x = r.left() + r.width() * self.anteil
+        p.save()
+        p.setClipPath(pfad)
+        p.setClipRect(QRectF(r.left() - 10, r.top() - 10, x - r.left() + 10, r.height() + 20), Qt.IntersectClip)
+        self._male_bild(p, self.vorher, r)
+        p.restore()
+        p.save()
+        p.setClipPath(pfad)
+        p.setClipRect(QRectF(x, r.top() - 10, r.right() - x + 10, r.height() + 20), Qt.IntersectClip)
+        self._male_bild(p, self.nachher, r)
+        p.restore()
+        p.setPen(QPen(alpha(ORANGE, 0.85), 1.4))
+        p.drawPath(pfad)
+        # Trennlinie mit Griff
+        for b_, a_ in ((8, 0.15), (2.5, 1.0)):
+            p.setPen(QPen(alpha(QColor("#ffffff") if b_ < 5 else ORANGE, a_), b_))
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        c = QPointF(x, r.center().y())
+        p.setPen(QPen(QColor("#ffffff"), 2))
+        p.setBrush(ORANGE)
+        p.drawEllipse(c, 16, 16)
+        p.setPen(QPen(QColor(FARBEN["auf_akzent"]), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(c.x() - 4, c.y() - 5), QPointF(c.x() - 9, c.y()), QPointF(c.x() - 4, c.y() + 5)])
+        p.drawPolyline([QPointF(c.x() + 4, c.y() - 5), QPointF(c.x() + 9, c.y()), QPointF(c.x() + 4, c.y() + 5)])
+        # Beschriftungen
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        for text, links, farbe in ((self.namen[0], True, CYAN), (self.namen[1], False, ORANGE)):
+            br = p.fontMetrics().horizontalAdvance(text) + 20
+            kap = QRectF(r.left() + 6 if links else r.right() - br - 6, r.top() + 6, br, 24)
+            p.setPen(QPen(alpha(farbe, 0.9), 1))
+            p.setBrush(QColor(15, 10, 28, 225))
+            p.drawPath(organisch(kap, 10, 3, 10, 3))
+            p.setPen(farbe)
+            p.drawText(kap, Qt.AlignCenter, text)

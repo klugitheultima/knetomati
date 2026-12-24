@@ -17,7 +17,7 @@ from . import blender, gpu
 from .comfyui import (STANDARD_AUFLOESUNG, Abgebrochen, ComfyFehler, ComfyUI, ZeitgrenzeFehler, klartext_fehler,
                       naechste_stufe, rueckfall_hinweis, sonde_stufen, waehle_stufe)
 
-ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau", "materialien")
+ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau", "materialien", "baugruppe")
 GPU_WARTE_S = 5
 STANDARD_DREIECKE = 50000
 FREMD_MB = 2048
@@ -38,6 +38,16 @@ def _glb_materialien(pfad: Path) -> list[str]:
 def _dienste_datei():
     from core.dienste import _datei
     return _datei
+
+
+def _basis_felder(d: dict) -> dict:
+    """Manifest-Felder beim Nachbessern: aus welcher Version (basis_version) und welche Änderungsarten."""
+    out = {}
+    if d.get("basis_version") is not None:
+        out["basis_version"] = int(d["basis_version"])
+    if d.get("nachbessern_arten") is not None:
+        out["nachbessern_arten"] = list(d["nachbessern_arten"])
+    return out
 
 
 def _jetzt() -> str:
@@ -159,6 +169,7 @@ class Warteschlange:
                 self._aendere(job, status="fertig", meldung="Fertig", anteil=1.0, ergebnis=ergebnis, beendet=_jetzt())
             except Abgebrochen:
                 self._aendere(job, status="abgebrochen", meldung="Abgebrochen", beendet=_jetzt())
+                self._nach_abbruch(job)
             except Exception as e:
                 traceback.print_exc()
                 text = klartext_fehler(e)
@@ -197,6 +208,29 @@ class Warteschlange:
             except Exception:
                 pass
 
+    def _nach_abbruch(self, job: dict) -> None:
+        """Nach einem Abbruch: leere Versionsordner dieses Modells entfernen und den Auftrag nicht auf
+        „In Arbeit“ hängen lassen (sonst steht er ewig dort). Mit Versionen → „Wartet auf dich“, sonst „Eingang“."""
+        d = job.get("daten") or {}
+        if not (d.get("projekt") and d.get("bereich") and d.get("modell")):
+            return
+        try:
+            ds = _dienste()
+            vroot = ds.projekte.modell_pfad(d["projekt"], d["bereich"], d["modell"]) / "versionen"
+            for vd in sorted(vroot.glob("v*")) if vroot.is_dir() else []:
+                if vd.is_dir() and not any(p.is_file() for p in vd.rglob("*")):
+                    shutil.rmtree(vd, ignore_errors=True)   # nur ganz leere Ordner (keine Datei darin)
+            with self._sperre:
+                weitere = any(j is not job and j["status"] in ("wartend", "laeuft") and
+                              (j.get("daten") or {}).get("auftrag") == d.get("auftrag") for j in self._jobs.values())
+            if d.get("auftrag") and not weitere:
+                a = ds.auftraege.lade(d["projekt"], d["auftrag"])
+                if a.get("status") == "in_arbeit":
+                    hat = any((vd / "manifest.json").is_file() for vd in vroot.glob("v*")) if vroot.is_dir() else False
+                    self._auftrag_status(job, "abnahme" if hat else "eingang", "Kneten abgebrochen")
+        except Exception as e:  # noqa: BLE001
+            self._protokoll(job, f"Aufräumen nach Abbruch: {e}")
+
     # ---------- Jobarten ----------
     def _job_reduzieren(self, job):
         d = job["daten"]
@@ -219,14 +253,56 @@ class Warteschlange:
         from core.dienste import materialien
         d = job["daten"]
         self._aendere(job, meldung="Materialien werden zugeordnet …", anteil=0.1)
+        extra = {k: d[k] for k in ("geometrie_der_version", "hinweis") if d.get(k)}   # „Nur Oberfläche“ beim Nachbessern
         erg = materialien.materialien_anwenden(d["projekt"], d["bereich"], d["modell"], int(d["version"]),
-                                               list(d["plaetze"]), d.get("optionen"))
+                                               list(d["plaetze"]), d.get("optionen"), **extra)
+        basis = _basis_felder(d)
+        ds = _dienste()
+        if basis:
+            ds.versionen.manifest_aendern(Path(erg["pfad"]), **basis)
+        out = {"version": erg["version"], "pfad": erg["pfad"], "warnungen": erg["warnungen"],
+               "plaetze": erg["plaetze"], "anteile": {z["platz"]: z["anteil"] for z in erg["zuordnung"]}}
+        if d.get("teile"):   # Baugruppe nachbessern: Farben auf dem Rumpf, danach dieselben Teile wieder anbauen
+            from core.dienste import baugruppen
+            self._aendere(job, meldung="Baugruppe wird mit denselben Teilen neu gebaut …", anteil=0.6)
+            bg = baugruppen.baugruppe_bauen(d["projekt"], d["bereich"], d["modell"], erg["version"], d["teile"],
+                                            fortschritt=self._fortschritt(job, 0.6, 1.0), oben=d.get("oben"))
+            ds.versionen.manifest_aendern(Path(bg["pfad"]), **basis, rumpf_version=erg["version"])
+            out.update({"rumpf_version": erg["version"], "version": bg["version"], "pfad": bg["pfad"], "teile": bg["teile"]})
+            self._auftrag_status(job, "abnahme", f"Version v{bg['version']} zur Abnahme bereit (Farben neu, Teile wie v{d.get('basis_version')})")
+        elif d.get("auftrag"):   # „Nur Oberfläche“ beim Nachbessern: Auftrag nicht auf „In Arbeit“ hängen lassen
+            self._auftrag_status(job, "abnahme", f"Version v{erg['version']} zur Abnahme bereit (nur Farben neu)")
+        try:   # Modellstatus im Baum mitziehen
+            ds.projekte.modell_speichern(d["projekt"], d["bereich"], d["modell"], {"status": "abnahme"})
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def _job_baugruppe(self, job):
+        """Baugruppe aus einer Version bauen (Trennen, Bausteine, Zusammenbauen; Blender, keine GPU) -> neue Version.
+        daten: {projekt, bereich, modell, quell_version (None = neueste), teile, auftrag?}"""
+        from core.dienste import baugruppen
+        d = job["daten"]
+        self._aendere(job, meldung="Baugruppe wird gebaut …", anteil=0.05)
+        erg = baugruppen.baugruppe_bauen(d["projekt"], d["bereich"], d["modell"], d.get("quell_version"), d["teile"],
+                                         fortschritt=self._fortschritt(job, 0.05, 1.0), oben=d.get("oben"))
+        self._auftrag_status(job, "abnahme", f"Baugruppe v{erg['version']} zur Abnahme bereit")
         try:   # Modellstatus im Baum mitziehen
             _dienste().projekte.modell_speichern(d["projekt"], d["bereich"], d["modell"], {"status": "abnahme"})
         except Exception:  # noqa: BLE001
             pass
-        return {"version": erg["version"], "pfad": erg["pfad"], "warnungen": erg["warnungen"],
-                "plaetze": erg["plaetze"], "anteile": {z["platz"]: z["anteil"] for z in erg["zuordnung"]}}
+        return erg
+
+    def _teile_der_kette(self, ds, d: dict) -> list:
+        """Teile-Spec für die Kneten-Kette: `daten["teile"]`, sonst Feld `teile` des Auftrags."""
+        if d.get("teile"):
+            return list(d["teile"])
+        if not d.get("auftrag"):
+            return []
+        try:
+            return list(ds.auftraege.lade(d["projekt"], d["auftrag"]).get("teile") or [])
+        except Exception:  # noqa: BLE001
+            return []
 
     def _plaetze_der_kette(self, ds, d: dict) -> list[str]:
         """Materialplätze für die Kneten-Kette: `daten["materialplaetze"]`, sonst aus dem Auftrag (Feld oder Freitext)."""
@@ -333,6 +409,20 @@ class Warteschlange:
             von, bis = i / varianten, (i + 1) / varianten
             ergebnisse.append(self._eine_variante(job, ds, d, bild, seed + i, aufl, ziel_tris, masse, oben, von, bis))
         self.comfy.freigeben()   # Modelle aus der GPU entladen
+        teile = self._teile_der_kette(ds, d)
+        if teile:   # Baugruppe aus der letzten Variante (Blender, keine GPU); scheitert sie, bleibt die KI-Version
+            from core.dienste import baugruppen
+            self._aendere(job, meldung="Baugruppe wird gebaut …", anteil=0.97)
+            try:
+                bg = baugruppen.baugruppe_bauen(projekt, bereich, modell, ergebnisse[-1]["version"], teile, oben=oben)
+                if _basis_felder(d):
+                    ds.versionen.manifest_aendern(Path(bg["pfad"]), **_basis_felder(d), rumpf_version=ergebnisse[-1]["version"])
+                ergebnisse.append({**ergebnisse[-1], "version": bg["version"], "pfad": bg["pfad"], "dreiecke": bg["dreiecke"],
+                                   "masse_m": bg["masse_m"], "teile": bg["teile"]})
+            except Exception as e:  # noqa: BLE001
+                self._protokoll(job, f"Baugruppe fehlgeschlagen: {type(e).__name__}: {e}")
+                ergebnisse[-1] = {**ergebnisse[-1], "hinweis": (ergebnisse[-1].get("hinweis", "") + " Baugruppe nicht gebaut: "
+                                                                 + klartext_fehler(e)).strip()}
         letzte = dict(ergebnisse[-1])
         self._auftrag_status(job, "abnahme", "Version " + ", ".join(f"v{e['version']}" for e in ergebnisse) + " zur Abnahme bereit")
         try:   # Modellstatus im Baum mitziehen
@@ -432,6 +522,7 @@ class Warteschlange:
             "rueckfall": rueckfall,
             "dateien": {"modell.glb": _sha256(vdir / "modell.glb")}, "status": "abnahme",
         }
+        manifest.update(_basis_felder(d))
         if material_felder:
             manifest.update(material_felder)
             if material_felder["materialzuordnung"].get("fehler"):   # nur der Ausfall gehört in die Hinweise, nicht jede Warnung

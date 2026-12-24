@@ -15,13 +15,63 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `version_bewerten` | Prüfliste (Budget, Maße, Lizenz) einer Version |
 | `markierung_erledigt` | Bild- (ohne `version`) oder 3D-Markierung (mit `version`) abhaken, mit Notiz |
 | `kneten` | Schnellweg: Bild + Anweisung → Modell + freigegebener Auftrag (Projekt „Schnelltests“). Optional `qualitaet` (`schnell` = 512, `gut` = 1024, Standard), `max_dreiecke`, `masse` (Liste `{was, wert, wert2, einheit, art}`), `materialplaetze` (Liste, siehe unten); sie gehen über `auftrag_freigeben` in die Einstellungen. Reicht der Grafikspeicher nicht, rechnet das Programm automatisch eine Stufe tiefer (1024 → 512) und vermerkt es im Manifest (`hinweise`, `rueckfall`) |
+| `baugruppen_wissen` | Wann zerlegen? Allgemeine Regeln + passende Modellarten zu einem Text (Stichworte), mit prozeduralen Bausteinen, abzutrennenden Teilen und Standard-Bewegungen. Nur lesen |
+| `baugruppe_bauen` | Aus einer Version (KI-Form) und einer Teileliste eine neue Version als Baugruppe bauen (Blender, keine GPU, etwa eine Minute). `nur_pruefen: true` prüft nur die Spec. Liefert Teile, Dreiecke, Maße und die Prüfliste |
+| `freilauf_pruefen` | Freilauf eines Gelenkteils: `beweglich` (Knotenpfad samt Kindern) dreht um `achse` (Punkt: Standard Knotenlage) von `von` bis `bis` in `schritt` Grad; je Stellung kleinster Abstand und Durchdringung gegen `fest` (Standard alle anderen Netze), dazu `frei`, `kleinster_abstand_m`, `schlechteste_pose`. `luft` = geforderter Mindestabstand. Nur lesen, numpy, keine GPU (`core/dienste/freilauf.py`) |
 | `lieferungen` | bereitgestellte Modelle |
+| `rundum_ansehen`, `rundum_ansicht_ausschneiden`, `rundum_als_quelle` | 360°-Fotos (Equirect, Doppel-Fischauge, `.insp`): ansehen (Equirect-Vorschau, 8 Ansichten, Fassaden-Vorschläge), perspektivische Ansichten ausschneiden (`yaw`/`pitch`/`fov`/`breite`/`hoehe`), eine Ansicht als Quelle ins Modell übernehmen (Lizenz eigen, Ausschnitt und Stitch-Parameter unter `rundum`). Siehe `core/dienste/rundum.py` |
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
 
 ## Materialplätze
 `kneten` und `auftrag_anlegen` nehmen `materialplaetze` an, z. B. `["ConcreteDark", "Concrete", "Steel", "Team", "LightWarm"]`. Das steht im Auftrag (`auftrag.json`: `materialplaetze`; `auftrag.md` unter „Vorgaben“: `- materialplaetze: A, B, C`).
 Nach dem Kneten (Anpassen, Reduzieren) ordnet das Programm jede Fläche per Farbe einem Platz zu und legt je Platz ein benanntes Material an. Team-Plätze sind umfärbbar markiert (neutrale Blankofarbe). Die Version bleibt ohne Materialien erhalten, wenn dieser Schritt scheitert; die Warnung steht im Manifest (`materialzuordnung.warnungen`). Fehlt das Feld, liest das Programm notfalls „Materialplätze A, B und C.“ aus dem Freitext.
 `modell_info` zeigt im Manifest `materialien` und `materialzuordnung` (`anteile`, `nicht_gefunden`, `umfaerbbar`, `warnungen`); `version_bewerten` hat den Punkt „Materialplätze“. Plätze, die das Modell nicht hergibt, lassen sich in der App über „Diese Fläche = …“ nachlernen.
+
+## Baugruppen (Modell aus Teilen)
+Die Bild-KI liefert einen Klumpen. Dünne, begehbare, regelmäßige Teile (Treppen, Leitern, Geländer, Rohre, Ösen) kann sie
+schlecht; bewegliche Teile (Türen, Klappen, Räder, Türme) braucht das Spiel einzeln. Darum:
+1. `baugruppen_wissen(text=<Titel + Anweisung>)` lesen und entscheiden, ob zerlegt wird.
+2. KI-Version ansehen (`modell_lesen`, `modell_info`: `masse_m`, `bbox`), Lagen und Maße der Teile ableiten.
+3. `baugruppe_bauen(projekt, bereich, modell, quell_version, teile, nur_pruefen=true)`, dann ohne `nur_pruefen`.
+4. `version_bewerten`: Punkt „Teile“ (alle da, Namen eindeutig, bewegliche mit Drehpunkt). Timo nimmt ab.
+`kneten` und `auftrag_anlegen` nehmen `teile` ebenfalls; dann baut das Programm nach dem Kneten automatisch eine zweite
+Version als Baugruppe (scheitert das, bleibt die KI-Version mit Hinweis).
+
+Nachbessern einer Baugruppe in der App: „Form / 3D“ knetet nur den KI-Rumpf neu (Seed und Stufe des Rumpfs) und baut
+die Baugruppe mit derselben `teile.json` neu; „Oberfläche & Farbe“ ordnet nur die Farben des Rumpfs neu zu und baut
+danach ebenso neu. „Teile“ knetet nicht: Der Auftrag kommt mit Art `teile` zu dir zurück. Dann `teile.json` der
+Version lesen, anpassen und `baugruppe_bauen` mit `quell_version` = Rumpf (Manifest `quell_version`) aufrufen.
+Neue Versionen tragen im Manifest `basis_version` (aus welcher Version nachgebessert wurde) und `nachbessern_arten`.
+
+Teil (Meter, Dateiachsen, Y oben, Front −Z):
+```json
+{"name": "Tuer_links", "art": "ki | prozedural | abgetrennt | anker",   // anker: leerer Knoten, "anker_art": "licht|auspuff|kamera"
+ "baustein": "wendeltreppe", "parameter": {},                 // nur prozedural (Bausteine: wendeltreppe, treppe_gerade, leiter, gelaender, podest, rohr, ringoese; Fahrzeug: rad, leuchte, fuge, sticker_flaeche, kette; Strecke siehe bausteine.md)
+ "quelle": {"art": "box", "min": [..], "max": [..]},           // nur abgetrennt: Trennregel (art box|ebene|zylinderschale|kugel|lose_teile|material|farbe)
+ "ersetzt": {"name": "KI_Treppe", "art": "zylinderschale", …}, // optional: KI-Fassung aus der KI-Form entfernen
+ "position": [x, y, z] | {"von_trennung": "KI_Treppe", "index": 0, "anker": "mitte|unten|oben", "versatz": [0, 0, 0]},
+ "drehung": [rx, ry, rz],                                      // Grad, Euler XYZ
+ "eltern": "Rumpf",                                            // Standard: das KI-Teil
+ "beweglich": {"art": "scharnier|schiene|drehen", "achse": [0, 1, 0], "punkt": [x, y, z], "grenzen": [0, 75]} | null,
+ "material": "SteelDark", "kollision": "einfach | genau | null", "umfaerbbar": false}
+```
+Höchstens ein Teil `ki` (der Rest der KI-Form, meist „Rumpf“). Namen: Buchstaben, Ziffern, `_`; nicht auf Godot-Suffixe
+(`_col`, `_wheel`, …) enden. In der GLB: Wurzelknoten = Modell-ID, darunter je Teil ein Knoten; bewegliche Teile hängen
+unter `<Name>_Gelenk` (liegt im Drehpunkt), Kollision als Kind `<Name>_Kollision-colonly`/`-convcolonly`;
+`extras.knetomati` je Knoten (teil, art, beweglich, material, umfaerbbar). Manifest: `quelle: "baugruppe"`, `quell_version`,
+`teile` (Name, Art, Dreiecke, Eltern, Position, beweglich, Gelenk); die volle Spec liegt in `teile.json` der Version.
+Fahrzeuge: Räder heißen `Wheel_FL/FR/RL/RR` (Zweirad `Wheel_F/R`), Ursprung Nabe, `"rad": {"durchmesser": …}` als festes
+Datum. Einen Startvorschlag (KI-Räder raus, `rad`-Bausteine an die geschätzten Radmitten) liefert
+`core.dienste.baugruppen.fahrzeug_raeder_vorschlag(glb, {"vorne": "-z", …})` (noch kein eigenes MCP-Werkzeug).
+Ziel Three.js (`[projekt] ziel = "threejs"` oder Engine `web`): Kollision als leerer Knoten `<Name>_Kollision` mit Daten
+in den extras statt Godot-Suffix.
+Für Engines mit festen Knotenpfaden: Teilname als Pfad (`"A/B/C"`, `"/A"` = oberste Ebene), Teilfelder `extras`,
+`ursprung`, `verbinden`, `drehung_lokal` (absolute lokale Grunddrehung/Ruhepose des Knotens: `[x, y, z, w]`,
+`[rx, ry, rz]` Grad oder `{"achse": [1, 0, 0], "winkel_rad": 0.62}`; Lagen bleiben Weltangaben, Kinder ohne eigene
+Angabe haben lokal keine Drehung; Clip-Spur `"absolut": true` = Winkel ist die ganze lokale Drehung); Argumente `clips` (Drehspuren → glTF-Animationen) und `export` (`wurzel: false`,
+`gelenke: "im_teil"`, `kollision: false`, `szene_extras`, `max_dreiecke`, `max_surfaces`, `grenzschutz`,
+`ausrichtung`). Standardwerte je Projekt/Bereich: `projekt.toml [baugruppen]`, `bereich.json "baugruppen"`.
+Mehr: `planung/technik/baugruppen.md`.
 
 ## Empfohlener Ablauf („prüf das Projekt und setz meine Anmerkungen um“)
 1. **Vorbereitung lesen:** `projekt_baum`, `auftraege(status=eingang)`, dann `modell_lesen` je Modell. Anweisung, Einstellungen und Markierungen (Bild und 3D) beachten, Bilder ansehen.

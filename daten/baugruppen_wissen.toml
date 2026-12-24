@@ -1,0 +1,140 @@
+# Knet-O-MatI – allgemeines Wissen: Wann wird ein Modell in Teile zerlegt? (öffentlich, ohne Spielbezug)
+#
+# Das steuernde LLM liest dieses Wissen (MCP-Werkzeug `baugruppen_wissen`) und entscheidet je Modell.
+# Projekte können es ergänzen: projekte/<id>/wissen/baugruppen.toml (gleiches Format, Einträge gleichen
+# Namens werden Feld für Feld überschrieben, Listen ersetzt).
+#
+# Je Modellart:
+#   name          lesbarer Name
+#   stichworte    Wörter in Titel/Beschreibung/Anweisung, an denen die Art erkannt wird (klein, ohne Umlaute egal)
+#   prozedural    Teile, die die Bild-KI schlecht kann (dünn, begehbar, regelmäßig) -> in Blender bauen
+#                 (Baustein-Name aus werkzeuge/blender/bausteine.py)
+#   abtrennen     bewegliche oder austauschbare Teile -> aus der KI-Form herauslösen, mit Gelenk
+#   bewegung      Standard-Bewegung je abgetrenntem Teil (art, achse in Dateiachsen Y oben, grenzen)
+#   kollision     Vorschlag für die Kollisionsform des Hauptteils
+#   anker         (optional) leere Anker-Knoten, die das Spiel erwartet (Teil-Art "anker")
+#   ablauf        (optional) empfohlene Schritte für das LLM
+#   hinweise      Freitext für das LLM
+
+[allgemein]
+regeln = [
+  "Zerlegen, wenn ein Teil begehbar sein muss (Treppe, Podest, Laufsteg, Leiter): prozedural bauen, KI-Fassung entfernen.",
+  "Zerlegen, wenn ein Teil dünn und regelmäßig ist (Geländer, Sprossen, Rohre, Zaun, Gitter): die KI verschmilzt oder zerreißt solche Teile.",
+  "Zerlegen, wenn sich ein Teil im Spiel bewegt (Tür, Klappe, Luke, Rad, Turm, Rohr/Lauf, Rotor): abtrennen, Gelenk im Drehpunkt.",
+  "Nicht zerlegen, wenn das Teil nur Schmuck ist und das Dreiecksbudget knapp ist.",
+  "Der Rest bleibt die KI-Form (art \"ki\", meist \"Rumpf\" genannt); alle anderen Teile hängen darunter.",
+  "Maße der Bausteine aus dem Auftrag oder durch Messen der KI-Version (modell_info: masse_m, bbox) ableiten.",
+]
+
+[art.fahrzeug]
+name = "Fahrzeug (Auto, Lkw, Motorrad, Panzer)"
+stichworte = ["auto", "wagen", "fahrzeug", "lkw", "truck", "car", "panzer", "tank vehicle", "buggy", "jeep", "rennwagen",
+              "motorrad", "motorcycle", "roller", "quad", "gokart", "transporter", "traktor"]
+prozedural = ["rad", "leuchte", "fuge", "sticker_flaeche"]
+abtrennen = ["Tuer_links", "Tuer_rechts", "Motorhaube", "Heckklappe", "Turm", "Rohr"]
+kollision = "einfach"
+# Leere Anker-Knoten (Teil-Art "anker", anker_art in Klammern): Spielcode setzt dort Licht, Partikel, Kamera an
+anker = ["Anker_Scheinwerfer_L/R (licht)", "Anker_Ruecklicht_L/R (licht)", "Anker_Auspuff (auspuff)",
+         "Anker_Kamera_Fahrer (kamera)"]
+ablauf = [
+  "1. fahrzeug_raeder_vorschlag(glb, vorgaben) auf der KI-Version: schätzt Radmitten, Durchmesser, Breite aus der Form; Vorgaben (vorne, radstand, spur, durchmesser) haben Vorrang.",
+  "2. Vorschlag prüfen (Hinweise lesen: Ständer, schwebende Räder, Längsachse), dann Teile ergänzen (Anker, Leuchten, Fugen, Sticker).",
+  "3. baugruppe_bauen mit der Spec; Vorschau aus mehreren Richtungen ansehen (Radläufe, Schnittkanten an der Karosserie).",
+]
+hinweise = [
+  "Räder sind immer eigene Teile: Namen Wheel_FL, Wheel_FR, Wheel_RL, Wheel_RR (Zweirad: Wheel_F, Wheel_R; weitere Achsen Wheel_RL2 …), Ursprung = Nabe, Drehachse quer (lokal X des Bausteins rad).",
+  "Der Raddurchmesser ist ein festes Datum der Fahrphysik: einmal messen oder vorgeben, im Teil unter `rad` ablegen und bei Optik-Varianten nie ändern.",
+  "Taugen die KI-Räder nichts (verschmolzen, unrund, schwebend), Karosserie behalten, KI-Räder mit `ersetzt` (zylinderschale um die Radmitte, Achse quer) entfernen und prozedurale `rad`-Teile einsetzen.",
+  "Fahrstellung: Räder stehen auf dem Boden (Nabe = Boden + Radius), Türen/Klappen geschlossen, Ausklappbares eingefahren. Öffnungswinkel stehen nur als Daten in beweglich.grenzen, nie als Pose im Export.",
+  "Türen, Hauben und Klappen nur abtrennen, wenn das Spiel sie öffnet (Garage, Einsteigen, Motorraum). Sonst eine `fuge` (dunkle Spaltlinie) auf die Trennlinie legen – spart Teile und Draw Calls.",
+  "Abgetrennte Klappen brauchen Blechstärke (12–14 mm), sonst sieht man beim Öffnen ins Leere; die Öffnung im Rumpf braucht eine Innenfläche.",
+  "Drehpunkt = Scharnierlinie an der Kante. Erfahrungswerte: Seitentür ~70°, Motorhaube 55–60° (Scharnier an der Spritzwand), Heckklappe ~80° (Scharnier oben), Hecktür ~100° (Scharnier außen), Flügeltür ~75° (Längsachse am Dach).",
+  "Anbauteile, die mitdrehen (Spiegel, Griff, Scheibe, Aufkleber, Reserverad, Leiter), werden Kinder der Tür/Klappe (eltern).",
+  "Leuchten: jede schaltbare Leuchte (Blinker, Bremslicht, Blaulicht) ist ein eigenes Objekt mit eigenem Material (Baustein leuchte, Materialname = Teilname), Emission im Export fest, das Spiel skaliert die Stärke. Viele Einzelleuchten kosten je einen Draw Call.",
+  "Feste Leuchten dürfen Materialplätze der Karosserie bleiben; für Lichtkegel trotzdem Anker-Knoten (Anker_Scheinwerfer_L/R) setzen.",
+  "Aufkleber/Startnummern als `sticker_flaeche` 1,5 mm über dem Lack, UV 0..1, Material unsichtbar (Alpha 0), bis das Spiel eine Textur einsetzt; durchgehende Streifen lieber im Lack-Shader in Fahrzeugkoordinaten.",
+  "Achsen-Vertrag: vorne = −Z, oben = +Y, rechts = +X, Meter. Liegt ein KI-Fahrzeug längs X, im Bericht vermerken (Drehung im Spiel oder beim Anpassen).",
+  "Varianten (Stoßstange, Dachaufbau) als eigene Teile mit gleichem Ursprung; Detailstufen behalten dieselben Knotennamen.",
+  "Panzerturm: art drehen um (0,1,0) im Turmring; Rohr: scharnier um die Querachse am Turmansatz, grenzen [-5, 20], Eltern Turm.",
+]
+
+[art.fahrzeug.bewegung]
+Wheel = { art = "drehen", achse = [1, 0, 0] }
+Tuer = { art = "scharnier", achse = [0, 1, 0], grenzen = [0, 70] }
+Hecktuer = { art = "scharnier", achse = [0, 1, 0], grenzen = [0, 100] }
+Fluegeltuer = { art = "scharnier", achse = [0, 0, 1], grenzen = [0, 75] }
+Motorhaube = { art = "scharnier", achse = [1, 0, 0], grenzen = [0, 60] }
+Heckklappe = { art = "scharnier", achse = [1, 0, 0], grenzen = [0, 80] }
+Kofferraumklappe = { art = "scharnier", achse = [1, 0, 0], grenzen = [0, 80] }
+Lenkrad = { art = "drehen", achse = [0, 0, 1], grenzen = [-450, 450] }
+Turm = { art = "drehen", achse = [0, 1, 0] }
+Rohr = { art = "scharnier", achse = [1, 0, 0], grenzen = [-5, 20] }
+
+[art.industrieanlage]
+name = "Industrieanlage (Tank, Silo, Turm, Raffinerie)"
+stichworte = ["tank", "silo", "raffinerie", "anlage", "industrie", "kuehlturm", "behaelter", "storage", "fabrik", "pumpe"]
+prozedural = ["wendeltreppe", "treppe_gerade", "leiter", "gelaender", "podest", "rohr"]
+abtrennen = ["Luke", "Ventilrad"]
+kollision = "genau"
+hinweise = [
+  "Treppen, Leitern, Geländer, Laufstege und Rohrleitungen immer prozedural bauen; die KI-Fassung mit `ersetzt` herausschneiden.",
+  "Wendeltreppe um einen runden Tank: Bereich als Zylinderschale (innen = Tankradius, außen = Radius + Treppenbreite).",
+  "Geländer oben auf dem Dach: Ring mit Radius knapp innerhalb der Dachkante, Höhe 1,1 m.",
+  "Luken: scharnier, Achse waagrecht an der Lukenkante, grenzen [0, 110].",
+]
+
+[art.industrieanlage.bewegung]
+Luke = { art = "scharnier", achse = [1, 0, 0], grenzen = [0, 110] }
+Ventilrad = { art = "drehen", achse = [0, 0, 1] }
+
+[art.gebaeude]
+name = "Gebäude (Haus, Bunker, Halle)"
+stichworte = ["haus", "gebaeude", "bunker", "halle", "hangar", "kaserne", "turm", "building", "garage"]
+prozedural = ["treppe_gerade", "leiter", "gelaender", "podest"]
+abtrennen = ["Tor", "Tuer", "Fensterladen"]
+kollision = "genau"
+hinweise = [
+  "Außentreppen und Balkongeländer prozedural.",
+  "Tore: Rolltor als schiene (0,1,0) mit grenzen [0, Torhöhe]; Flügeltore als scharnier (0,1,0).",
+]
+
+[art.gebaeude.bewegung]
+Tor = { art = "schiene", achse = [0, 1, 0], grenzen = [0, 3] }
+Tuer = { art = "scharnier", achse = [0, 1, 0], grenzen = [0, 100] }
+Fensterladen = { art = "scharnier", achse = [0, 1, 0], grenzen = [0, 170] }
+
+[art.geschuetz]
+name = "Geschütz / Abwehrstellung"
+stichworte = ["geschuetz", "kanone", "turret", "flak", "abwehr", "artillerie", "mg-stellung"]
+prozedural = ["gelaender", "leiter"]
+abtrennen = ["Turm", "Rohr"]
+kollision = "einfach"
+hinweise = ["Turm dreht um (0,1,0) im Drehkranz, Rohr hebt sich um die waagrechte Achse am Turm (Eltern: Turm)."]
+
+[art.geschuetz.bewegung]
+Turm = { art = "drehen", achse = [0, 1, 0] }
+Rohr = { art = "scharnier", achse = [1, 0, 0], grenzen = [-5, 60] }
+
+[art.requisite]
+name = "Requisite (Kiste, Fass, Schrank)"
+stichworte = ["kiste", "truhe", "schrank", "fass", "crate", "box", "kasten", "spind"]
+prozedural = []
+abtrennen = ["Deckel", "Tuer", "Schublade"]
+kollision = "einfach"
+hinweise = ["Nur zerlegen, wenn sich etwas öffnen soll; sonst ein Klumpen lassen (spart Dreiecke und Draw Calls)."]
+
+[art.requisite.bewegung]
+Deckel = { art = "scharnier", achse = [1, 0, 0], grenzen = [0, 110] }
+Tuer = { art = "scharnier", achse = [0, 1, 0], grenzen = [0, 110] }
+Schublade = { art = "schiene", achse = [0, 0, 1], grenzen = [0, 0.4] }
+
+[art.betonfertigteil]
+name = "Betonfertigteil (Segment, Barriere, Block, Platte)"
+stichworte = ["beton", "concrete", "segment", "barriere", "barrier", "fertigteil", "block", "platte", "mauerstueck"]
+prozedural = ["ringoese"]
+abtrennen = []
+kollision = "einfach"
+hinweise = [
+  "Hebeösen/Stahlzapfen macht die KI als Klumpen: KI-Fassung mit `ersetzt` (Regel kugel um die Zapfen oder lose_teile) entfernen und je Zapfen einen Baustein „ringoese“ setzen.",
+  "Lage der Ösen aus dem Trennergebnis übernehmen: position = {von_trennung: <Regelname>, index: 0|1, anker: \"unten\"} (Ursprung der Ringöse = Betonoberfläche).",
+]

@@ -4,12 +4,112 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QComboBox, QFileDialog, QFrame, QGridLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget, QLabel
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
+                               QVBoxLayout, QWidget, QLabel)
 
-from app import kern
+from app import kern, merker
+from app.theme import FARBEN, STATUS, etikett_stil
 from app.ui.bausteine import h2, karte, knopf, label, mit_mikro, zeile
+from app.ui.deko import CYAN, ORANGE, alpha, organisch
+from app.ui.hovercard import karte as hoverkarte
+from app.ui.panel_stil import Hinweiskarte, _FlaechenKnopf
+
+KACHEL_B = 252
+
+
+class BibKachel(_FlaechenKnopf):
+    """Große Vorschau-Kachel. Fährt die Maus darüber, dreht sich das Modell (die Vorschaubilder laufen reihum).
+    Klick öffnet es in 3D, der Stern merkt es als Liebling."""
+
+    ECKEN = (22, 6, 22, 6)
+
+    def __init__(self, name, lic, n, bilder, gesperrt, schluessel):
+        super().__init__()
+        self.name, self.bilder, self.schluessel = name, [QPixmap(str(b)) for b in bilder], schluessel
+        self.bilder = [b for b in self.bilder if not b.isNull()]
+        self.nr = 0
+        self.setFixedSize(KACHEL_B, 262)
+        self._timer = QTimer(self)
+        self._timer.setInterval(220)
+        self._timer.timeout.connect(self._weiter)
+        l = QVBoxLayout(self)
+        l.setContentsMargins(14, 188, 14, 12)
+        l.setSpacing(4)
+        kopf = QHBoxLayout()
+        t = self._durchlaessig(label(name, "fett"))
+        t.setStyleSheet("font-size: 16px;")
+        t.setText(t.fontMetrics().elidedText(name, Qt.ElideRight, KACHEL_B - 70))
+        kopf.addWidget(t, 1)
+        self.stern = QPushButton("★" if merker.ist_favorit(schluessel) else "☆")
+        self.stern.setProperty("rolle", "leise")
+        self.stern.setFixedSize(30, 28)
+        self.stern.setCursor(Qt.PointingHandCursor)
+        self.stern.setStyleSheet(f"font-size: 18px; padding: 0; color: {FARBEN['warn']};")
+        hoverkarte(self.stern, "Liebling", "Lieblinge stehen in der Befehlssuche (Strg+K) ganz oben.")
+        self.stern.clicked.connect(self._stern)
+        kopf.addWidget(self.stern)
+        l.addLayout(kopf)
+        farbe = STATUS["fehler"]["farbe"] if gesperrt or lic == "unbekannt" else STATUS["fertig"]["farbe"]
+        chip = self._durchlaessig(label(f"{lic} · v{n}" + (" · gesperrt" if gesperrt else ""), None))
+        chip.setStyleSheet(etikett_stil(farbe))
+        l.addWidget(chip, 0, Qt.AlignLeft)
+        hoverkarte(self, name, ("Lizenz erlaubt keine Lieferung ins Spiel. " if gesperrt else "") +
+                   "Klick öffnet das Modell in 3D. Maus drüber lassen: es dreht sich.")
+
+    def _stern(self):
+        an = merker.favorit_umschalten(self.schluessel)
+        self.stern.setText("★" if an else "☆")
+
+    def enterEvent(self, e):
+        if len(self.bilder) > 1:
+            self._timer.start()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._timer.stop()
+        self.nr = 0
+        self.update()
+        super().leaveEvent(e)
+
+    def _weiter(self):
+        self.nr = (self.nr + 1) % len(self.bilder)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        pfad = organisch(r, *self.ECKEN)
+        hover = self.underMouse()
+        p.fillPath(pfad, QColor(40, 28, 74, 220) if not hover else alpha(ORANGE, 0.10))
+        bild = QRectF(r.left() + 8, r.top() + 8, r.width() - 16, 170)
+        bp = organisch(bild, 16, 4, 16, 4)
+        p.fillPath(bp, QColor(FARBEN["bild_dunkel"]))
+        if self.bilder:
+            pm = self.bilder[self.nr]
+            p.save()
+            p.setClipPath(bp)
+            gr = QSize(pm.width(), pm.height()).scaled(int(bild.width()), int(bild.height()), Qt.KeepAspectRatioByExpanding)
+            p.drawPixmap(QRectF(bild.center().x() - gr.width() / 2, bild.center().y() - gr.height() / 2, gr.width(), gr.height()),
+                         pm, QRectF(pm.rect()))
+            p.restore()
+        else:
+            p.setPen(QColor(FARBEN["dim"]))
+            f = p.font()
+            f.setPixelSize(44)
+            p.setFont(f)
+            p.drawText(bild, Qt.AlignCenter, "🧊")
+        if hover and len(self.bilder) > 1:                        # kleine Punkte: welches Bild gerade zu sehen ist
+            for i in range(len(self.bilder)):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(FARBEN["accent"]) if i == self.nr else QColor(255, 255, 255, 90))
+                p.drawEllipse(QRectF(bild.left() + 12 + i * 12, bild.bottom() - 14, 7, 7))
+        p.setPen(QPen(alpha(ORANGE if hover else QColor("#8170c8"), 0.95 if hover else 0.5), 1.8 if hover else 1.1))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(pfad)
 
 
 class BibliothekAnsicht(QWidget):
@@ -23,14 +123,18 @@ class BibliothekAnsicht(QWidget):
         self.suche.setFixedWidth(240)
         self.lizenz = QComboBox()
         self.lizenz.addItems(["Alle Lizenzen", "nur CC0", "CC0 + CC-BY", "nur eigene", "ohne NC/ND (Spiele)", "mit Warnung"])
-        l.addWidget(zeile(h2("Bibliothek & fremde Assets"), "|", self.suche, self.lizenz,
-                          knopf("⬇ Importieren …", klick=self._importieren)))
+        l.addWidget(zeile(label("Bibliothek", "h1"), "|", self.suche, self.lizenz,
+                          knopf("⬇ Importieren …", klick=self._importieren,
+                                tip=("Importieren", "Fremde 3D-Dateien oder Bilder ins Projekt holen. Die Lizenz wird dabei geprüft."))))
+        l.addWidget(label("Alle Modelle deines Projekts. Maus drüber = drehen, Klick = in 3D öffnen, ☆ = Liebling.", "dim", wort=True))
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.NoFrame)
         self.innen = QWidget()
         self.raster = QGridLayout(self.innen)
-        self.raster.setSpacing(10)
+        self.raster.setSpacing(14)
+        self.raster.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self._spalten = 4
         sc.setWidget(self.innen)
         l.addWidget(sc, 1)
         self.suche.textChanged.connect(self.neu)
@@ -68,27 +172,27 @@ class BibliothekAnsicht(QWidget):
                 continue
             if lf == 4 and ("NC" in lic or "ND" in lic or stufe == "warnung") or lf == 5 and stufe != "warnung":
                 continue
-            eintraege.append((m["name"], lic, n, vd))
-        for i, (name, lic, n, vd) in enumerate(eintraege):
-            c = karte()
-            pm = QLabel("📦")
-            pm.setProperty("rolle", "kachelbild")
-            pm.setAlignment(Qt.AlignCenter)
-            pm.setFixedHeight(110)
+            eintraege.append((m["name"], lic, n, vd, bid, mid))
+        fav = merker.wert("favoriten", [])
+        eintraege.sort(key=lambda e_: (f"{k.projekt}/{e_[4]}/{e_[5]}" not in fav, e_[0].lower()))     # Lieblinge zuerst
+        sp = self._spalten = max(1, (self.width() - 40) // (KACHEL_B + 14)) if self.width() > 100 else 4
+        for i, (name, lic, n, vd, bid, mid) in enumerate(eintraege):
             vor = sorted((vd / "vorschau").glob("*.png")) if (vd / "vorschau").is_dir() else []
-            if vor:
-                pm.setText("")
-                pm.setPixmap(QPixmap(str(vor[0])).scaled(QSize(150, 106), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            c.layout().addWidget(pm)
-            t = label(name, "fett")
-            c.layout().addWidget(t)
-            gesperrt = "NC" in lic
-            c.layout().addWidget(label(f"{lic} · v{n}" + (" · für Lieferung gesperrt" if gesperrt else ""),
-                                       "bad" if gesperrt or lic == "unbekannt" else "ok"))
-            self.raster.addWidget(c, i // 4, i % 4)
+            c = BibKachel(name, lic, n, vor, "NC" in lic, f"{k.projekt}/{bid}/{mid}")
+            c.clicked.connect(lambda _=False, b_=bid, m_=mid, n_=n: (self.kontext.waehle(b_, m_, n_), self.kontext.gehe_zu.emit("ansicht")))
+            self.raster.addWidget(c, i // sp, i % sp)
         if not eintraege:
-            self.raster.addWidget(label("Noch nichts in der Bibliothek. Fertige Modelle und importierte Assets erscheinen hier.", "dim"), 0, 0)
-        self.raster.setRowStretch(len(eintraege) // 4 + 1, 1)
+            leer = Hinweiskarte("📦", "Die Bibliothek ist noch leer" if not such else "Nichts gefunden",
+                                "Fertige Modelle erscheinen hier als große Kacheln. Fang mit einem Bild an – oder hol fremde Assets über „Importieren“."
+                                if not such else "Versuch ein anderes Wort oder stell den Lizenz-Filter auf „Alle Lizenzen“.",
+                                "🖐️ Zur Werkstatt" if not such else "", lambda: self.kontext.gehe_zu.emit("werkstatt"))
+            leer.setMaximumWidth(720)
+            self.raster.addWidget(leer, 0, 0)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if max(1, (self.width() - 40) // (KACHEL_B + 14)) != self._spalten:
+            self.neu()
 
 
 class WissenAnsicht(QWidget):
@@ -97,7 +201,8 @@ class WissenAnsicht(QWidget):
         self.kontext = kontext
         l = QVBoxLayout(self)
         l.setContentsMargins(14, 14, 14, 14)
-        l.addWidget(h2("Wissensbasis"))
+        l.addWidget(label("Wissen", "h1"))
+        l.addWidget(label("Notizen, Budgets und Erfahrungen deines Projekts – für dich und für deine KI-Assistenten.", "dim", wort=True))
         self.frage = QLineEdit()
         self.frage.setPlaceholderText("Frag etwas: „Welche Polygonzahl für Gebäude?“")
         self.frage.returnPressed.connect(self.neu)
@@ -111,8 +216,7 @@ class WissenAnsicht(QWidget):
         sc.setWidget(self.innen)
         sc.setMaximumWidth(900)
         l.addWidget(sc, 1)
-        l.addWidget(label("Auch abfragbar von anderen Sessions (MCP). Im Prototyp ist das eine einfache Textsuche in Profil und Wissensordner.",
-                          "klein", wort=True))
+        l.addWidget(label("Deine KI-Assistenten können dieses Wissen auch abfragen (MCP).", "klein", wort=True))
         kontext.daten_geaendert.connect(self.neu)
         kontext.projekt_geaendert.connect(lambda _: self.neu())
         self.neu()
@@ -141,11 +245,28 @@ class WissenAnsicht(QWidget):
             karten = [c for c in karten if suche in (c[0] + c[2]).lower()]
         for titel, quelle, text in karten:
             c = karte()
-            c.layout().addWidget(zeile(label(titel, "fett"), label(quelle, "dim"), "|"))
-            c.layout().addWidget(label(text, wort=True))
+            kopf = label(titel, "h3")
+            q = label(quelle, None)
+            q.setStyleSheet(etikett_stil(FARBEN["cyan"]))
+            c.layout().addWidget(zeile(kopf, q, "|"))
+            t = label(text, "text", wort=True)
+            c.layout().addWidget(t)
             self.spalte.addWidget(c)
         if not karten:
-            self.spalte.addWidget(label("Noch kein Wissen gespeichert." if not suche else "Nichts gefunden.", "dim"))
+            if suche:
+                self.spalte.addWidget(Hinweiskarte("🔎", "Nichts gefunden", f"Zu „{self.frage.text().strip()}“ steht noch nichts im Projektwissen."))
+            else:
+                self.spalte.addWidget(Hinweiskarte(
+                    "🧠", "Noch kein Wissen gespeichert",
+                    "Leg Notizen als Textdateien (.md) in den Ordner „wissen“ deines Projekts – z. B. Stilregeln oder Größen. "
+                    "Dann findest du sie hier, und deine KI-Assistenten halten sich daran.",
+                    "📂 Wissensordner öffnen" if k.projekt else "", self._ordner))
+
+    def _ordner(self):
+        pd = kern.projekt_dir(self.kontext.projekt) if self.kontext.projekt else None
+        if pd:
+            (pd / "wissen").mkdir(exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pd / "wissen")))
 
 
 class ChatAnsicht(QWidget):
@@ -162,7 +283,7 @@ class ChatAnsicht(QWidget):
         sym = label("💭", "symbol_gross")
         sym.setAlignment(Qt.AlignCenter)
         v.addWidget(sym)
-        t = h2("Chat – kommt später")
+        t = label("Chat – kommt später", "h1")
         t.setAlignment(Qt.AlignCenter)
         v.addWidget(t)
         text = label("Hier kann später direkt mit einer KI gesprochen werden: ohne API über die vorhandenen Anmeldungen "

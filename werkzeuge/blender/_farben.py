@@ -260,18 +260,19 @@ def flaechen_nachbarn(pos: np.ndarray, schleifen_vertex: np.ndarray, flaeche_von
     return [np.array(sorted(set(x)), dtype=int) for x in nachbarn]
 
 
-def glaetten(labels: np.ndarray, nachbarn: list[np.ndarray], durchgaenge: int = 2, anteil: float = 1.0) -> tuple[np.ndarray, int]:
+def glaetten(labels: np.ndarray, nachbarn: list[np.ndarray], durchgaenge: int = 2, anteil: float = 1.0,
+             fest: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     """Einzelne Sprenkel entfernen: Eine Fläche wechselt zum Platz ihrer Nachbarn, wenn mindestens der Anteil
     `anteil` der Nachbarn (mindestens zwei) denselben anderen Platz hat und mehr als Nachbarn mit eigenem Platz.
     anteil=1.0 (Standard): nur echte Inseln, schmale Streifen bleiben. anteil=0.66: Mehrheit (2 von 3), glatter,
-    frisst aber sehr schmale Streifen.
+    frisst aber sehr schmale Streifen. `fest` (bool je Fläche, z. B. aus Bereichsregeln): diese Flächen bleiben.
     Gibt (neue Labels, Anzahl geänderter Flächen) zurück."""
     labels = np.array(labels, copy=True)
     gesamt = 0
     for _ in range(durchgaenge):
         neu = labels.copy()
         for f, nb in enumerate(nachbarn):
-            if len(nb) < 2:
+            if len(nb) < 2 or (fest is not None and fest[f]):
                 continue
             l = labels[nb]
             werte, zahl = np.unique(l, return_counts=True)
@@ -449,3 +450,284 @@ def bereich_mehrheit(gruppen: np.ndarray, kosten: np.ndarray, labels: np.ndarray
         if geaendert > n_vorher:
             gruppen_n += 1
     return neu, geaendert, gruppen_n
+
+
+# ----------------------------------------------------------------------------
+# Glättung nach Materialinseln (Grenzlänge) und Mehrheit je geometrischem Teil
+# ----------------------------------------------------------------------------
+def flaechen_kanten(pos: np.ndarray, schleifen_vertex: np.ndarray, flaeche_von_schleife: np.ndarray,
+                    schleife_start: np.ndarray, n_flaechen: int, genauigkeit: float = 1e-5):
+    """Gemeinsame Kanten benachbarter Flächen mit Länge (glTF-Nähte verschweißt).
+    Gibt (fa, fb, laenge) zurück, je Flächenpaar einmal (fa < fb); mehrere gemeinsame Kanten werden summiert."""
+    pos = np.asarray(pos, dtype=np.float64)
+    schweiss = schweissen(pos, genauigkeit)
+    # Lage je verschweißtem Punkt (erster Vertreter)
+    lage = np.zeros((int(schweiss.max()) + 1 if len(schweiss) else 0, 3))
+    lage[schweiss] = pos
+    v = schweiss[schleifen_vertex]
+    nl = len(v)
+    leer = (np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0))
+    if nl == 0:
+        return leer
+    idx = np.arange(nl)
+    ende = np.append(schleife_start[1:], nl)[flaeche_von_schleife]
+    nxt = np.where(idx + 1 >= ende, schleife_start[flaeche_von_schleife], idx + 1)
+    a, b = v, v[nxt]
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    ok = lo != hi
+    lo, hi, fl = lo[ok], hi[ok], flaeche_von_schleife[ok]
+    schluessel = lo.astype(np.int64) * (int(schweiss.max()) + 1) + hi
+    ordnung = np.argsort(schluessel, kind="stable")
+    schluessel, fl, lo, hi = schluessel[ordnung], fl[ordnung], lo[ordnung], hi[ordnung]
+    paare: dict[tuple[int, int], float] = {}
+    n = len(schluessel)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and schluessel[j + 1] == schluessel[i]:
+            j += 1
+        if j > i and j - i < 4:
+            laenge = float(np.linalg.norm(lage[lo[i]] - lage[hi[i]]))
+            grp = sorted(set(int(x) for x in fl[i:j + 1]))
+            for x in range(len(grp)):
+                for y in range(x + 1, len(grp)):
+                    k = (grp[x], grp[y])
+                    paare[k] = paare.get(k, 0.0) + laenge
+        i = j + 1
+    if not paare:
+        return leer
+    k = np.array(list(paare.keys()), dtype=int)
+    return k[:, 0], k[:, 1], np.array(list(paare.values()), dtype=float)
+
+
+def material_inseln(labels: np.ndarray, fa: np.ndarray, fb: np.ndarray) -> np.ndarray:
+    """Zusammenhängende Flächen gleichen Materials (über gemeinsame Kanten): Inselnummer je Fläche."""
+    labels = np.asarray(labels)
+    gleich = labels[fa] == labels[fb]
+    return vereinigen(len(labels), zip(fa[gleich].tolist(), fb[gleich].tolist()))
+
+
+def kleine_inseln_aufloesen(labels: np.ndarray, fa: np.ndarray, fb: np.ndarray, laenge: np.ndarray, flaeche: np.ndarray,
+                            min_flaeche: float = 0.0, min_anteil: float = 0.0, teile: np.ndarray | None = None,
+                            teil_anteil: float = 0.0, fest: np.ndarray | None = None, lab: np.ndarray | None = None,
+                            verwandt: float | None = None, l_gewicht: float = 0.4, runden: int = 20) -> tuple[np.ndarray, int, int]:
+    """Kleine Materialinseln übernehmen das Material des Nachbarn, der sie am längsten umrandet.
+
+    Eine Insel (zusammenhängende Flächen gleichen Materials) ist klein, wenn ihre Fläche unter `min_flaeche`
+    (Modelleinheiten²) liegt oder unter `min_anteil` der Gesamtfläche.
+    Mit `teile` (Teilnummer je Fläche, z. B. ebene Bereiche nach Knickwinkel) zählen nur Kanten innerhalb eines Teils:
+    Inseln sind dann Flecken in einem Teil und gehen an einen Nachbarn im selben Teil. Klein ist ein Fleck dann auch,
+    wenn sein Material zusammen weniger als `teil_anteil` der Teilfläche hält (Anteil am Teil).
+    Inseln mit einer Fläche aus `fest` (Bereichsregeln) bleiben, wie sie sind; sie dienen aber als Nachbarn.
+    Mit `lab` und `verwandt` (Lab-Abstand, Helligkeit mit `l_gewicht`) wechselt eine Insel nur zu einem Material,
+    dessen mittlere Farbe ihrer eigenen ähnelt: andersfarbige Kleinteile (Licht, Warnstreifen) bleiben.
+    Nachbarn, die selbst nicht klein sind, gehen vor (kein Tauschen zweier Kleininseln); eine Insel, deren Nachbar in
+    dieser Runde schon gewechselt hat, wartet auf die nächste Runde. Gibt (Labels, geänderte Flächen, Wechsel) zurück."""
+    labels = np.array(labels, copy=True)
+    start = labels.copy()
+    flaeche = np.asarray(flaeche, dtype=float)
+    fa, fb, laenge = np.asarray(fa, dtype=int), np.asarray(fb, dtype=int), np.asarray(laenge, dtype=float)
+    nf = len(labels)
+    gesamt = float(flaeche.sum()) or 1.0
+    lg = _lg(lab, l_gewicht) if (lab is not None and verwandt) else None
+    tf = None
+    if teile is not None:
+        teile = np.asarray(teile, dtype=np.int64)
+        innen = teile[fa] == teile[fb]
+        fa, fb, laenge = fa[innen], fb[innen], laenge[innen]
+        tf = np.bincount(teile, weights=flaeche)
+    if nf == 0 or len(fa) == 0:
+        return labels, 0, 0
+    fest_m = np.zeros(nf, dtype=bool) if fest is None else np.asarray(fest, dtype=bool)
+    wechsel = 0
+    for _ in range(max(1, int(runden))):
+        insel = material_inseln(labels, fa, fb)
+        ni = int(insel.max()) + 1
+        fl = np.bincount(insel, weights=flaeche, minlength=ni)
+        erste = np.zeros(ni, dtype=int)
+        erste[insel[::-1]] = np.arange(nf)[::-1]          # eine Fläche je Insel
+        lab_i = labels[erste]
+        klein = np.zeros(ni, dtype=bool)
+        if min_flaeche > 0:
+            klein |= fl < float(min_flaeche)
+        if min_anteil > 0:
+            klein |= fl < float(min_anteil) * gesamt
+        if tf is not None and teil_anteil > 0:
+            t_i = teile[erste]
+            nl = int(labels.max()) + 1
+            mat_im_teil = np.bincount(teile * nl + labels, weights=flaeche, minlength=(int(teile.max()) + 1) * nl)
+            klein |= mat_im_teil[t_i * nl + lab_i] < float(teil_anteil) * tf[t_i]
+        klein[np.unique(insel[fest_m])] = False
+        if not klein.any():
+            break
+        ia, ib = insel[fa], insel[fb]
+        g = ia != ib
+        # Grenzlänge je (Insel, Nachbarinsel), beide Richtungen
+        von = np.concatenate([ia[g], ib[g]])
+        zu = np.concatenate([ib[g], ia[g]])
+        ll = np.concatenate([laenge[g], laenge[g]])
+        k = von.astype(np.int64) * ni + zu
+        u, inv = np.unique(k, return_inverse=True)
+        summe = np.bincount(inv, weights=ll)
+        nachbar: dict[int, list[tuple[int, float]]] = {}
+        for key, l_ in zip(u.tolist(), summe.tolist()):
+            nachbar.setdefault(key // ni, []).append((key % ni, l_))
+        zentren = {}
+        if lg is not None:
+            for p in np.unique(labels):
+                m = labels == p
+                zentren[int(p)] = (lg[m] * flaeche[m, None]).sum(0) / max(flaeche[m].sum(), 1e-12)
+        neu_lab_i = lab_i.copy()
+        beruehrt = np.zeros(ni, dtype=bool)
+        n_runde = 0
+        for i_ in sorted(np.flatnonzero(klein).tolist(), key=lambda x: fl[x]):
+            nb = nachbar.get(i_)
+            if not nb or any(beruehrt[j] for j, _l in nb):
+                continue
+            je_ziel: dict[int, list[float]] = {}
+            for j, l_ in nb:
+                z = int(lab_i[j])
+                if z == lab_i[i_]:
+                    continue
+                e = je_ziel.setdefault(z, [0.0, 0.0])
+                e[0 if klein[j] else 1] += l_
+            # stabile Nachbarn zuerst (Grenzlänge zu nicht kleinen Inseln), dann gesamte Grenzlänge
+            reihe = sorted(je_ziel.items(), key=lambda kv: (-(kv[1][1] > 0), -(kv[1][1] or kv[1][0])))
+            m = None
+            for z, _w in reihe:
+                if zentren:
+                    if m is None:
+                        m = insel == i_
+                    eig = (lg[m] * flaeche[m, None]).sum(0) / max(flaeche[m].sum(), 1e-12)
+                    if float(np.linalg.norm(eig - zentren[z])) > float(verwandt):
+                        continue
+                neu_lab_i[i_] = z
+                beruehrt[i_] = True
+                for j, _l in nb:
+                    beruehrt[j] = True
+                n_runde += 1
+                break
+        if not n_runde:
+            break
+        labels = neu_lab_i[insel]
+        wechsel += n_runde
+    return labels, int((labels != start).sum()), wechsel
+
+
+def teil_mehrheit(teile: np.ndarray, labels: np.ndarray, flaeche: np.ndarray, min_anteil: float = 0.5,
+                  fest: np.ndarray | None = None, schuetz: np.ndarray | None = None,
+                  mindest_flaechen: int = 2) -> tuple[np.ndarray, int, int]:
+    """Je geometrischem Teil (z. B. ebener Bereich nach Knickwinkel) bekommt jede Fläche das Material, das im Teil
+    die meiste Fläche hat – wenn es mindestens `min_anteil` der (nicht festen) Teilfläche hält. Ohne Farbprüfung:
+    ein Teil ist danach einheitlich. `fest` (Bereichsregeln) und `schuetz` (z. B. dünne Teile) bleiben, wie sie sind.
+    Gibt (neue Labels, geänderte Flächen, vereinheitlichte Teile) zurück."""
+    labels = np.array(labels, copy=True)
+    teile = np.asarray(teile)
+    flaeche = np.asarray(flaeche, dtype=float)
+    frei = np.ones(len(labels), dtype=bool)
+    if fest is not None:
+        frei &= ~np.asarray(fest, dtype=bool)
+    if schuetz is not None:
+        frei &= ~np.asarray(schuetz, dtype=bool)
+    geaendert = n_teile = 0
+    for t in np.unique(teile):
+        idx = np.flatnonzero((teile == t) & frei)
+        if len(idx) < mindest_flaechen or len(np.unique(labels[idx])) < 2:
+            continue
+        w = np.bincount(labels[idx], weights=flaeche[idx])
+        sw = w.sum()
+        if sw <= 0:
+            continue
+        g = int(w.argmax())
+        if w[g] / sw < float(min_anteil) - 1e-12:
+            continue
+        wechsel = idx[labels[idx] != g]
+        labels[wechsel] = g
+        geaendert += len(wechsel)
+        n_teile += 1
+    return labels, geaendert, n_teile
+
+
+# ----------------------------------------------------------------------------
+# Bereichsregeln: Box / Ebene / Kugel / Zylinderschale / Material / Farbe -> Platz
+# ----------------------------------------------------------------------------
+REGEL_ARTEN = ("box", "ebene", "kugel", "punkte", "zylinderschale", "material", "farbe")
+
+
+def _trennen_modul():
+    try:
+        import _trennen as tr
+    except ImportError:   # Import als Paket (Tests)
+        from . import _trennen as tr
+    return tr
+
+
+def bereichsregeln_vorbereiten(regeln: list[dict], platznamen: list[str], bmin, bmax, oben: str = "+Y") -> list[dict]:
+    """Prüft Bereichsregeln und rechnet relative Angaben um (Datei-Koordinaten, wie die Trennregeln).
+
+    Regel = Bereich wie in `_trennen` (art box | ebene | kugel | zylinderschale | material | farbe, relativ, und, ohne)
+    plus `platz` (Name eines der Plätze) und optional `richtung` [x, y, z] mit `winkel` (Grad, Standard 45): nur
+    Flächen, deren Normale höchstens so weit von der Richtung abweicht. Spätere Regeln gewinnen.
+    Fehler: ValueError mit Klartext."""
+    tr = _trennen_modul()
+    if not regeln:
+        return []
+    if not isinstance(regeln, list):
+        raise ValueError("bereichsregeln: Liste erwartet")
+    namen = {str(n).casefold(): i for i, n in enumerate(platznamen)}
+    aus = []
+    for i, r in enumerate(regeln):
+        if not isinstance(r, dict):
+            raise ValueError(f"Bereichsregel {i + 1}: dict erwartet")
+        platz = str(r.get("platz") or "").strip()
+        if not platz:
+            raise ValueError(f"Bereichsregel {i + 1}: Feld „platz“ fehlt")
+        if platz.casefold() not in namen:
+            raise ValueError(f"Bereichsregel {i + 1}: Platz „{platz}“ ist nicht unter den Plätzen ({', '.join(platznamen)})")
+        if r.get("art") not in REGEL_ARTEN:
+            raise ValueError(f"Bereichsregel {i + 1}: Art {r.get('art')!r} (erlaubt: {', '.join(REGEL_ARTEN)})")
+        try:
+            b = tr._absolut_bereich({k: v for k, v in r.items() if k not in ("platz", "richtung", "winkel", "name")},
+                                    bmin, bmax, oben)
+            tr._pruefen(b, i)
+            for x in (b.get("und") or []) + (b.get("ohne") or []):
+                tr._pruefen(x, i)
+        except tr.RegelFehler as e:
+            raise ValueError(f"Bereichsregel {i + 1}: {e}") from None
+        richtung = r.get("richtung")
+        if richtung is not None:
+            rv = np.asarray(richtung, dtype=float).reshape(-1)
+            if len(rv) != 3 or np.linalg.norm(rv) < 1e-12:
+                raise ValueError(f"Bereichsregel {i + 1}: richtung braucht drei Zahlen ≠ 0")
+            b["_richtung"] = (rv / np.linalg.norm(rv)).tolist()
+            b["_winkel"] = float(r.get("winkel", 45.0))
+        b["_platz"] = namen[platz.casefold()]
+        b["_name"] = str(r.get("name") or f"regel_{i + 1}")
+        aus.append(b)
+    return aus
+
+
+def bereichsregeln_anwenden(regeln: list[dict], P: np.ndarray, A: np.ndarray, N: np.ndarray, oben: str, bmin, bmax,
+                            kontext: dict | None = None) -> tuple[np.ndarray, list[dict]]:
+    """Platz je Fläche aus vorbereiteten Bereichsregeln (-1 = keine Regel). P, N: Flächenmitten und -normalen in
+    Datei-Koordinaten. kontext: {"material": [Name je Fläche], "farbe_lab": (n,3)} für die Arten material/farbe.
+    Gibt (platz_je_flaeche, bericht [{name, platz, flaechen, anteil}]) zurück."""
+    tr = _trennen_modul()
+    P = np.asarray(P, dtype=float)
+    A = np.asarray(A, dtype=float)
+    platz = np.full(len(P), -1, dtype=int)
+    gesamt = float(A.sum()) or 1.0
+    kx = dict(kontext or {})
+    kx.setdefault("normalen", N)
+    kx.setdefault("flaechen", (P, A, N))
+    bericht = []
+    for b in regeln:
+        m = tr.maske(b, P, A, oben, bmin, bmax, kx)
+        if b.get("_richtung") is not None and len(P):
+            nn = np.asarray(N, dtype=float)
+            nn = nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-12)
+            m &= nn @ np.asarray(b["_richtung"]) >= np.cos(np.radians(b["_winkel"]))
+        platz[m] = b["_platz"]
+        bericht.append({"name": b["_name"], "platz": int(b["_platz"]), "flaechen": int(m.sum()),
+                        "anteil": round(float(A[m].sum() / gesamt), 4)})
+    return platz, bericht

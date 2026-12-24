@@ -1,6 +1,10 @@
 """Ergebnis ansehen & entscheiden: Modell drehen, Stellen markieren, anpassen – und dann abnehmen, nachbessern oder verwerfen.
 
-Der Ablauf steht rechts von oben nach unten: 1 Steckbrief, 2 Deine Wünsche, 3 Anpassen, darunter fest die Entscheidung.
+Oben steht groß, welches Modell das ist (Projekt › Bereich › Modell · Version, dazu der Auftragstitel).
+Rechts stehen vier große Kacheln: 1 Modell & Prüfung, 2 Deine Wünsche, 3 Anpassen & Materialien, 4 Entscheiden.
+Ein Klick auf 1–3 öffnet daneben eine breite Schublade zum Bearbeiten; die 3D-Ansicht bleibt sichtbar (zum Markieren).
+„Entscheiden“ trägt die großen Knöpfe direkt. Unten die Versionsleiste; „Versionen vergleichen“ zeigt zwei Versionen
+nebeneinander (oder zum Wischen übereinander) mit gemeinsamer Kamera und Kennzahlen.
 Abnehmen geht nur hier in der Oberfläche (nie per KI/MCP).
 """
 
@@ -9,19 +13,23 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, QTimer, QUrl, Qt
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QSlider, QVBoxLayout, QWidget, QWidgetAction)
+from PySide6.QtCore import QEvent, QPoint, QSize, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from app import kern, kneten, protokoll
 from app.ansicht3d import Ansicht3D
 from app.ui import entscheidung
+from app.ui.aenderung_chips import SYMBOL as ART_SYMBOL, AenderungsChips, kurztext as art_kurztext
 from app.ui.bausteine import h2, knopf, label, mit_mikro, rahmen, textfeld, zeile
 from app.ui.dialoge import _Dialog
 from app.ui.material_panel import MaterialAbschnitt
-from app.ui.panel_stil import (Abschnitt, AktionsKnopf, GrosserKnopf, SeitenPanel, ampel_zeile, banner, leeren,
-                               trennlinie)
+from app.ui.hovercard import karte
+from app.theme import FARBEN, GROESSE
+from app.ui.versionsvergleich import kennzahlen, kennzahlen_zeilen, unterschiede, vergleichstext
+from app.ui.panel_stil import (BildFeld, Abschnitt, AktionsKnopf, FaltAbschnitt, GrosserKnopf, HauptKachel, Schublade, ampel_zeile,
+                               banner, leeren, trennlinie)
 
 REDUZIER_MIN, REDUZIER_MAX = 2_000, 100_000
 
@@ -32,6 +40,27 @@ def _meter(v) -> str:
 
 def _tausend(n) -> str:
     return f"{int(n):,}".replace(",", " ")
+
+
+def _platzhalter_icon(symbol: str, beschriftung: str, groesse=72) -> QIcon:
+    """Gedämpfte Kachel mit Symbol für Versionen/Eingaben ohne Vorschaubild."""
+    pm = QPixmap(groesse, groesse)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(120, 110, 170, 150), 1.5, Qt.DashLine))
+    p.setBrush(QColor(255, 255, 255, 12))
+    p.drawRoundedRect(2, 2, groesse - 4, groesse - 4, 10, 10)
+    f = QFont(p.font())
+    f.setPixelSize(int(groesse * 0.36))
+    p.setFont(f)
+    p.setPen(QColor(170, 160, 220, 190))
+    p.drawText(pm.rect().adjusted(0, 6, 0, -20), Qt.AlignCenter, symbol)
+    f.setPixelSize(9)
+    p.setFont(f)
+    p.drawText(pm.rect().adjusted(0, 0, 0, -6), Qt.AlignHCenter | Qt.AlignBottom, beschriftung)
+    p.end()
+    return QIcon(pm)
 
 
 class _GroesseDialog(_Dialog):
@@ -70,6 +99,82 @@ class _GroesseDialog(_Dialog):
         return out
 
 
+def _feiern(seite: QWidget, knopf_: QWidget | None = None):
+    """Erfolgs-Moment beim Abnehmen: Konfetti aus dem Knopf heraus (wenn das Hauptfenster das kann)."""
+    f = seite.window()
+    if hasattr(f, "feiern"):
+        mitte = None
+        if knopf_ is not None and knopf_.isVisible():
+            from PySide6.QtCore import QPointF
+            pz = knopf_.mapTo(f.centralWidget(), knopf_.rect().center())
+            mitte = QPointF(pz)
+        f.feiern("Abgenommen!", mitte)
+
+
+class _Eingabeansicht(QWidget):
+    """Das Eingabebild groß, statt des 3D-Modells – mit deutlichem Weg zurück."""
+
+    zurueck = Signal()
+
+    def __init__(self):
+        super().__init__()
+        l = QVBoxLayout(self)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(0)
+        self.feld = BildFeld("EINGABE", platzhalter="kein Eingabebild", min_groesse=(300, 260))
+        l.addWidget(self.feld, 1)
+        self.b_zurueck = knopf("✕ Zurück zum Modell", "primaer", lambda: self.zurueck.emit(),
+                               ("Zurück zum Modell", "Schließt das Bild und zeigt wieder die zuletzt gewählte Version in 3D."))
+        self.b_zurueck.setParent(self)
+
+    def zeige(self, pfad, knopftext: str):
+        self.feld.setze_bild(pfad)
+        self.b_zurueck.setText(knopftext)
+        self.b_zurueck.adjustSize()
+        self._platz()
+
+    def _platz(self):
+        self.b_zurueck.move(self.width() - self.b_zurueck.width() - 18, 16)
+        self.b_zurueck.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._platz()
+
+
+class _KopfTitel(QLabel):
+    """Großer Modellname oben in der 3D-Ansicht. Zu lange Namen werden in der Mitte gekürzt (…), der volle Name steht im Tooltip."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setProperty("rolle", "h1")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(80)
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setToolTip(text)
+
+    def sizeHint(self):
+        return QSize(min(super().sizeHint().width(), 900), super().sizeHint().height())
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setFont(self.font())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        t = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, t)
+
+
+# Die vier Bereiche der rechten Spalte: Schlüssel, Nummer, Titel, Unterzeile in der Schublade
+BEREICHE = (("modell", "1", "Modell & Prüfung", "Steckbrief der gezeigten Version und was die Prüfung sagt."),
+            ("wuensche", "2", "Deine Wünsche", "Stellen am Modell markieren und aufschreiben, was sich ändern soll."),
+            ("anpassen", "3", "Anpassen & Materialien", "Materialien prüfen, leichter machen, hinstellen, Größe festlegen. "
+                                                        "Jede Änderung ergibt eine neue Version – die alte bleibt."),
+            ("entscheiden", "4", "Entscheiden", ""))
+
+
 class Ansicht3DSeite(QWidget):
     def __init__(self, fenster, kontext):
         super().__init__()
@@ -79,12 +184,42 @@ class Ansicht3DSeite(QWidget):
         self._marken: list[dict] = []
         self._letzter_ordner: Path | None = None  # zuletzt gespeichert (für „Ordner öffnen“)
         self._anm_vd: Path | None = None
+        self._eingabe_pfad: Path | None = None   # gerade groß gezeigtes Eingabebild (None = 3D-Modell)
+        self._geladen_fuer: tuple | None = None  # (Bereich, Modell) des zuletzt geladenen Modells – gleiches Modell: Kamera behalten
+        self._vgl_version: int | None = None     # Vergleichsmodus: Version auf der rechten Seite (None = aus)
+        self._vgl_fuer: tuple | None = None      # (Projekt, Bereich, Modell), für das der Vergleich gilt
+        self._pruef_hinweise = 0
         raster = QVBoxLayout(self)
         raster.setContentsMargins(0, 0, 0, 0)
         raster.setSpacing(6)
-        kopf = zeile(h2("Ergebnis ansehen & entscheiden"),
-                     label("Dreh das Modell, markiere Stellen, die sich ändern sollen – und entscheide dann rechts unten.", "dim"), "|")
-        kopf.setContentsMargins(6, 0, 0, 0)
+
+        # --- Kopf: welches Modell ist das? Groß und klar (Projekt › Bereich › Modell · Version, dazu der Auftragstitel)
+        kopf = QWidget()
+        kopf.setObjectName("modellkopf")
+        kl = QVBoxLayout(kopf)
+        kl.setContentsMargins(8, 0, 4, 0)
+        kl.setSpacing(0)
+        z1 = QHBoxLayout()
+        z1.setSpacing(10)
+        self.pfad = label("Ergebnis ansehen", "dim")
+        self.pfad.setStyleSheet("font-size: 14px;")
+        z1.addWidget(self.pfad, 1)
+        self.b_alle = knopf("☰  Alle Modelle", "werkzeug", checkbar=True, klick=self._baum_umschalten,
+                            tip=("Alle Modelle", "Blendet links die Liste aller Projekte und Modelle ein. "
+                                 "Normalerweise brauchst du sie hier nicht: Oben unter „Wartet auf dich“ springst du von Modell zu Modell.",
+                                 "Strg+B"))
+        z1.addWidget(self.b_alle)
+        kl.addLayout(z1)
+        z2 = QHBoxLayout()
+        z2.setSpacing(14)
+        self.titel = _KopfTitel("Kein Modell gewählt")
+        z2.addWidget(self.titel, 3)
+        self.auftrag_titel = label("", None)
+        self.auftrag_titel.setStyleSheet(f"font-size: {GROESSE['gross']}px; color: {FARBEN['cyan']}; font-weight: 600;")
+        self.auftrag_titel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.auftrag_titel.hide()
+        z2.addWidget(self.auftrag_titel, 2)
+        kl.addLayout(z2)
         raster.addWidget(kopf)
         # Warteschlange: „Wartet auf dich: 2 von 3“ mit Vorheriges/Nächstes und Namens-Chips (Reihenfolge wie in „Entscheiden“)
         self._wl_hinweis: tuple[str, tuple] | None = None      # (Text, (Bereich, Modell, Version), für die er gilt)
@@ -111,112 +246,235 @@ class Ansicht3DSeite(QWidget):
             leiste.layout().addWidget(b)
             self.knoepfe[name] = b
         self.knoepfe["textur"].setChecked(True)
-        self.b_markieren = knopf("⭕ Markieren", "werkzeug", checkbar=True, tip="Klick aufs Modell setzt eine Markierung mit Blickwinkel")
+        for n_, tip_ in (("textur", ("Textur", "Zeigt das Modell mit seinen Farben.")),
+                         ("draht", ("Drahtgitter", "Zeigt nur die Linien zwischen den Dreiecken – gut, um die Form zu prüfen.")),
+                         ("ohne_farbe", ("Ohne Farbe", "Zeigt das Modell einfarbig grau, damit du nur die Form siehst."))):
+            karte(self.knoepfe[n_], *tip_)
+        self.b_markieren = knopf("⭕ Markieren", "werkzeug", checkbar=True,
+                                 tip=("Markieren", "Klick aufs Modell setzt eine Markierung mit Blickwinkel. Dazu schreibst du, was sich ändern soll.",
+                                      "", "Die Markierung steht danach unter „Deine Wünsche“."))
         self.b_markieren.toggled.connect(self._markier_modus)
         leiste.layout().addWidget(self.b_markieren)
-        b = knopf("✏️ Aufmalen", "werkzeug", tip="kommt später")
-        b.setEnabled(False)
-        leiste.layout().addWidget(b)
-        self.b_masst = knopf("🧍 Maßstab 1,8 m", "werkzeug", checkbar=True)
+        self.b_vergleich = knopf("⇄ Versionen vergleichen", "werkzeug", checkbar=True, klick=self._vergleich_knopf,
+                                 tip=("Versionen vergleichen", "Zeigt zwei Versionen nebeneinander. Drehen in einer Hälfte dreht die andere mit.",
+                                      "", "Rechtsklick auf eine Version unten: „Mit … vergleichen“."))
+        leiste.layout().addWidget(self.b_vergleich)
+        # Ansicht-Optionen: seltener gebraucht, darum in einem Menü
+        self.b_optionen = knopf("👁 Ansicht ▾", "werkzeug", tip=("Ansicht-Optionen", "Maßstabsfigur, Kollisionskörper, RTS-Kamera, Bild speichern."))
+        self.optionen_menue = QMenu(self)
+        self.b_masst = self.optionen_menue.addAction("🧍  Maßstab 1,8 m")
+        self.b_masst.setCheckable(True)
+        self.b_masst.setToolTip("Stellt eine Figur von 1,8 m neben das Modell, damit du die Größe einschätzen kannst.")
         self.b_masst.toggled.connect(lambda an: self.ansicht.masstab(an))
-        leiste.layout().addWidget(self.b_masst)
-        leiste.layout().addWidget(knopf("🎥 RTS-Kamera", "werkzeug", lambda: self.ansicht.rts_kamera(), "Schräg von oben wie im Strategiespiel"))
-        b = knopf("💡 Licht", "werkzeug", tip="kommt später")
-        b.setEnabled(False)
-        leiste.layout().addWidget(b)
-        leiste.layout().addWidget(knopf("📸 Bild speichern", "werkzeug", self._bild_speichern))
-        leiste.layout().addStretch(1)
+        self.b_kollision = self.optionen_menue.addAction("🧱  Kollision zeigen")
+        self.b_kollision.setCheckable(True)
+        self.b_kollision.setToolTip("Zeigt die Kollisionskörper als magentafarbenes Gitter. Sie sind fürs Spiel da und sonst ausgeblendet.")
+        self.b_kollision.toggled.connect(lambda an: self.ansicht.kollision_zeigen(an))
+        self.optionen_menue.addSeparator()
+        self.optionen_menue.addAction("🎥  RTS-Kamera (schräg von oben)").triggered.connect(lambda: self.ansicht.rts_kamera())
+        self.optionen_menue.addAction("📸  Bild speichern …").triggered.connect(self._bild_speichern)
+        for t in ("💡  Licht (kommt später)", "✏️  Aufmalen (kommt später)"):
+            self.optionen_menue.addAction(t).setEnabled(False)
+        self.b_optionen.clicked.connect(lambda: self.optionen_menue.exec(self.b_optionen.mapToGlobal(QPoint(0, self.b_optionen.height() + 2))))
+        leiste.layout().addWidget(self.b_optionen)
         links.addWidget(leiste)
+
+        # Vergleichsleiste (nur im Vergleichsmodus): links = gezeigte Version, rechts = Vergleich, Art, Wischregler
+        self.vgl_leiste = rahmen("leiste", "fluss", 8, (10, 6, 10, 6))
+        self.vgl_leiste.setObjectName("vergleichsleiste")
+        vl = self.vgl_leiste.layout()
+        vl.addWidget(label("Vergleich:", "fett"))
+        self.vgl_links = QComboBox()
+        karte(self.vgl_links, "Linke Seite", "Die gezeigte Version. Wünsche und Markierungen gehören zu ihr.")
+        self.vgl_links.activated.connect(lambda i: self._vgl_links_gewaehlt(self.vgl_links.itemData(i)))
+        vl.addWidget(self.vgl_links)
+        vl.addWidget(label("⇄", "dim"))
+        self.vgl_rechts = QComboBox()
+        karte(self.vgl_rechts, "Rechte Seite", "Die Version zum Vergleichen. Auch ein Klick auf eine Version unten setzt sie hier ein.")
+        self.vgl_rechts.activated.connect(lambda i: self._vgl_setze(self.vgl_rechts.itemData(i)))
+        vl.addWidget(self.vgl_rechts)
+        self.vgl_arten = QButtonGroup(self)
+        self.vgl_art_knoepfe = {}
+        for art, text, tip in (("nebeneinander", "◫ Nebeneinander", "Beide Versionen nebeneinander, gleiche Kamera."),
+                               ("wischen", "⇹ Wischen", "Beide Versionen übereinander – mit dem Regler wischst du von der einen zur anderen.")):
+            b = knopf(text, "werkzeug", checkbar=True, tip=(text[2:], tip))
+            b.clicked.connect(lambda _=False, a=art: self._vgl_art(a))
+            self.vgl_arten.addButton(b)
+            self.vgl_art_knoepfe[art] = b
+            vl.addWidget(b)
+        self.vgl_art_knoepfe["nebeneinander"].setChecked(True)
+        self.vgl_regler = QSlider(Qt.Horizontal)
+        self.vgl_regler.setRange(2, 98)
+        self.vgl_regler.setValue(50)
+        self.vgl_regler.setFixedWidth(160)
+        self.vgl_regler.valueChanged.connect(lambda v: self.ansicht.vergleich_teilung(v / 100))
+        karte(self.vgl_regler, "Wischregler", "Schiebt die Trennlinie: links die gezeigte Version, rechts die Vergleichsversion.")
+        self.vgl_regler.hide()
+        vl.addWidget(self.vgl_regler)
+        self.b_vgl_aus = knopf("✕ Vergleich beenden", "werkzeug", self._vergleich_beenden, ("Vergleich beenden", "Zurück zur normalen Ansicht."))
+        vl.addWidget(self.b_vgl_aus)
+        self.vgl_leiste.hide()
+        links.addWidget(self.vgl_leiste)
+
         self.ansicht = Ansicht3D()
-        self.ansicht.setMinimumSize(420, 340)
+        self.ansicht.setMinimumSize(320, 300)
         self.ansicht.markiert.connect(self._markiert)
         self.ansicht.markierung_gewaehlt.connect(self._marke_fokus)
         self.ansicht.webgl_status.connect(self._webgl)
+        self.ansicht.ansicht_gewaehlt.connect(self._ansicht_gewaehlt)
         buehne = rahmen("buehne", "v", 4, (0, 0, 0, 0))            # organischer Rahmen um das WebGL-Feld
-        buehne.layout().addWidget(self.ansicht, 1)
+        self.eingabe_ansicht = _Eingabeansicht()                   # Eingabebild groß (statt 3D), mit „zurück zum Modell“
+        self.eingabe_ansicht.zurueck.connect(self._eingabe_schliessen)
+        self.stapel_3d = QStackedWidget()
+        self.stapel_3d.addWidget(self.ansicht)
+        self.stapel_3d.addWidget(self.eingabe_ansicht)
+        buehne.layout().addWidget(self.stapel_3d, 1)
         links.addWidget(buehne, 1)
-        self.info = label("Ziehen = drehen · Mausrad = zoomen · Rechtsklick = verschieben", "klein")
-        self.info.setContentsMargins(14, 0, 10, 0)
-        buehne.layout().addWidget(self.info)
+        fuss = QHBoxLayout()
+        fuss.setContentsMargins(14, 0, 10, 2)
+        self.info = label("", "klein", wort=True)
+        fuss.addWidget(self.info, 1)
+        self.b_rechts = knopf("🖱 Rechte Taste: drehen", "werkzeug", checkbar=True, klick=self._rechte_taste,
+                              tip=("Rechte Maustaste", "Legt fest, was Ziehen mit der rechten Taste macht: das Modell drehen oder es verschieben.",
+                                   "", "Die mittlere Taste verschiebt immer, das Mausrad zoomt. Links ziehen dreht immer."))
+        fuss.addWidget(self.b_rechts)
+        buehne.layout().addLayout(fuss)
+        self._webgl(True, "")
+        # Kennzahlen nebeneinander (nur im Vergleich)
+        self.kennzahlen = rahmen("karte2", "v", 0, (14, 8, 14, 8))
+        self.kennzahlen.setObjectName("kennzahlen")
+        self.kz_gitter = QGridLayout()
+        self.kz_gitter.setHorizontalSpacing(18)
+        self.kz_gitter.setVerticalSpacing(4)
+        self.kennzahlen.layout().addLayout(self.kz_gitter)
+        self.kennzahlen.hide()
+        links.addWidget(self.kennzahlen)
         self.versionen = QListWidget()
         self.versionen.setViewMode(QListWidget.IconMode)
         self.versionen.setFlow(QListWidget.LeftToRight)
         self.versionen.setWrapping(False)
-        self.versionen.setGridSize(QSize(100, 104))
+        self.versionen.setGridSize(QSize(100, 108))
         self.versionen.setIconSize(QSize(72, 72))
-        self.versionen.setFixedHeight(118)
+        self.versionen.setMinimumHeight(136)                      # Platz für Kachel + Beschriftung + evtl. Rollbalken
+        self.versionen.viewport().installEventFilter(self)
+        self.versionen.setMouseTracking(True)
         self.versionen.setObjectName("versionen")
         self.versionen.setMovement(QListWidget.Static)
         self.versionen.currentItemChanged.connect(self._version_gewaehlt)
+        self.versionen.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.versionen.customContextMenuRequested.connect(self._versionen_menue)
+        self.vergleich = label("", "klein", wort=True)             # „Was ist anders?“ zur gewählten Version
+        self.vergleich.setContentsMargins(14, 0, 10, 0)
+        links.addWidget(self.vergleich)
         links.addWidget(self.versionen)
         hl.addLayout(links, 1)
 
-        # --- rechts: Panel im gleichen organischen Stil wie der Rest
-        self.panel = SeitenPanel(352)
-        hl.addWidget(self.panel)
-        self.titel = h2("Kein Modell gewählt")
-        self.titel.setWordWrap(True)
-        self.titel.setContentsMargins(0, 6, 0, 0)
-        self.panel.kopf.addWidget(self.titel)
+        # --- Mitte: Schublade (öffnet sich per Kachel, die 3D-Ansicht bleibt daneben sichtbar)
+        self.schublade = Schublade()
+        self.schublade.geschlossen.connect(self._kacheln_markieren)
+        hl.addWidget(self.schublade)
+        sm = {k: self.schublade.seite(k, nr, t, u) for k, nr, t, u in BEREICHE[:3]}
+
+        # --- rechts: vier große Kacheln; „Entscheiden“ hat die großen Knöpfe direkt dabei
+        spalte = QWidget()
+        spalte.setObjectName("kachelspalte")
+        spalte.setFixedWidth(272)
+        rl = QVBoxLayout(spalte)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(10)
+        self.kacheln: dict[str, HauptKachel] = {}
+        for k_, nr, t, _u in BEREICHE[:3]:
+            kach = HauptKachel(nr, t, "", lambda _=False, k_=k_: self.schublade_umschalten(k_))
+            karte(kach, t, _u, "", "Klick öffnet die Bearbeitung daneben – die 3D-Ansicht bleibt sichtbar.")
+            self.kacheln[k_] = kach
+            rl.addWidget(kach)
+        rl.addStretch(1)
+        self.entscheid_karte = rahmen("seiter", "v", 8, (12, 14, 12, 14))
+        self.entscheid_karte.setObjectName("entscheiden")
+        ek = self.entscheid_karte.layout()
+        s4 = Abschnitt("4", "Entscheiden", "")
+        s4.titel.setStyleSheet(f"margin-top: 0px; font-size: {GROESSE['gross']}px;")
+        self.s4 = s4
+        ek.addWidget(s4)
         self.status_hinweis = banner("", "warn")
-        self.panel.kopf.addWidget(self.status_hinweis)
-        m = self.panel.mitte
+        s4.add(self.status_hinweis)
+        u = s4.inhalt
+        rl.addWidget(self.entscheid_karte)
+        hl.addWidget(spalte)
+        self.spalte = spalte
 
-        # 1 Steckbrief
-        s1 = Abschnitt("1", "Steckbrief", "Das ist das Modell, das die KI geknetet hat.")
+        # Seite 1: Modell & Prüfung
+        m1 = sm["modell"]
+        m1.addWidget(label("Steckbrief", "h3"))
         self.kv = QVBoxLayout()
-        self.kv.setSpacing(2)
-        s1.add(self.kv)
-        self.pruef_titel = label("Mini-Prüfung", "klein")
-        s1.add(self.pruef_titel)
+        self.kv.setSpacing(6)
+        m1.addLayout(self.kv)
+        self.pruef_falter = QWidget()                              # Prüfung: ganz offen, große Zeilen
+        pf = QVBoxLayout(self.pruef_falter)
+        pf.setContentsMargins(0, 0, 0, 0)
+        pf.setSpacing(6)
+        self.pruef_titel_label = label("Prüfung", "h3")
+        pf.addWidget(self.pruef_titel_label)
         self.pruef = QVBoxLayout()
-        self.pruef.setSpacing(3)
-        s1.add(self.pruef)
-        m.addWidget(s1)
-        m.addWidget(trennlinie())
+        self.pruef.setSpacing(6)
+        pf.addLayout(self.pruef)
+        self.pruef_titel = self.pruef_falter
+        m1.addWidget(self.pruef_falter)
+        m1.addWidget(label("Gegenüber der vorigen Version", "h3"))
+        self.vergleich_lang = label("", "text", wort=True)
+        m1.addWidget(self.vergleich_lang)
+        self.b_vgl_aus_schublade = knopf("⇄ Mit einer anderen Version vergleichen", klick=lambda: self.vergleich_starten(),
+                                         tip=("Versionen vergleichen", "Zeigt diese und die vorige Version nebeneinander, mit gemeinsamer Kamera."))
+        m1.addWidget(self.b_vgl_aus_schublade)
+        m1.addStretch(1)
 
-        # M Materialien (nur sichtbar, wenn das Modell Materialplätze hat)
-        self.material = MaterialAbschnitt(kontext, self.ansicht, self._meld)
-        self.ansicht.flaeche_gewaehlt.connect(self.material.flaeche_gewaehlt)
-        m.addWidget(self.material)
-        self.material_linie = trennlinie()
-        m.addWidget(self.material_linie)
-
-        # 2 Deine Wünsche
-        s2 = Abschnitt("2", "Deine Wünsche", "Was soll anders werden? Markiere Stellen am Modell oder schreib es allgemein auf.")
+        # Seite 2: Deine Wünsche
+        m2 = sm["wuensche"]
         self.wuensche = QVBoxLayout()
-        self.wuensche.setSpacing(5)
-        s2.add(self.wuensche)
-        self.b_stelle = knopf("⭕ Stelle am Modell markieren", klick=lambda: self.b_markieren.setChecked(True),
-                              tip="Schaltet oben „Markieren“ ein – dann klickst du auf die Stelle am Modell")
-        s2.add(self.b_stelle)
-        self.neu_box = QWidget()
-        nb = QVBoxLayout(self.neu_box)
-        nb.setContentsMargins(0, 0, 0, 0)
-        nb.setSpacing(5)
+        self.wuensche.setSpacing(8)
+        m2.addLayout(self.wuensche)
+        self.b_stelle = knopf("⭕  Stelle am Modell markieren", "gross", klick=lambda: self.b_markieren.setChecked(True),
+                              tip=("Stelle markieren", "Schaltet oben „Markieren“ ein. Danach klickst du auf die Stelle am Modell und schreibst dazu, was sich ändern soll."))
+        m2.addWidget(self.b_stelle)
+        self.neu_box = rahmen("wunsch", "v", 8, (12, 12, 12, 12))
+        nb = self.neu_box.layout()
         self.marke_hinweis = label("", "warn", wort=True)
         nb.addWidget(self.marke_hinweis)
         self.neu_text = QLineEdit()
         self.neu_text.setPlaceholderText("Was soll sich an dieser Stelle ändern?")
         self.neu_text.returnPressed.connect(self._marke_anlegen)
         nb.addWidget(mit_mikro(self.neu_text))
-        self.b_marke = knopf("＋ Wunsch speichern", klick=self._marke_anlegen)
+        self.neu_arten = AenderungsChips()                    # was an dieser Stelle anders werden soll
+        nb.addWidget(self.neu_arten)
+        self.b_marke = knopf("＋ Wunsch speichern", "primaer", klick=self._marke_anlegen)
         nb.addWidget(self.b_marke)
         self.neu_box.hide()
-        s2.add(self.neu_box)
-        s2.add(label("Allgemeine Anmerkung (gilt fürs ganze Modell)", "klein"))
-        self.anmerkung = textfeld(hoehe=64, platzhalter="z. B. Griff zu dick, Klinge matter …")
+        m2.addWidget(self.neu_box)
+        m2.addSpacing(6)
+        m2.addWidget(label("Allgemeine Anmerkung (fürs ganze Modell)", "h3"))
+        self.anmerkung = textfeld(hoehe=96, platzhalter="z. B. Griff zu dick, Klinge matter …")
         self.anmerkung.textChanged.connect(lambda: self._anm_timer.start())
-        s2.add(mit_mikro(self.anmerkung))
+        m2.addWidget(mit_mikro(self.anmerkung))
+        m2.addWidget(label("Betrifft (mehrere möglich):", "dim"))
+        self.anmerkung_arten = AenderungsChips()
+        self.anmerkung_arten.geaendert.connect(lambda _a: self._anm_timer.start())
+        m2.addWidget(self.anmerkung_arten)
+        m2.addStretch(1)
         self._anm_timer = QTimer(self)
         self._anm_timer.setSingleShot(True)
         self._anm_timer.setInterval(700)
         self._anm_timer.timeout.connect(self._anmerkung_speichern)
-        m.addWidget(s2)
-        m.addWidget(trennlinie())
+        self._anm_timer.timeout.connect(self._kacheln_aktualisieren)
 
-        # 3 Anpassen
-        s3 = Abschnitt("3", "Anpassen", "Verändert das Modell selbst. Dabei entsteht eine neue Version – die alte bleibt erhalten.")
+        # Seite 3: Anpassen & Materialien
+        m3 = sm["anpassen"]
+        self.material = MaterialAbschnitt(kontext, self.ansicht, self._meld)
+        self.ansicht.flaeche_gewaehlt.connect(self.material.flaeche_gewaehlt)
+        m3.addWidget(self.material)
+        self.material_linie = trennlinie()                        # (bleibt für Tests/Kompatibilität, unsichtbar)
+        self.material_linie.hide()
+        s3 = FaltAbschnitt("", "Anpassen", "Verändert das Modell selbst. Es entsteht eine neue Version – die alte bleibt erhalten.", offen=True)
+        self.s3 = s3
         self.reduz_regler = QSlider(Qt.Horizontal)
         self.reduz_regler.setRange(REDUZIER_MIN, REDUZIER_MAX)
         self.reduz_regler.setSingleStep(500)
@@ -224,38 +482,36 @@ class Ansicht3DSeite(QWidget):
         self.reduz_regler.setValue(8_000)
         self.reduz_regler.valueChanged.connect(self._regler)
         self.reduz_wert = label("", "fett")
-        s3.add(label("Dreiecke sind die kleinen Flächen, aus denen das Modell besteht. Weniger davon = schnelleres Spiel, gröbere Form.", "klein", wort=True))
+        karte(self.reduz_regler, "Dreiecke", "Dreiecke sind die kleinen Flächen, aus denen das Modell besteht. Weniger davon = schnelleres Spiel, gröbere Form.")
         s3.add(zeile(label("Ziel:", "dim"), self.reduz_wert, "|"))
         s3.add(self.reduz_regler)
         self.b_reduz = AktionsKnopf("📉", "Leichter machen fürs Spiel", "", self._reduzieren)
         s3.add(self.b_reduz)
-        self.b_ausr = AktionsKnopf("🧭", "Richtig hinstellen (Boden unten, mittig)",
-                                   "Damit es im Spiel gut zu platzieren ist.", self._ausrichten)
+        self.b_ausr = AktionsKnopf("🧭", "Richtig hinstellen", "Boden unten, mittig – gut zu platzieren.", self._ausrichten)
         s3.add(self.b_ausr)
         self.b_masst_setzen = AktionsKnopf("📏", "Größe festlegen …", "Du sagst, wie hoch oder lang es sein soll.", self._masstab_setzen)
         s3.add(self.b_masst_setzen)
         s3.add(AktionsKnopf("🎨", "Textur backen", "Packt die Farben fest in ein Bild.", spaeter=True))
         s3.add(AktionsKnopf("🪜", "LOD (Detailstufen)", "Einfachere Fassungen für die Ferne.", spaeter=True))
-        m.addWidget(s3)
-        m.addStretch(1)
+        m3.addWidget(s3)
+        m3.addStretch(1)
         self._regler(8_000)
 
-        # 4 Deine Entscheidung (fest unten)
-        u = self.panel.unten
-        u.addWidget(trennlinie())
-        s4 = Abschnitt("4", "Deine Entscheidung", "")
-        u.addWidget(s4)
-        u = s4.inhalt
+        # 4 Entscheiden (Knöpfe direkt in der Karte rechts unten)
         self.box_offen = QWidget()
         bo = QVBoxLayout(self.box_offen)
         bo.setContentsMargins(0, 0, 0, 0)
-        bo.setSpacing(6)
-        self.b_ok = GrosserKnopf("✓  Passt so – abnehmen", "Fertig – wird bereitgestellt.", "primaer", self._abnehmen)
+        bo.setSpacing(8)
+        self.b_ok = GrosserKnopf("✓  Passt so – abnehmen", "", "primaer", self._abnehmen)
+        karte(self.b_ok, "Passt so – abnehmen", "Das Modell ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.", "",
+              "Danach kannst du es speichern; die Abnahme lässt sich zurücknehmen.")
         bo.addWidget(self.b_ok)
         zwei = QHBoxLayout()
-        zwei.setSpacing(6)
-        self.b_nachbessern = GrosserKnopf("↻  Nachbessern", "mit deinen Wünschen", "neutral", self._nachbessern_zeigen)
-        self.b_weg = GrosserKnopf("✗  Verwerfen", "weg damit", "gefahr", self._verwerfen)
+        zwei.setSpacing(8)
+        self.b_nachbessern = GrosserKnopf("↻  Nachbessern", "", "neutral", self._nachbessern_zeigen)
+        karte(self.b_nachbessern, "Nachbessern", "Schickt deine Wünsche und Markierungen zurück: neu kneten oder den KI-Assistenten beauftragen.")
+        self.b_weg = GrosserKnopf("✗  Verwerfen", "", "gefahr", self._verwerfen)
+        karte(self.b_weg, "Verwerfen", "Das Modell fliegt aus der Warteschlange. Du kannst es später wieder aufnehmen.")
         zwei.addWidget(self.b_nachbessern)
         zwei.addWidget(self.b_weg)
         bo.addLayout(zwei)
@@ -295,39 +551,363 @@ class Ansicht3DSeite(QWidget):
         kontext.job_ereignis.connect(self._job)
         self.neu()
 
+    # ---------- Kacheln & Schublade ----------
+    def schublade_oeffnen(self, schluessel: str):
+        self.schublade.zeige(schluessel)
+        self._schublade_breite()
+        self._kacheln_markieren()
+
+    def schublade_umschalten(self, schluessel: str):
+        """Klick auf eine Kachel: öffnet ihre Schublade; ist sie schon offen, klappt sie zu."""
+        if self.schublade.ist_offen(schluessel):
+            self.schublade.schliessen()
+        else:
+            self.schublade_oeffnen(schluessel)
+
+    def _schublade_breite(self):
+        """Breit genug zum Arbeiten, aber die 3D-Ansicht bleibt daneben gut sichtbar."""
+        self.schublade.setFixedWidth(max(380, min(520, int(self.width() * 0.36))))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._schublade_breite()
+
+    def _kacheln_markieren(self):
+        for k_, kach in self.kacheln.items():
+            kach.setze_gewaehlt(self.schublade.ist_offen(k_))
+
+    def _kacheln_aktualisieren(self):
+        """Kurzinfos auf den Kacheln (was steckt drin, ohne sie zu öffnen)."""
+        tri, masse = getattr(self, "_tri", None), getattr(self, "_masse_kurz", "")
+        teile = [f"{_tausend(tri)} Dreiecke"] if tri is not None else []
+        if masse:
+            teile.append(masse)
+        h = self._pruef_hinweise
+        zeile2 = (f"Prüfung: {h} Hinweis{'e' if h != 1 else ''}" if h else "Prüfung: alles in Ordnung") if self.pruef_falter.property("hat") else ""
+        info = " · ".join(teile) if teile else "Noch keine Version"
+        self.kacheln["modell"].setze_info(info + ("\n" + zeile2 if zeile2 else ""), "warn" if h else None)
+        offen = sum(1 for m_ in self._marken if not m_.get("erledigt"))
+        anm = bool(self.anmerkung.toPlainText().strip())
+        if offen:
+            t = f"{offen} offener Wunsch" if offen == 1 else f"{offen} offene Wünsche"
+            t += " + Anmerkung" if anm else ""
+        elif anm:
+            t = "Anmerkung notiert"
+        else:
+            t = "Noch keine Wünsche – Stelle am Modell markieren"
+        self.kacheln["wuensche"].setze_info(t, "warn" if offen or anm else None)
+        n_mat = len((self.material._uebersicht or {}).get("plaetze", []) or [])
+        mat = f"{n_mat} Material{'ien' if n_mat != 1 else ''}" if n_mat else "Keine Materialien festgelegt"
+        self.kacheln["anpassen"].setze_info(mat + "\nLeichter machen · Hinstellen · Größe")
+
+    def zustand_fuer_foto(self, zustand: str):
+        """Nur für Bildschirmfotos (planung/technik/ui3_bilder): stellt einen typischen Zustand her."""
+        self.schublade.schliessen()
+        if self._vgl_version is not None and zustand not in ("vergleich", "vergleich_wischen"):
+            self._vergleich_beenden()
+        if zustand in self.kacheln:
+            self.schublade_oeffnen(zustand)
+        elif zustand.startswith("vergleich"):
+            self.vergleich_starten()
+            if zustand == "vergleich_wischen":
+                self._vgl_art("wischen")
+                self.vgl_regler.setValue(42)
+
     # ---------- Laden ----------
-    def _webgl(self, ok, text):
-        self.info.setText("Ziehen = drehen · Mausrad = zoomen · Rechtsklick = verschieben" if ok else
-                          "3D nicht verfügbar – Vorschaubild statt Modell. " + text)
+    HILFE_RECHTS = {"drehen": "Links oder rechts ziehen = drehen · Mitte ziehen = verschieben · Mausrad = zoomen · Würfel oben rechts = Ansicht wählen",
+                    "verschieben": "Links ziehen = drehen · Rechts oder Mitte ziehen = verschieben · Mausrad = zoomen · Würfel oben rechts = Ansicht wählen"}
+
+    def _webgl(self, ok, text=""):
+        self._webgl_ok = ok
+        self._hilfezeile()
+        if not ok:
+            self.info.setText("3D nicht verfügbar – Vorschaubild statt Modell. " + text)
+
+    def _hilfezeile(self):
+        if getattr(self, "_webgl_ok", True):
+            self.info.setText(self.HILFE_RECHTS["verschieben" if self.b_rechts.isChecked() else "drehen"])
+
+    def _rechte_taste(self, verschieben: bool):
+        self.b_rechts.setText("🖱 Rechte Taste: verschieben" if verschieben else "🖱 Rechte Taste: drehen")
+        self.ansicht.rechte_taste("verschieben" if verschieben else "drehen")
+        self._hilfezeile()
+
+    def _ansicht_gewaehlt(self, name: str):
+        self.kontext.meldung.emit({"einpassen": "Modell eingepasst.", "iso": "Ansicht: schräg (Iso)."}.get(name, f"Ansicht: {name}."))
 
     def _daten(self):
         self._versionsliste()
         self._entscheidung_zeigen()
 
+    BILDENDUNGEN = (".png", ".jpg", ".jpeg", ".webp")
+
+    def _quellbilder(self, md) -> list[Path]:
+        q = md / "quellen" if md is not None else None
+        if q is None or not q.is_dir():
+            return []
+        return [p for p in sorted(q.glob("*")) if p.suffix.lower() in self.BILDENDUNGEN]
+
     def _versionsliste(self):
+        """Versionsleiste unten: „Eingabe“ (ein Eintrag je Bild, klickbar nur wenn es eins gibt) und die Versionen."""
         k = self.kontext
         self.versionen.blockSignals(True)
         self.versionen.clear()
         md = k.modell_dir()
         if md is not None:
-            q = [p for p in sorted((md / "quellen").glob("*")) if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")] if (md / "quellen").is_dir() else []
+            q = self._quellbilder(md)
             if q:
-                it = QListWidgetItem(QIcon(QPixmap(str(q[0])).scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)), "Eingabe")
-                it.setData(Qt.UserRole, -1)
-                it.setFlags(it.flags() & ~Qt.ItemIsSelectable)
+                for i, pfad in enumerate(q):
+                    name = "Eingabe" if len(q) == 1 else f"Eingabe {i + 1}"
+                    it = QListWidgetItem(QIcon(QPixmap(str(pfad)).scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)), name)
+                    it.setData(Qt.UserRole, str(pfad))
+                    it.setToolTip(f"{pfad.name}: Klick zeigt das Bild groß – das Bild, aus dem geknetet wurde.")
+                    self.versionen.addItem(it)
+                    if self._eingabe_pfad == pfad:
+                        self.versionen.setCurrentItem(it)
+            else:
+                it = QListWidgetItem(_platzhalter_icon("🖼", "kein Bild"), "Eingabe")   # nichts zu zeigen: gedämpft, nicht klickbar, Karte erklärt warum
+                it.setData(Qt.UserRole, None)
+                it.setFlags(Qt.NoItemFlags)
+                it.setToolTip("Kein Eingabebild vorhanden – dieses Modell wurde nicht aus einem Bild geknetet.")
                 self.versionen.addItem(it)
             for n in kern.wert("projekte.versionen_liste", md, standard=[]):
                 vd = md / "versionen" / f"v{n}"
                 vorschau = sorted((vd / "vorschau").glob("*.png")) if (vd / "vorschau").is_dir() else []
                 man = kern.wert("versionen.manifest_lesen", vd, standard={})
-                it = QListWidgetItem(f"v{n}" + (" ✓" if man.get("status") == "abgenommen" else ""))
+                seite = ""
+                if self._vgl_version is not None:
+                    seite = "  ◧ links" if n == k.version else ("  ◨ rechts" if n == self._vgl_version else "")
+                it = QListWidgetItem(f"v{n}" + (" ✓" if man.get("status") == "abgenommen" else "") + seite)
                 if vorschau:
                     it.setIcon(QIcon(QPixmap(str(vorschau[0])).scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+                else:
+                    it.setIcon(_platzhalter_icon("🧊", "ohne Vorschau"))
                 it.setData(Qt.UserRole, n)
+                it.setToolTip(f"Version {n}: Klick setzt sie im Vergleich rechts ein." if self._vgl_version is not None else
+                              f"Version {n}: Klick zeigt sie in 3D. Rechtsklick: „Mit v{n} vergleichen“.")
                 self.versionen.addItem(it)
-                if k.version == n:
+                if k.version == n and self._eingabe_pfad is None:
                     self.versionen.setCurrentItem(it)
         self.versionen.blockSignals(False)
+
+    def eventFilter(self, obj, ev):
+        """Handcursor nur über Einträgen, die auch etwas tun."""
+        if obj is self.versionen.viewport() and ev.type() == QEvent.MouseMove:
+            it = self.versionen.itemAt(ev.position().toPoint())
+            klickbar = it is not None and bool(it.flags() & Qt.ItemIsSelectable)
+            self.versionen.viewport().setCursor(Qt.PointingHandCursor if klickbar else Qt.ArrowCursor)
+        return super().eventFilter(obj, ev)
+
+    def versionsleiste_klickbar(self) -> list[tuple[str, bool]]:
+        """(Name, klickbar?) je Eintrag – für Tests: klickbar genau dann, wenn eine Aktion dahintersteckt."""
+        out = []
+        for i in range(self.versionen.count()):
+            it = self.versionen.item(i)
+            out.append((it.text(), bool(it.flags() & Qt.ItemIsSelectable) and it.data(Qt.UserRole) is not None))
+        return out
+
+    def _vergleich_zeigen(self):
+        """Eine Zeile über der Versionsleiste: was an der gezeigten Version anders ist als an der vorigen."""
+        k = self.kontext
+        if self._vgl_version is not None:
+            return
+        md, vd = k.modell_dir(), k.version_dir()
+        if self._eingabe_pfad is not None:
+            self.vergleich.setText(f"Eingabebild {self._eingabe_pfad.name} – daraus hat die KI das Modell geknetet. Klick auf eine Version bringt dich zurück zum Modell.")
+            return
+        if md is None or vd is None or not vd.is_dir() or k.version is None:
+            self.vergleich.setText("")
+            return
+        vs = kern.wert("projekte.versionen_liste", md, standard=[])
+        vorige = max([n for n in vs if n < k.version], default=None)
+        man = kern.wert("versionen.manifest_lesen", vd, standard={})
+        alt = kern.wert("versionen.manifest_lesen", md / "versionen" / f"v{vorige}", standard={}) if vorige is not None else None
+        self.vergleich.setText(vergleichstext(man, alt, k.version, vorige))
+        self.vergleich_lang.setText(self.vergleich.text())
+
+    def _version_gewaehlt(self, item, _=None):
+        if item is None:
+            return
+        daten = item.data(Qt.UserRole)
+        if daten is None:
+            return
+        if isinstance(daten, str):                         # Eingabebild groß zeigen
+            if self._vgl_version is not None:
+                self._vergleich_beenden()
+            self._eingabe_zeigen(Path(daten))
+            return
+        if self._vgl_version is not None:                  # im Vergleich: Klick setzt die rechte Seite
+            if daten != self.kontext.version:
+                self._vgl_setze(daten)
+            else:
+                self._versionsliste()
+            return
+        if self._eingabe_pfad is not None:
+            self._eingabe_pfad = None
+            self.stapel_3d.setCurrentWidget(self.ansicht)
+        self.kontext.version = daten
+        self.neu()
+
+    def _versionen_menue(self, pos):
+        it = self.versionen.itemAt(pos)
+        n = it.data(Qt.UserRole) if it is not None else None
+        m = QMenu(self)
+        k = self.kontext
+        if isinstance(n, int) and n != k.version:
+            m.addAction(f"⇄  Mit v{n} vergleichen").triggered.connect(lambda: self.vergleich_starten(n))
+            m.addAction(f"🧊  v{n} allein zeigen").triggered.connect(lambda: self._version_allein(n))
+        if self._vgl_version is not None:
+            m.addAction("✕  Vergleich beenden").triggered.connect(lambda: self._vergleich_beenden())
+        if not m.actions():
+            return
+        m.exec(self.versionen.viewport().mapToGlobal(pos))
+
+    def _version_allein(self, n: int):
+        self._vergleich_beenden(neu_laden=False)
+        self.kontext.version = n
+        self.neu()
+
+    # ---------- Versionen vergleichen ----------
+    def _alle_versionen(self) -> list[int]:
+        md = self.kontext.modell_dir()
+        return kern.wert("projekte.versionen_liste", md, standard=[]) if md is not None else []
+
+    def vergleich_starten(self, mit: int | None = None) -> bool:
+        """Vergleichsmodus an: links die gezeigte Version, rechts ``mit`` (ohne Angabe: die vorige, sonst die nächste)."""
+        k = self.kontext
+        vs = self._alle_versionen()
+        if k.version is None or len(vs) < 2:
+            self.b_vergleich.setChecked(False)
+            k.meldung.emit("Zum Vergleichen braucht dieses Modell mindestens zwei Versionen.")
+            return False
+        if mit not in vs or mit == k.version:
+            mit = self._partner(vs)
+        if self._eingabe_pfad is not None:
+            self._eingabe_pfad = None
+            self.stapel_3d.setCurrentWidget(self.ansicht)
+        self._vgl_version = mit
+        self._vgl_fuer = (k.projekt, k.bereich, k.modell)
+        self.b_vergleich.setChecked(True)
+        self.vgl_leiste.show()
+        self.schublade.schliessen()                       # Platz für zwei Ansichten
+        self._vergleich_aktualisieren()
+        self._vgl_art("wischen" if self.vgl_art_knoepfe["wischen"].isChecked() else "nebeneinander")
+        return True
+
+    def _partner(self, vs: list[int]) -> int:
+        v = self.kontext.version
+        vorige = max([n for n in vs if n < v], default=None)
+        return vorige if vorige is not None else min(n for n in vs if n != v)
+
+    def _vergleich_aktualisieren(self):
+        """Lädt die rechte Version (Kamera bleibt stehen), füllt Auswahlfelder, Versionsleiste und Kennzahlen."""
+        k = self.kontext
+        md, vs = k.modell_dir(), self._alle_versionen()
+        if md is None or k.version is None or len(vs) < 2:
+            self._vergleich_beenden()
+            return
+        if self._vgl_version not in vs or self._vgl_version == k.version:
+            self._vgl_version = self._partner(vs)
+        vd_a, vd_b = k.version_dir(), md / "versionen" / f"v{self._vgl_version}"
+        self.ansicht.vergleich_laden(vd_b / "modell.glb", f"v{k.version}", f"v{self._vgl_version}")
+        for combo, wert in ((self.vgl_links, k.version), (self.vgl_rechts, self._vgl_version)):
+            combo.blockSignals(True)
+            combo.clear()
+            for n in vs:
+                combo.addItem(f"v{n}" + ("  (links)" if combo is self.vgl_rechts and n == k.version else ""), n)
+            combo.setCurrentIndex(vs.index(wert))
+            combo.blockSignals(False)
+        self._versionsliste()
+        a, b = kennzahlen(vd_a), kennzahlen(vd_b)
+        self._kennzahlen_zeigen(a, b, k.version, self._vgl_version)
+        liste = unterschiede(b["manifest"], a["manifest"])
+        self.vergleich.setText(f"v{self._vgl_version} gegenüber v{k.version}: " + (" · ".join(liste) if liste else
+                               "keine messbaren Unterschiede (Maße, Dreiecke, Einstellungen gleich)."))
+
+    def _kennzahlen_zeigen(self, a: dict, b: dict, na: int, nb: int):
+        g = self.kz_gitter
+        leeren(g)
+        gross = f"font-size: {GROESSE['text']}px;"
+        for sp, text in ((1, f"◧ v{na}  (links)"), (2, f"◨ v{nb}  (rechts)")):
+            t = label(text, "fett")
+            t.setStyleSheet(gross + f"color: {FARBEN['cyan'] if sp == 1 else FARBEN['magenta']};")
+            g.addWidget(t, 0, sp)
+        for z, (name, wa, wb, anders) in enumerate(kennzahlen_zeilen(a, b), start=1):
+            n = label(name, "dim")
+            n.setStyleSheet(gross)
+            g.addWidget(n, z, 0)
+            for sp, w in ((1, wa), (2, wb)):
+                l_ = label(w, None, wort=True)
+                l_.setStyleSheet(gross + (f"color: {FARBEN['accent2']}; font-weight: 700;" if anders else ""))
+                g.addWidget(l_, z, sp)
+        g.setColumnStretch(1, 1)
+        g.setColumnStretch(2, 1)
+        self.kennzahlen.show()
+
+    def _vgl_art(self, art: str):
+        self.vgl_art_knoepfe[art].setChecked(True)
+        self.vgl_regler.setVisible(art == "wischen")
+        self.ansicht.vergleich_art(art)
+        if art == "wischen":
+            self.ansicht.vergleich_teilung(self.vgl_regler.value() / 100)
+
+    def _vgl_setze(self, n):
+        if n is None or n == self.kontext.version or self._vgl_version is None:
+            return
+        self._vgl_version = n
+        self._vergleich_aktualisieren()
+
+    def _vgl_links_gewaehlt(self, n):
+        k = self.kontext
+        if n is None or n == k.version:
+            return
+        if n == self._vgl_version:                       # Seiten tauschen
+            self._vgl_version = k.version
+        k.version = n
+        self.neu()
+
+    def _vergleich_knopf(self, an: bool):
+        if an:
+            self.vergleich_starten()
+        else:
+            self._vergleich_beenden()
+
+    def _vergleich_beenden(self, neu_laden=True):
+        war = self._vgl_version is not None
+        self._vgl_version = None
+        self._vgl_fuer = None
+        self.b_vergleich.setChecked(False)
+        self.vgl_leiste.hide()
+        self.kennzahlen.hide()
+        if war:
+            self.ansicht.vergleich_beenden()
+        if neu_laden:
+            self._versionsliste()
+            self._vergleich_zeigen()
+
+    def vergleich_aktiv(self) -> tuple[int, int] | None:
+        """(links, rechts) im Vergleichsmodus, sonst None."""
+        return (self.kontext.version, self._vgl_version) if self._vgl_version is not None else None
+
+    # ---------- Projektbaum (hier standardmäßig zu: „Wartet auf dich“ ist der Hauptweg) ----------
+    def _baum_umschalten(self, an: bool):
+        f = self.fenster
+        if hasattr(f, "b_baum") and hasattr(f, "_baum_knopf"):
+            f.b_baum.setChecked(an)
+            f._baum_knopf(an)
+
+    def _eingabe_zeigen(self, pfad: Path):
+        self._eingabe_pfad = pfad
+        v = self.kontext.version
+        self.eingabe_ansicht.zeige(pfad, f"✕  Zurück zum Modell" + (f" (v{v})" if v is not None else ""))
+        self.stapel_3d.setCurrentWidget(self.eingabe_ansicht)
+        self._vergleich_zeigen()
+
+    def _eingabe_schliessen(self):
+        self._eingabe_pfad = None
+        self.stapel_3d.setCurrentWidget(self.ansicht)
+        self._versionsliste()
+        self._vergleich_zeigen()
 
     def _auftrag(self):
         """Neuester Auftrag zu diesem Modell (für Prüfliste und Statuswechsel)."""
@@ -343,9 +923,15 @@ class Ansicht3DSeite(QWidget):
         self._neu_punkt = None
         self.neu_box.hide()
         self.meldung.hide()
+        if self._eingabe_pfad is not None and (md is None or not self._eingabe_pfad.is_file()):
+            self._eingabe_pfad = None
+            self.stapel_3d.setCurrentWidget(self.ansicht)
+        self._kopf_zeigen()
+        if self._vgl_fuer is not None and self._vgl_fuer != (k.projekt, k.bereich, k.modell):
+            self._vergleich_beenden(neu_laden=False)            # anderes Modell: Vergleich passt nicht mehr
         if md is None:
             self.titel.setText("Kein Modell gewählt")
-            self._fuelle_kv([("Wähle links im Baum ein Modell", "")])
+            self._fuelle_kv([("Wähle oben unter „Wartet auf dich“ oder über „☰ Alle Modelle“ ein Modell.", "")])
             self._fuelle_pruefung([])
             self._material_zeigen(None, leer=True)
             self.ansicht.leeren()
@@ -353,6 +939,8 @@ class Ansicht3DSeite(QWidget):
             self._zeige_wuensche([])
             self._anm_laden(None)
             self._entscheidung_zeigen()
+            self._tri, self._masse_kurz = None, ""
+            self._kacheln_aktualisieren()
             return
         if k.version is None:
             vs = kern.wert("projekte.versionen_liste", md, standard=[])
@@ -370,10 +958,14 @@ class Ansicht3DSeite(QWidget):
             self._zeige_wuensche([])
             self._anm_laden(None)
             self._entscheidung_zeigen()
+            self._tri, self._masse_kurz = None, ""
+            self._kacheln_aktualisieren()
             return
         self.titel.setText(f"{mj.get('name', k.modell)} · v{k.version}")
         vorschau = sorted((vd / "vorschau").glob("*.png")) if (vd / "vorschau").is_dir() else []
-        self.ansicht.laden(vd / "modell.glb", vorschau[0] if vorschau else None)
+        gleich = self._geladen_fuer == (k.bereich, k.modell)
+        self._geladen_fuer = (k.bereich, k.modell)
+        self.ansicht.laden(vd / "modell.glb", vorschau[0] if vorschau else None, kamera_behalten=gleich)
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
         gi = kern.wert("glb.info", vd / "modell.glb", standard=None) if (vd / "modell.glb").is_file() else None
         zeilen = []
@@ -391,8 +983,13 @@ class Ansicht3DSeite(QWidget):
         if masse:
             zeilen.append(("Größe", " × ".join(_meter(x) for x in masse) + " m"))
             self._masse_text = f"{_meter(masse[1])} m hoch, {_meter(max(masse[0], masse[2]))} m lang"
+            self._masse_kurz = " × ".join(_meter(x) for x in masse) + " m"
         else:
-            self._masse_text = ""
+            self._masse_text = self._masse_kurz = ""
+        kz = kennzahlen(vd)
+        teile, koll = kz["teile"], kz["kollision"]
+        if teile:
+            zeilen.append(("Teile", str(teile) + (f" (+ {koll} Kollisionskörper)" if koll else "")))
         self._fuelle_kv(zeilen)
         a = self._auftrag()
         self._fuelle_pruefung(kern.wert("versionen.pruefliste", k.projekt, a["id"] if a else None, vd, standard=[]))
@@ -400,34 +997,59 @@ class Ansicht3DSeite(QWidget):
         self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
         self._anm_laden(vd)
         self._entscheidung_zeigen()
+        self._vergleich_zeigen()
+        self._kacheln_aktualisieren()
+        if self._vgl_version is not None:
+            self._vergleich_aktualisieren()
+
+    def _kopf_zeigen(self):
+        """Kopfzeile: Projekt › Bereich › (Modell steht groß darunter); der Auftragstitel, wenn es einen gibt und er anders lautet."""
+        k = self.kontext
+        teile = []
+        if k.projekt:
+            pr = kern.wert("projekte.lade", k.projekt, standard={}).get("projekt", {})
+            teile.append(pr.get("name", k.projekt))
+        if k.bereich:
+            b = next((b for b in k.baum().get("bereiche", []) if b["id"] == k.bereich), None) if k.projekt else None
+            teile.append(b["name"] if b else k.bereich)
+        self.pfad.setText("Ergebnis ansehen" + ("  ·  " + "  ›  ".join(teile) + "  ›" if teile else ""))
+        a = self._auftrag() if k.modell else None
+        mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) if k.modell else {}
+        at = (a or {}).get("titel", "").strip()
+        zeigen = bool(at) and at.lower() != str(mj.get("name", k.modell)).lower()
+        self.auftrag_titel.setText(f"„{at}“" if zeigen else "")
+        self.auftrag_titel.setToolTip(f"Auftrag: {at}" if zeigen else "")
+        self.auftrag_titel.setVisible(zeigen)
 
     def _material_zeigen(self, auftrag, leer=False):
         k = self.kontext
         args = (None,) * 5 if leer else (k.projekt, k.bereich, k.modell, k.version, auftrag)
-        self.material_linie.setVisible(bool(self.material.zeige(*args)))
+        self.material.zeige(*args)
 
     def _fuelle_kv(self, zeilen):
         leeren(self.kv)
         for z in zeilen:
             rolle = z[2] if len(z) > 2 else None
             if not z[1]:
-                self.kv.addWidget(label(z[0], "dim", wort=True))
+                self.kv.addWidget(label(z[0], "text", wort=True))
                 continue
-            v = label(str(z[1]), rolle, wort=True)
+            v = label(str(z[1]), rolle or "text", wort=True)
+            if rolle:
+                v.setStyleSheet(f"font-size: {GROESSE['text']}px;")
             v.setAlignment(Qt.AlignRight)
-            self.kv.addWidget(zeile(label(z[0], "dim"), "|", v))
+            n = label(z[0], "dim")
+            n.setStyleSheet(f"font-size: {GROESSE['text']}px;")
+            self.kv.addWidget(zeile(n, "|", v))
 
     def _fuelle_pruefung(self, liste):
         leeren(self.pruef)
-        self.pruef_titel.setVisible(bool(liste))
+        self.pruef_falter.setVisible(bool(liste))
+        self.pruef_falter.setProperty("hat", bool(liste))
+        hinweise = sum(1 for p in liste if p.get("ok") is not True)
+        self._pruef_hinweise = hinweise
+        self.pruef_titel_label.setText("Prüfung: " + (f"{hinweise} Hinweis{'e' if hinweise != 1 else ''}" if hinweise else "alles in Ordnung"))
         for p in liste:
             self.pruef.addWidget(ampel_zeile(p.get("ok"), p.get("punkt", ""), p.get("text", "")))
-
-    def _version_gewaehlt(self, item, _=None):
-        if item is None or item.data(Qt.UserRole) in (None, -1):
-            return
-        self.kontext.version = item.data(Qt.UserRole)
-        self.neu()
 
     # ---------- Entscheidung ----------
     def _entscheidung_zeigen(self):
@@ -567,6 +1189,7 @@ class Ansicht3DSeite(QWidget):
     def _abnehmen(self):
         folge = self._folge()
         if entscheidung.abnehmen(self.kontext, self._bestaetigen, self._meld, self.offene_wuensche(), self.anmerkung.toPlainText()):
+            _feiern(self, self.b_ok)
             self._nach_entscheidung("Abgenommen", folge)
 
     def _zuruecknehmen(self):
@@ -580,14 +1203,19 @@ class Ansicht3DSeite(QWidget):
     def _wieder_aufnehmen(self):
         entscheidung.wieder_aufnehmen(self.kontext, self._meld)
 
+    def _nachbessern_arten(self) -> list[str]:
+        return self.nachbessern_menue.chips.arten()
+
     def _nachbessern_zeigen(self):
         m = self.nachbessern_menue
+        frei = self.anmerkung_arten.arten() if self.anmerkung.toPlainText().strip() else []
+        m.chips.setze(entscheidung.wunsch_arten(None, self._marken, frei))
         m.adjustSize()
         m.exec(self.b_nachbessern.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
 
     def _ki_beauftragen(self):
         """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang)."""
-        entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext())
+        entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten())
 
     # ---------- nach der Abnahme ----------
     def _speichern_unter(self):
@@ -638,11 +1266,16 @@ class Ansicht3DSeite(QWidget):
         self.anmerkung.setPlainText(man.get("anmerkung", "") if man.get("status") != "abgenommen" or man.get("anmerkung") else "")
         self.anmerkung.blockSignals(False)
         self.anmerkung.setEnabled(vd is not None)
+        self.anmerkung_arten.blockSignals(True)
+        self.anmerkung_arten.setze(man.get("anmerkung_arten"))
+        self.anmerkung_arten.blockSignals(False)
+        self.anmerkung_arten.setEnabled(vd is not None)
 
     def _anmerkung_speichern(self):
         vd = self._anm_vd
         if vd is not None and vd.is_dir():
-            kern.rufe("versionen.manifest_aendern", vd, anmerkung=self.anmerkung.toPlainText().strip())
+            kern.rufe("versionen.manifest_aendern", vd, anmerkung=self.anmerkung.toPlainText().strip(),
+                      anmerkung_arten=self.anmerkung_arten.arten())
 
     def _markier_modus(self, an):
         if an:
@@ -655,6 +1288,7 @@ class Ansicht3DSeite(QWidget):
         self.ansicht.setze_markierungen(self._marken + [{"nr": nr, "text": "(neu)", "punkt": punkt, "erledigt": False}])
         self.marke_hinweis.setText(f"Stelle {nr} gesetzt – schreib (oder diktiere) jetzt, was sich hier ändern soll.")
         self.neu_box.show()
+        self.schublade_oeffnen("wuensche")
         self.neu_text.setFocus()
 
     def _marke_anlegen(self):
@@ -672,11 +1306,13 @@ class Ansicht3DSeite(QWidget):
             self.neu_box.show()
             return
         punkt, kamera = self._neu_punkt
-        ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera)
+        arten = self.neu_arten.arten()
+        ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera, arten=arten)
         if not ok:
             k.meldung.emit("Markierung nicht gespeichert: " + str(w))
             return
         self.neu_text.clear()
+        self.neu_arten.leeren()
         self._neu_punkt = None
         self.neu_box.hide()
         self.b_markieren.setChecked(False)
@@ -684,23 +1320,45 @@ class Ansicht3DSeite(QWidget):
 
     def _zeige_wuensche(self, liste):
         self._marken = list(liste or [])
+        offen = sum(1 for m_ in self._marken if not m_.get("erledigt"))
         leeren(self.wuensche)
         if not self._marken:
-            self.wuensche.addWidget(label("Noch keine Wünsche. Klick auf „Stelle am Modell markieren“ und dann aufs Modell.", "klein", wort=True))
+            self.wuensche.addWidget(label("Noch keine Wünsche. Klick auf „Stelle am Modell markieren“ und dann aufs Modell.", "text", wort=True))
         for m in self._marken:
-            f = rahmen("wunsch", "h", 6, (6, 6, 6, 6))
-            nr = label(str(m.get("nr", "")), "nr", erledigt="true" if m.get("erledigt") else "false")
-            nr.setFixedSize(18, 18)
+            erledigt = bool(m.get("erledigt"))
+            f = rahmen("wunsch", "v", 8, (12, 10, 12, 10))
+            oben = QHBoxLayout()
+            oben.setSpacing(10)
+            nr = label(str(m.get("nr", "")), "nr", erledigt="true" if erledigt else "false")
+            nr.setFixedSize(24, 24)
             nr.setAlignment(Qt.AlignCenter)
-            f.layout().addWidget(nr, 0, Qt.AlignTop)
-            t = label(m.get("text", ""), "durchgestrichen" if m.get("erledigt") else None, wort=True)
-            f.layout().addWidget(t, 1)
-            f.layout().addWidget(knopf("✓", klick=lambda _=False, mm=m: self._erledigt(mm), tip="Als erledigt markieren / zurücknehmen"))
+            oben.addWidget(nr, 0, Qt.AlignTop)
+            t = label(m.get("text", ""), "durchgestrichen" if erledigt else "text", wort=True)
+            t.setStyleSheet(f"font-size: {GROESSE['text']}px;")
+            oben.addWidget(t, 1)
+            f.layout().addLayout(oben)
+            unten = QHBoxLayout()
+            unten.setSpacing(6)
+            if m.get("arten"):                                     # was sich ändern soll, als Symbole mit Namen
+                sy = label(art_kurztext(m["arten"]), "dim", wort=True)
+                karte(sy, "Was sich ändern soll", art_kurztext(m["arten"]))
+                unten.addWidget(sy, 1)
+            else:
+                unten.addStretch(1)
+            unten.addWidget(knopf("↺ Wieder offen" if erledigt else "✓ Erledigt", "werkzeug", lambda _=False, mm=m: self._erledigt(mm),
+                                  "Als erledigt markieren / zurücknehmen"))
+            unten.addWidget(knopf("✎ Ändern", "werkzeug", lambda _=False, mm=m: self._wunsch_bearbeiten(mm),
+                                  ("Wunsch ändern", "Text dieses Wunsches nachträglich ändern.")))
+            unten.addWidget(knopf("🗑 Löschen", "werkzeug", lambda _=False, mm=m: self._wunsch_loeschen(mm),
+                                  ("Wunsch löschen", "Entfernt diesen Wunsch. Danach erscheint kurz „Rückgängig“, falls es ein Versehen war.")))
+            f.layout().addLayout(unten)
             f.setCursor(Qt.PointingHandCursor)
+            karte(f, f"Wunsch {m.get('nr', '')}", "Klick springt in der 3D-Ansicht zum Blickwinkel dieser Markierung.")
             f.mousePressEvent = lambda e, mm=m: self._springe(mm)
             self.wuensche.addWidget(f)
         self.ansicht.setze_markierungen([{"nr": m["nr"], "text": m.get("text", ""), "punkt": m["punkt"],
                                           "erledigt": bool(m.get("erledigt"))} for m in self._marken])
+        self._kacheln_aktualisieren()
 
     def _springe(self, m):
         kam = m.get("kamera") or {}
@@ -718,6 +1376,38 @@ class Ansicht3DSeite(QWidget):
             kern.rufe("versionen.markierung_erledigt", vd, m["nr"], not m.get("erledigt"))
             self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
 
+    def _wunsch_loeschen(self, m):
+        vd = self.kontext.version_dir()
+        if vd is None:
+            return
+        ok, weg = kern.rufe("versionen.markierung_loeschen", vd, m["nr"])
+        if not ok or not weg:
+            self._meld("Wunsch konnte nicht gelöscht werden.", False)
+            return
+        self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+
+        def zurueck(vd=vd, weg=weg):
+            kern.rufe("versionen.markierung_wiederherstellen", vd, weg)
+            if self.kontext.version_dir() == vd:
+                self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+        text = f"Wunsch {weg.get('nr')} gelöscht: „{weg.get('text', '')[:40]}“"
+        melde = getattr(self.fenster, "melde", None)
+        if melde:
+            melde(text, "ok", knopf=("Rückgängig", zurueck))
+        else:
+            self._meld(text)
+
+    def _wunsch_bearbeiten(self, m):
+        from PySide6.QtWidgets import QInputDialog
+        vd = self.kontext.version_dir()
+        if vd is None:
+            return
+        neu, ok = QInputDialog.getText(self, f"Wunsch {m.get('nr')} ändern", "Was soll sich an dieser Stelle ändern?",
+                                       text=m.get("text", ""))
+        if ok and neu.strip():
+            kern.rufe("versionen.markierung_aendern", vd, m["nr"], text=neu.strip())
+            self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+
     def _bild_speichern(self):
         k = self.kontext
         vd = k.version_dir()
@@ -727,7 +1417,7 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Neu kneten ----------
     def _neu_kneten(self):
-        entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext())
+        entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten())
 
     # ---------- Anpassen ----------
     def _regler(self, wert):

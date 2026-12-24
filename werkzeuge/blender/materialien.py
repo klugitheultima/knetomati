@@ -6,7 +6,22 @@ konfig.json:
                 "emission","emission_staerke","umfaerbbar",
                 "bevorzugt_duenn","flaechig","hoehe":[lo,hi],"normale":"oben|seite|unten","geo_gewicht"}],
    "optionen": {"puffer": 2, "glaetten": true, "verschmelzen": 7.0, "glaetten_anteil": 1.0, "glaetten_durchgaenge": 2, "vertexfarben": "entfernen"|"behalten", "seed": 1, "kein_farbe": "#808080",
-                "geometrie": true, "bereiche": true, "knickwinkel": 40.0}}
+                "geometrie": true, "bereiche": true, "knickwinkel": 40.0,
+                "inseln_min_anteil": 0.0, "inseln_min_flaeche": 0.0, "inseln_teil_anteil": 0.15, "inseln_farbschutz": 12.0,
+                "teil_mehrheit": false | true | 0.6, "teil_knickwinkel": 40.0,
+                "bereichsregeln": [{"platz": "Team", "art": "box", "min": [..], "max": [..], "richtung": [0,0,-1], "winkel": 45}],
+                "farben_aus": "<glb mit Vertexfarben>"}}
+  Glättung kleiner Inseln (Schwelle 0 = aus; Standard nur sanft: Flecken unter 15 % eines ebenen Bereichs mit
+    ähnlicher Farbe): zusammenhängende Flächen eines Materials unter der Mindestgröße
+    (Anteil an der Gesamtfläche, absolute Fläche in Modelleinheiten² oder Anteil am ebenen Bereich, in dem sie liegen)
+    übernehmen das Material des Nachbarn mit der längsten gemeinsamen Grenze. `inseln_farbschutz` (Lab-Abstand, 0 = aus):
+    nur zu einem Material mit ähnlicher mittlerer Farbe, andersfarbige Kleinteile bleiben.
+  teil_mehrheit: je ebenem Bereich (Knickwinkel `teil_knickwinkel`) gewinnt das Material mit der meisten Fläche
+    (true = ab 50 %, Zahl = Mindestanteil). Ohne Farbprüfung, daher aus, wenn nicht gesetzt.
+  bereichsregeln: Zonen -> Platz, Bereiche wie bei den Trennregeln (`_trennen.py`, Datei-Koordinaten, relativ, und, ohne)
+    plus optional `richtung`/`winkel` (Normalenfilter). Spätere Regeln gewinnen; die Glättung ändert sie nicht.
+  farben_aus: Farben aus einer anderen GLB (je Fläche die nächstgelegene Fläche dort). So behält eine Version mit
+    Materialien ihre eigene Geometrie (Normalen), die Farben kommen aus der Farbquelle.
 Ergebnis: {zuordnung:[{platz,gruppe,rolle,gefunden,flaechen,anteil,farbe_mittel,umfaerbbar}], cluster:[…], warnungen:[…], …}
 """
 import json
@@ -18,6 +33,7 @@ import numpy as np
 
 import _farben as fb
 import _gemeinsam as g
+import _trennen as tr
 
 
 def _farbe_flaechen(me):
@@ -44,6 +60,69 @@ def _farbe_flaechen(me):
         summe[:, c] = np.bincount(von, weights=roh[:, c], minlength=nf)
     zahl = np.maximum(np.bincount(von, minlength=nf), 1)
     return summe / zahl[:, None], flaeche, start, von
+
+
+def _farben_aus_datei(pfad: str, objs, oben: str):
+    """Mittlere Flächenfarbe je Objekt aus einer anderen GLB: je Fläche die Farbe der nächstgelegenen Fläche dort
+    (BVH, Flächenmitte). Die fremden Objekte werden danach wieder entfernt."""
+    import math
+    import bpy
+    import mathutils
+    from mathutils.bvhtree import BVHTree
+    vorher = set(o.name for o in bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=pfad)
+    neu = [o for o in bpy.data.objects if o.name not in vorher]
+    netze = [o for o in neu if o.type == "MESH"]
+    if not netze:
+        raise RuntimeError(f"farben_aus: keine Netze in {pfad}")
+    if oben == "+Z":
+        rot = mathutils.Matrix.Rotation(-math.radians(90), 4, "X")
+        for o in neu:
+            if o.parent is None:
+                o.matrix_world = rot @ o.matrix_world
+        bpy.context.view_layer.update()
+    verts, polys, farben, off = [], [], [], 0
+    for o in netze:
+        me = o.data
+        mw = np.array(o.matrix_world)
+        co = np.zeros(len(me.vertices) * 3)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+        verts.append(co)
+        for p in me.polygons:
+            polys.append([off + int(v) for v in p.vertices])
+        off += len(co)
+        f = _farbe_flaechen(me)[0]
+        if f is None:
+            raise RuntimeError(f"farben_aus: {pfad} hat keine Vertexfarben")
+        farben.append(f)
+    V, F = np.concatenate(verts), np.concatenate(farben)
+    baum = BVHTree.FromPolygons([tuple(v) for v in V.tolist()], polys)
+    aus = []
+    for o in objs:
+        me = o.data
+        c = np.zeros(len(me.polygons) * 3)
+        me.polygons.foreach_get("center", c)
+        idx = np.zeros(len(me.polygons), dtype=np.int64)
+        for i, p in enumerate(c.reshape(-1, 3)):
+            r = baum.find_nearest(mathutils.Vector(p))
+            idx[i] = r[2] if r[2] is not None else 0
+        aus.append(F[idx])
+    for o in neu:
+        bpy.data.objects.remove(o, do_unlink=True)
+    return aus
+
+
+def _material_namen(objs) -> list[str]:
+    """Name des bisherigen Materials je Fläche (alle Objekte hintereinander), für Bereichsregeln der Art material."""
+    namen = []
+    for o in objs:
+        me = o.data
+        mi = np.zeros(len(me.polygons), dtype=np.int64)
+        me.polygons.foreach_get("material_index", mi)
+        mats = [m.name if m else "" for m in me.materials]
+        namen.extend(mats[i] if 0 <= i < len(mats) else "" for i in mi.tolist())
+    return namen
 
 
 def _geometrie(objs, nachbarn_je_objekt, teile):
@@ -217,6 +296,10 @@ def main():
     teile = []   # je Objekt: (farben, flaeche, start, von)
     for o in objs:
         teile.append(_farbe_flaechen(o.data))
+    if opt.get("farben_aus"):
+        fremd = _farben_aus_datei(str(opt["farben_aus"]), objs, oben)
+        teile = [(f, t[1], t[2], t[3]) for f, t in zip(fremd, teile)]
+    alte_materialien = _material_namen(objs)
     warn = []
     gesamt_f = sum(len(o.data.polygons) for o in objs)
     ohne_farbe = [t[0] is None for t in teile]
@@ -249,15 +332,51 @@ def main():
     kosten = fb.flaechen_kosten(labels, z, plaetze, geo["duenn"], geo["hoehe"], geo["normale"][:, 2], geometrie)
     label_platz = kosten.argmin(1) if len(labels) else np.zeros(0, dtype=int)
     neu_labels = label_platz.copy()
+
+    # Bereichsregeln (Zonen -> Platz): fest, die Glättung ändert sie nicht
+    regel_platz = np.full(len(neu_labels), -1, dtype=int)
+    regel_bericht = []
+    if opt.get("bereichsregeln"):
+        Cb = np.concatenate([np.array([p.center[:] for p in o.data.polygons]).reshape(-1, 3) for o in objs])
+        P = tr.zu_datei(Cb, oben)
+        Nd = tr.zu_datei(geo["normale"], oben)
+        alle = np.concatenate([np.array([v.co[:] for v in o.data.vertices]).reshape(-1, 3) for o in objs])
+        ad = tr.zu_datei(alle, oben)
+        bmin, bmax = ad.min(0), ad.max(0)
+        regeln = fb.bereichsregeln_vorbereiten(opt["bereichsregeln"], [p["name"] for p in plaetze], bmin, bmax, oben)
+        regel_platz, regel_bericht = fb.bereichsregeln_anwenden(regeln, P, flaeche, Nd, oben, bmin, bmax,
+                                                                {"material": alte_materialien, "farbe_lab": lab})
+        for r in regel_bericht:
+            r["platz"] = plaetze[r["platz"]]["name"]
+            if not r["flaechen"]:
+                warn.append(f"Bereichsregel „{r['name']}“ ({r['platz']}) trifft keine Fläche.")
+    fest = regel_platz >= 0
+    neu_labels[fest] = regel_platz[fest]
+
     bereich_geaendert = bereich_n = insel_geaendert = insel_n = 0
     if geometrie and opt.get("bereiche", True):
         # Glättung nach Bereichen und Inseln, nur wo die Farbe einheitlich ist
-        schuetz = geo["duenn"] >= 0.6   # dünne Teile (Stangen, Reifen, Geländer) behalten ihre Zuweisung
+        schuetz = (geo["duenn"] >= 0.6) | fest   # dünne Teile (Stangen, Reifen, Geländer) behalten ihre Zuweisung
         neu_labels, bereich_geaendert, bereich_n = fb.bereich_mehrheit(geo["bereich"], kosten, neu_labels, lab, flaeche, schuetz)
         # Inseln nur, wenn sie ein Teil des Ganzen sind (< 25 % der Fläche); ein Ganzes-Modell-Insel würde
         # Lage und Form (Abdeckung, Fuß) wieder einebnen.
         ia = np.bincount(geo["insel"], weights=flaeche) / summe
         neu_labels, insel_geaendert, insel_n = fb.bereich_mehrheit(geo["insel"], kosten, neu_labels, lab, flaeche, schuetz, nur=ia < 0.25)
+
+    # Mehrheit je ebenem Teil (optional, ohne Farbprüfung)
+    teil_geaendert = teil_n = 0
+    tm = opt.get("teil_mehrheit", False)
+    if tm:
+        min_anteil = 0.5 if tm is True else float(tm)
+        tk = float(opt.get("teil_knickwinkel", KNICK[0]))
+        tb, pos0, b0 = [], 0, 0
+        for nb in nachbarn_obj:
+            nf = len(nb)
+            b = fb.bereiche(nb, geo["normale"][pos0:pos0 + nf], tk)
+            tb.append(b + b0)
+            b0 += int(b.max()) + 1 if nf else 0
+            pos0 += nf
+        neu_labels, teil_geaendert, teil_n = fb.teil_mehrheit(np.concatenate(tb), neu_labels, flaeche, min_anteil, fest)
 
     # Glätten über Nachbarflächen (je Objekt): einzelne Sprenkel
     geglaettet = 0
@@ -265,12 +384,54 @@ def main():
     if opt.get("glaetten", True):
         for nb, t in zip(nachbarn_obj, teile):
             nf = len(nb)
-            neu, n = fb.glaetten(neu_labels[pos0:pos0 + nf], nb, int(opt.get("glaetten_durchgaenge", 2)), float(opt.get("glaetten_anteil", 1.0)))
+            neu, n = fb.glaetten(neu_labels[pos0:pos0 + nf], nb, int(opt.get("glaetten_durchgaenge", 2)), float(opt.get("glaetten_anteil", 1.0)),
+                                 fest[pos0:pos0 + nf])
             neu_labels[pos0:pos0 + nf] = neu
             geglaettet += n
             pos0 += nf
 
-    # Materialien anlegen und Flächen zuweisen
+    # Kleine Materialinseln an den Nachbarn mit der längsten Grenze (je Objekt)
+    kl_anteil = float(opt.get("inseln_min_anteil", 0.0) or 0.0)
+    kl_flaeche = float(opt.get("inseln_min_flaeche", 0.0) or 0.0)
+    kl_teil = float(opt.get("inseln_teil_anteil", 0.15) or 0.0)
+    schutz = opt.get("inseln_farbschutz", 12.0)
+    schutz = float(schutz) if schutz else None
+    klein_f = klein_n = 0
+    if kl_anteil > 0 or kl_flaeche > 0 or kl_teil > 0:
+        pos0 = 0
+        for o, t in zip(objs, teile):
+            me = o.data
+            nf = len(me.polygons)
+            vi = np.zeros(len(me.loops), dtype=np.int64)
+            me.loops.foreach_get("vertex_index", vi)
+            co = np.zeros(len(me.vertices) * 3, dtype=np.float64)
+            me.vertices.foreach_get("co", co)
+            fa, fbb, ln = fb.flaechen_kanten(co.reshape(-1, 3), vi, t[3], t[2], nf)
+            sl = slice(pos0, pos0 + nf)
+            farbe = (lab[sl], schutz) if schutz else (None, None)
+            if kl_teil > 0 and nf:   # erst Flecken innerhalb eines ebenen Bereichs
+                neu, n1, n2 = fb.kleine_inseln_aufloesen(neu_labels[sl], fa, fbb, ln, flaeche[sl], teile=geo["bereich"][sl] - geo["bereich"][sl].min(),
+                                                         teil_anteil=kl_teil, fest=fest[sl], lab=farbe[0], verwandt=farbe[1])
+                neu_labels[sl] = neu
+                klein_f += n1
+                klein_n += n2
+            if kl_anteil > 0 or kl_flaeche > 0:   # dann kleine Inseln über Bereichsgrenzen hinweg
+                # Mindestanteil bezieht sich auf das ganze Modell, nicht auf das Objekt
+                anteil_obj = kl_anteil * summe / max(float(flaeche[sl].sum()), 1e-12)
+                neu, n1, n2 = fb.kleine_inseln_aufloesen(neu_labels[sl], fa, fbb, ln, flaeche[sl], kl_flaeche, anteil_obj,
+                                                         fest=fest[sl], lab=farbe[0], verwandt=farbe[1])
+                neu_labels[sl] = neu
+                klein_f += n1
+                klein_n += n2
+            pos0 += nf
+    neu_labels[fest] = regel_platz[fest]
+
+    # Materialien anlegen und Flächen zuweisen. Vorhandene Materialien gleichen Namens (Eingabe hatte schon
+    # Materialplätze) weichen, sonst hießen die neuen „Concrete.001“.
+    namen = {p["name"] for p in plaetze}
+    for m in list(bpy.data.materials):
+        if m.name in namen:
+            m.name = m.name + "_alt"
     mats = []
     for p in plaetze:
         mats.append(_material(p["name"], p, bpy))
@@ -298,6 +459,9 @@ def main():
         anteil = float(flaeche[m].sum() / summe)
         farbkosten = float((z["norm"][labels[m], i] * flaeche[m]).sum() / flaeche[m].sum()) if m.any() else None
         gefunden = bool(m.any() and anteil >= 0.001 and farbkosten is not None and farbkosten <= 1.0)
+        regel = float(flaeche[m & fest].sum() / flaeche[m].sum()) if m.any() else 0.0
+        if m.any() and anteil >= 0.001 and regel >= 0.5:
+            gefunden = True   # überwiegend über Bereichsregeln zugeordnet: so gewollt, keine Warnung
         if m.any() and anteil >= 0.001 and not gefunden:
             warn.append(f"„{p['name']}“ nur über Geometrie zugeordnet (Farbabstand {farbkosten:.1f}× Toleranz, {anteil * 100:.1f} % der Fläche).")
         if not (m.any() and anteil >= 0.001):
@@ -309,7 +473,7 @@ def main():
         zuordnung.append({"platz": p["name"], "gruppe": p.get("gruppe", ""), "rolle": p.get("rolle", "fest"),
                           "umfaerbbar": p.get("umfaerbbar") or None,
                           "gefunden": gefunden, "flaechen": int(m.sum()), "anteil": round(anteil, 4),
-                          "farbe_mittel": mittel})
+                          "farbe_mittel": mittel, **({"bereichsregel": round(regel, 4)} if regel > 0 else {})})
     leer = [p for p, zz in zip(plaetze, zuordnung) if zz["flaechen"] == 0]
     if leer:
         _leere_materialien_anhaengen(aus, leer)
@@ -321,7 +485,10 @@ def main():
     g.ergebnis({"zuordnung": zuordnung, "cluster": cluster, "warnungen": warn, "flaechen": int(gesamt_f),
                 "geglaettet": geglaettet, "bereiche": {"anzahl": int(len(np.unique(geo["bereich"]))), "inseln": int(len(np.unique(geo["insel"]))),
                 "vereinheitlicht": bereich_n, "flaechen_bereich": bereich_geaendert, "inseln_vereinheitlicht": insel_n,
-                "flaechen_insel": insel_geaendert, "geometrie": geometrie}, "k": int(len(zentren)), "dreiecke": g.dreiecke(objs), "datei": aus})
+                "flaechen_insel": insel_geaendert, "geometrie": geometrie,
+                "teil_mehrheit": teil_n, "flaechen_teil": teil_geaendert,
+                "kleine_inseln": klein_n, "flaechen_kleine_inseln": klein_f},
+                "bereichsregeln": regel_bericht, "k": int(len(zentren)), "dreiecke": g.dreiecke(objs), "datei": aus})
 
 
 try:

@@ -1,19 +1,20 @@
-"""Hauptfenster von Knet-O-MatI – Aufbau wie planung/entwurf/oberflaeche.html."""
+"""Hauptfenster von Knet-O-MatI – Aufbau wie planung/entwurf/oberflaeche.html, Gestaltung: planung/technik/ds1_gestaltung.md."""
 
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtCore import QPointF, QRectF
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QProgressBar,
-                               QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+                               QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QTextEdit, QToolButton,
+                               QVBoxLayout, QWidget)
 
-from app import hintergrund, kern, protokoll, schnellstart
+from app import hintergrund, kern, merker, protokoll, schnellstart
 from app.kontext import Kontext
-from app.theme import FARBEN
+from app.theme import FARBEN, GROESSE, STATUS
 from app.ui.ansicht_3d import Ansicht3DSeite
 from app.ui.ansicht_abnahme import AbnahmeAnsicht
 from app.ui.entscheidung import wartende_versionen
@@ -22,22 +23,46 @@ from app.ui.ansicht_projekt import ProjektAnsicht
 from app.ui.ansicht_sonstige import BibliothekAnsicht, ChatAnsicht, WissenAnsicht
 from app.ui.ansicht_werkstatt import WerkstattAnsicht
 from app.ui.bausteine import Pille, Schalter, knopf, label
-from app.ui.deko import (CYAN, Flaeche, LogoWidget, MeshHintergrund, ORANGE, alpha, glow, male_icon, organisch)
+from app.ui.deko import (CYAN, Flaeche, LogoWidget, MAGENTA, MeshHintergrund, ORANGE, alpha, glow, male_icon, organisch)
+from app.ui import hovercard
 from app.ui.dialoge import FeedbackDialog, ImportDialog
 from app.ui.jobanzeige import AKTIV, job_titel
 from app.ui.projektbaum import Projektbaum
+from app.ui.toast import ToastStapel, art_aus_text
+from app.ui.ueberlagerung import AblageEbene, Befehlspalette, Konfetti, KuerzelUebersicht, Tour
 
 ANSICHTEN = [("auftraege", "📋", "Aufträge"), ("werkstatt", "🖐️", "Werkstatt"), ("ansicht", "🧊", "3D-Ansicht"),
              ("abnahme", "✅", "Entscheiden"), ("projekt", "📁", "Projekt &\nDateien"), ("bibliothek", "📦", "Bibliothek"),
              ("wissen", "🧠", "Wissen"), ("chat", "💭", "Chat\nspäter")]
-
+SEITEN_TEXT = {"auftraege": "Alle Aufträge als Tafel", "werkstatt": "Bild vorbereiten und kneten", "ansicht": "Ergebnis in 3D ansehen",
+               "abnahme": "Fertige Modelle annehmen oder nachbessern", "projekt": "Projektordner, Spiel verbinden, neues Projekt",
+               "bibliothek": "Alle Modelle als Kacheln", "wissen": "Notizen und Projektwissen durchsuchen", "chat": "kommt später"}
 
 MIN_BREITE = 1184          # Navigation 84 + Seiteninhalt mind. 1064 + Ränder; Projektbaum klappt darunter von selbst zu
 BAUM_AB = 1500
 
+# Stufen eines Knetlaufs (aus dem Fortschritt der Warteschlange abgeleitet, siehe core/motoren/warteschlange.py)
+KNET_STUFEN = [(0.05, "Vorbereiten"), (0.78, "Kneten"), (0.89, "Anpassen"), (1.01, "Feinschliff")]
+
+
+def stufe_von(anteil: float) -> int:
+    for i, (grenze, _) in enumerate(KNET_STUFEN):
+        if anteil < grenze:
+            return i
+    return len(KNET_STUFEN) - 1
+
+
+def restzeit_text(sekunden: float | None) -> str:
+    if sekunden is None or sekunden < 0:
+        return ""
+    if sekunden < 50:
+        return "gleich fertig"
+    m = round(sekunden / 60)
+    return f"noch etwa {m} Min." if m < 60 else f"noch etwa {m // 60} Std. {m % 60} Min."
+
 
 class NavKnopf(QToolButton):
-    """Seitenleisten-Knopf: Symbol, Text, optional Zähler-Plakette."""
+    """Seitenleisten-Knopf: Symbol, Text, optional Zähler-Plakette. Die aktive Fläche malt die NavLeiste."""
 
     def __init__(self, schluessel, symbol, text, spaeter=False):
         super().__init__()
@@ -46,60 +71,231 @@ class NavKnopf(QToolButton):
         self.spaeter = spaeter
         self.setCheckable(True)
         self.setAutoExclusive(True)
-        self.setFixedSize(80, 70)
+        self.setFixedSize(80, 72)
         self.setObjectName("nav_" + schluessel)
         self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
 
     def sizeHint(self):
-        return QSize(80, 70)
+        return QSize(80, 72)
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         an = self.isChecked()
         hover = self.underMouse() and not an
-        if an or hover:
+        if hover:
             pill = organisch(QRectF(self.rect()).adjusted(6, 2, -6, -2), 20, 8, 20, 8)
-            g = QLinearGradient(0, 0, self.width(), self.height())
-            if an:
-                g.setColorAt(0, alpha(ORANGE, 0.26))
-                g.setColorAt(1, alpha("#ff2bd6", 0.10))
-            else:
-                g.setColorAt(0, alpha(CYAN, 0.12))
-                g.setColorAt(1, alpha(CYAN, 0.03))
-            p.fillPath(pill, g)
-            p.setPen(QPen(alpha(ORANGE if an else CYAN, 0.55 if an else 0.35), 1))
+            p.fillPath(pill, alpha(CYAN, 0.10))
+            p.setPen(QPen(alpha(CYAN, 0.45), 1))
             p.drawPath(pill)
-        if an:                                              # Leuchtpunkt am aktiven Eintrag
-            c = QPointF(7, self.height() / 2)
-            rg = QRadialGradient(c, 13)
-            rg.setColorAt(0, alpha(ORANGE, 0.85))
-            rg.setColorAt(0.35, alpha(ORANGE, 0.35))
-            rg.setColorAt(1, alpha(ORANGE, 0))
-            p.setPen(Qt.NoPen)
-            p.setBrush(rg)
-            p.drawEllipse(c, 13, 13)
-            p.setBrush(QColor("#ffd9b0"))
-            p.drawEllipse(c, 2.6, 2.6)
         p.setOpacity(0.45 if self.spaeter else 1.0)
-        farbe = QColor("#ffb066") if an else (CYAN if hover else QColor("#b9b4e8"))
-        male_icon(p, self.schluessel, QPointF(self.width() / 2, 22), 21, farbe, leuchten=an)
+        farbe = QColor(FARBEN["auf_akzent"]) if an else (CYAN if hover else QColor("#d4ccf5"))
+        male_icon(p, self.schluessel, QPointF(self.width() / 2, 23), 22, farbe, leuchten=False)
         f = QFont(self.font())
-        f.setPixelSize(11)
-        f.setBold(an)
+        f.setPixelSize(GROESSE["mini"])
+        f.setBold(True)
         p.setFont(f)
-        p.setPen(QColor("#ffffff") if an else QColor(FARBEN["dim"]))
-        p.drawText(0, 38, self.width(), 32, Qt.AlignHCenter | Qt.AlignTop, self.titel)
+        p.setPen(QColor(FARBEN["auf_akzent"]) if an else (QColor("#ffffff") if hover else QColor(FARBEN["dim"])))
+        p.drawText(0, 39, self.width(), 32, Qt.AlignHCenter | Qt.AlignTop, self.titel)
         if self.zahl:
             p.setOpacity(1)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(FARBEN["accent"]))
-            p.drawRoundedRect(self.width() - 29, 3, 21, 16, 8, 8)
+            p.setPen(QPen(QColor(FARBEN["bg"]), 2))
+            p.setBrush(QColor(STATUS["abnahme"]["farbe"] if self.schluessel == "abnahme" else FARBEN["cyan"]))
+            p.drawRoundedRect(QRectF(self.width() - 30, 2, 24, 18), 9, 9)
             p.setPen(QColor(FARBEN["auf_akzent"]))
+            f.setPixelSize(GROESSE["mini"])
             f.setBold(True)
-            f.setPixelSize(10)
             p.setFont(f)
-            p.drawText(self.width() - 29, 3, 21, 16, Qt.AlignCenter, str(self.zahl))
+            p.drawText(QRectF(self.width() - 30, 2, 24, 18), Qt.AlignCenter, str(self.zahl))
+
+
+class NavLeiste(Flaeche):
+    """Die schwebende Navigations-Kapsel. Hinter dem aktiven Eintrag liegt ein oranger, leuchtender Knet-Tropfen,
+    der beim Seitenwechsel weich zum neuen Eintrag gleitet und sich dabei kurz streckt – wie Knete."""
+
+    def __init__(self):
+        super().__init__("kapsel")
+        self._y = -1.0
+        self._von = 0.0
+        self._ziel: QWidget | None = None
+        self._streck = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(420)
+        self._anim.setEasingCurve(QEasingCurve.OutBack)
+        self._anim.valueChanged.connect(self._schritt)
+
+    def gehe_zu(self, knopf_: QWidget):
+        self._ziel = knopf_
+        y = float(knopf_.y())
+        if self._y < 0 or not self.isVisible():
+            self._y = y
+            self.update()
+            return
+        self._von = self._y
+        self._anim.stop()
+        self._anim.setStartValue(self._y)
+        self._anim.setEndValue(y)
+        self._anim.start()
+
+    def _schritt(self, v):
+        self._y = float(v)
+        ende = float(self._anim.endValue() or 0)
+        weg = abs(ende - self._von) or 1.0
+        self._streck = min(1.0, abs(ende - self._y) / weg) * min(1.0, weg / 150)
+        self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self._ziel is not None:
+            self._y = float(self._ziel.y())
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._ziel is not None:
+            QTimer.singleShot(0, lambda: (setattr(self, "_y", float(self._ziel.y())), self.update()))
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._ziel is None or self._y < 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        st = 16 * self._streck
+        r = QRectF(self._ziel.x() + 5, self._y + 1 - st / 2, self._ziel.width() - 10, self._ziel.height() - 2 + st)
+        pfad = organisch(r, 22, 9, 22, 9)
+        for breite, a in ((14, 0.06), (8, 0.11), (3.5, 0.22)):          # Leuchten
+            p.setPen(QPen(alpha(ORANGE, a), breite))
+            p.drawPath(pfad)
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0, QColor("#ffb556"))
+        g.setColorAt(0.6, QColor("#ff8a2a"))
+        g.setColorAt(1, QColor("#ff5a1f"))
+        p.setPen(QPen(QColor("#ffd3a3"), 1))
+        p.setBrush(g)
+        p.drawPath(pfad)
+        p.setPen(Qt.NoPen)                                              # Glanzlicht
+        p.setBrush(QColor(255, 255, 255, 80))
+        p.drawRoundedRect(QRectF(r.left() + 10, r.top() + 4, r.width() * 0.42, 4), 2, 2)
+
+
+class SuchKnopf(QPushButton):
+    """Kopfleiste: „Was willst du tun?“ – öffnet die Befehlspalette (Strg+K). Sieht aus wie ein Suchfeld."""
+
+    def __init__(self):
+        super().__init__("")
+        self.setObjectName("suchknopf")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.kurz = False
+        self.setFixedSize(270, 38)
+
+    def sizeHint(self):
+        return QSize(44 if self.kurz else 300, 38)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        hover = self.underMouse()
+        pfad = organisch(r, 16, 6, 16, 6)
+        p.fillPath(pfad, QColor(FARBEN["eingabe_hover"] if hover else FARBEN["eingabe"]))
+        p.setPen(QPen(QColor(FARBEN["accent"]) if hover else QColor(FARBEN["feld_rand"]), 1.4 if hover else 1))
+        p.drawPath(pfad)
+        c = QPointF(22, r.center().y())                                  # Lupe
+        p.setPen(QPen(QColor(FARBEN["accent2"]), 2.0, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(c + QPointF(-2, -2), 6, 6)
+        p.drawLine(c + QPointF(2.5, 2.5), c + QPointF(7, 7))
+        if self.kurz:
+            return
+        f = QFont(self.font())
+        f.setPixelSize(GROESSE["text"])
+        p.setFont(f)
+        p.setPen(QColor(FARBEN["platzhalter"] if not hover else "#ffffff"))
+        p.drawText(QRectF(40, 0, r.width() - 110, r.height()), Qt.AlignVCenter | Qt.AlignLeft, "Was willst du tun?")
+        f.setPixelSize(GROESSE["mini"])
+        f.setBold(True)
+        p.setFont(f)
+        kap = QRectF(r.right() - 64, r.center().y() - 11, 56, 22)
+        p.setPen(QPen(alpha(CYAN, 0.7), 1))
+        p.setBrush(alpha(CYAN, 0.10))
+        p.drawRoundedRect(kap, 8, 8)
+        p.setPen(QColor("#a8faff"))
+        p.drawText(kap, Qt.AlignCenter, "Strg K")
+
+
+class Warteleiste(Flaeche):
+    """Fußleiste „Warteschlange“: laufender Auftrag mit Stufen-Anzeige, Fortschritt, Restzeit und was danach kommt."""
+
+    def __init__(self):
+        super().__init__("fuss")
+        self.setObjectName("fusszeile")
+        self.stufe = -1
+        self.laeuft = False
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(60)
+        self._timer.timeout.connect(self._tick)
+        self.stufen_rect = QRectF()
+
+    def setze_lauf(self, laeuft: bool, stufe: int):
+        self.laeuft, self.stufe = laeuft, stufe
+        if laeuft and not self._timer.isActive():
+            self._timer.start()
+        elif not laeuft:
+            self._timer.stop()
+        self.update()
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        self._phase = (self._phase + 0.02) % 1.0
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self.laeuft or self.stufen_rect.isNull():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.stufen_rect
+        n = len(KNET_STUFEN)
+        breite = r.width() / n
+        f = QFont(self.font())
+        f.setPixelSize(GROESSE["mini"])
+        f.setBold(True)
+        p.setFont(f)
+        for i, (_, name) in enumerate(KNET_STUFEN):
+            z = QRectF(r.left() + i * breite + 2, r.top(), breite - 4, r.height())
+            pf = organisch(z, 10, 3, 10, 3)
+            if i < self.stufe:
+                p.fillPath(pf, alpha(STATUS["fertig"]["farbe"], 0.22))
+                p.setPen(QPen(alpha(STATUS["fertig"]["farbe"], 0.8), 1))
+                p.drawPath(pf)
+                p.setPen(QColor("#bff7df"))
+                p.drawText(z, Qt.AlignCenter, "✓ " + name)
+            elif i == self.stufe:
+                g = QLinearGradient(z.topLeft(), z.topRight())
+                w = self._phase
+                g.setColorAt(0, alpha(ORANGE, 0.35))
+                g.setColorAt(max(0.0, w - 0.15), alpha(ORANGE, 0.35))
+                g.setColorAt(w, alpha("#ffb066", 0.85))
+                g.setColorAt(min(1.0, w + 0.15), alpha(ORANGE, 0.35))
+                g.setColorAt(1, alpha(ORANGE, 0.35))
+                p.fillPath(pf, g)
+                p.setPen(QPen(QColor(FARBEN["accent2"]), 1.2))
+                p.drawPath(pf)
+                p.setPen(QColor("#ffffff"))
+                p.drawText(z, Qt.AlignCenter, name)
+            else:
+                p.setPen(QPen(alpha("#8170c8", 0.6), 1, Qt.DashLine))
+                p.drawPath(pf)
+                p.setPen(QColor(FARBEN["aus"]))
+                p.drawText(z, Qt.AlignCenter, name)
 
 
 class _Bruecke(QObject):
@@ -107,30 +303,13 @@ class _Bruecke(QObject):
     ereignis = Signal(dict)
 
 
-class _Erklaerungen(QObject):
-    """Unterdrückt Erklär-Tooltips, wenn der Schalter „Erklärungen“ aus ist."""
-
-    def __init__(self, fenster):
-        super().__init__(fenster)
-        self.an = False  # Erklärungen aus
-
-    def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.ToolTip and not self.an and isinstance(obj, QWidget) and obj.property("erklaerung"):
-            return True
-        return False
-
-
-_FILTER: _Erklaerungen | None = None
-
-
 def hilfe(widget: QWidget, text: str):
-    """Erklär-Tooltip, der nur bei eingeschaltetem „Erklärungen“-Schalter erscheint."""
-    global _FILTER
-    if _FILTER is None:
-        _FILTER = _Erklaerungen(None)
-    widget.setToolTip(text)
-    widget.setProperty("erklaerung", True)
-    widget.installEventFilter(_FILTER)
+    """Erklär-Karte, die nur bei eingeschaltetem „Erklärungen“-Schalter erscheint (Hover-Karte, app/ui/hovercard.py)."""
+    hovercard.karte(widget, "", text, nur_mit_schalter=True)
+
+
+def _tippt(w) -> bool:
+    return isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)) or (isinstance(w, QComboBox) and w.isEditable())
 
 
 class Hauptfenster(QMainWindow):
@@ -138,6 +317,7 @@ class Hauptfenster(QMainWindow):
         """warteschlange_fabrik(beobachter) -> Warteschlange; None = echte aus core.motoren (falls vorhanden)."""
         super().__init__()
         self.setWindowTitle("Knet-O-MatI")
+        hovercard.installieren()
         self.resize(1600, 950)
         self.setMinimumWidth(MIN_BREITE)      # fest, damit Projektbaum und Kopfleiste das Fenster nicht aufspannen (sie passen sich an)
         self.kontext = Kontext()
@@ -145,8 +325,11 @@ class Hauptfenster(QMainWindow):
         self._bruecke = _Bruecke()
         self._bruecke.ereignis.connect(self._job_ereignis)
         self._status_laeuft = False
+        self._job_start: dict[str, tuple[float, float]] = {}      # job_id -> (Startzeit, Anteil beim Start)
         self.setAcceptDrops(True)
         self._baue()
+        self._baue_ebenen()
+        self._kuerzel()
         self.kontext.meldung.connect(self._meldung)
         self.kontext.gehe_zu.connect(self.zeige)
         self.kontext.auswahl_geaendert.connect(self._badges)
@@ -154,6 +337,7 @@ class Hauptfenster(QMainWindow):
         self.kontext.projekt_geaendert.connect(lambda p: self._combo_setze(p))
         self._warteschlange_starten(warteschlange_fabrik)
         self._projekte_laden(erste=True)
+        self._fusszeile()
         scr = QApplication.primaryScreen()
         if scr is not None and scr.availableGeometry().width() < 1500:          # kleiner Bildschirm: Baum zunächst eingeklappt
             self._baum_auto_zu = True
@@ -171,6 +355,8 @@ class Hauptfenster(QMainWindow):
             QTimer.singleShot(300, self.status_holen)
             from app.ui import diktat_knopf
             QTimer.singleShot(8000, diktat_knopf.vorladen)   # Whisper vorab laden (CPU)
+            if not merker.wert("tour_gesehen", False):
+                QTimer.singleShot(900, self.tour_starten)     # Einführung beim ersten Start
 
     # ---------- Aufbau ----------
     def _baue(self):
@@ -186,31 +372,44 @@ class Hauptfenster(QMainWindow):
         kopf = Flaeche("kopf")
         kopf.setObjectName("kopfzeile")
         h = QHBoxLayout(kopf)
-        h.setContentsMargins(22, 6, 26, 6)
-        h.setSpacing(14)
+        h.setContentsMargins(22, 7, 26, 7)
+        h.setSpacing(12)
         h.addWidget(LogoWidget())
         self.combo = QComboBox()
         self.combo.setToolTip("Aktives Projekt")
         self.combo.setPlaceholderText("Noch kein Projekt")
-        self.combo.setMinimumWidth(170)
+        self.combo.setMinimumWidth(190)
         self.combo.activated.connect(self._combo_gewaehlt)
-        self.b_baum = knopf("☰", checkbar=True, klick=self._baum_knopf, tip="Projektbaum ein- oder ausblenden")
+        self.b_baum = knopf("☰", checkbar=True, klick=self._baum_knopf,
+                            tip=("Projektbaum", "Blendet die Liste aller Projekte und Modelle links ein oder aus.", "Strg+B"))
         self.b_baum.setObjectName("baum_toggle")
+        self.b_baum.setFixedSize(40, 38)
         self.b_baum.setChecked(True)
         h.insertWidget(1, self.b_baum)
         h.addWidget(self.combo)
+        self.b_suche = SuchKnopf()
+        self.b_suche.clicked.connect(lambda: self.befehle_oeffnen())
+        hovercard.karte(self.b_suche, "Was willst du tun?", "Finde Seiten, Modelle und Aktionen, indem du einfach lostippst.", "Strg+K")
+        h.addWidget(self.b_suche)
         h.addStretch(1)
         self.pille_gpu = Pille("GPU: Status wird gelesen …", "dim")
         self._gpu_farbe = "dim"
         hilfe(self.pille_gpu, "GPU-Exklusivbetrieb: zeigt, wer die Grafikkarte gerade belegt. Läuft ein Spiel/Godot, wird KI-Arbeit angehalten statt abzustürzen.")
-        self.pille_mcp = Pille("Gesteuert von: niemand (MCP bereit)", "blue")
+        self.pille_mcp = Pille("KI-Steuerung: bereit", "blue")
         hilfe(self.pille_mcp, "Welche KI-Session gerade per MCP verbunden ist. (Im Prototyp noch ohne Live-Anzeige.)")
         self.nacht = Schalter("Nachtbetrieb")
         hilfe(self.nacht, "Arbeitet alle freigegebenen Aufträge ab und schaltet danach den Rechner aus – kommt später, im Prototyp ohne Wirkung.")
         self.b_feedback = knopf("💬 Feedback", klick=self.feedback)
+        self.b_hilfe = knopf("?", klick=lambda: self.kuerzel_zeigen(),
+                             tip=("Hilfe & Tastenkürzel", "Zeigt alle Tastenkürzel. Die Einführung startest du über Strg+K → „Einführung“.", "?"))
+        self.b_hilfe.setObjectName("hilfeknopf")
+        self.b_hilfe.setFixedSize(38, 38)
+        self.b_hilfe.setStyleSheet("font-size: 17px; font-weight: 800; padding: 0;")
         self.erkl = Schalter("Erklärungen")
-        self.erkl.toggled.connect(lambda an: setattr(_FILTER, "an", an))
-        for w in (self.pille_gpu, self.pille_mcp, self.nacht, self.b_feedback, self.erkl):
+        self.erkl.toggled.connect(hovercard.setze_ausfuehrlich)
+        hovercard.setze_ausfuehrlich(self.erkl.isChecked())
+        hovercard.karte(self.erkl, "Erklärungen", "Macht die Hilfe-Karten ausführlicher: zu jedem Knopf kommt eine längere Erklärung.")
+        for w in (self.pille_gpu, self.pille_mcp, self.nacht, self.b_feedback, self.b_hilfe, self.erkl):
             h.addWidget(w)
         senkrecht.addWidget(kopf)
         # Die Kopfleiste darf das Fenster nicht aufspannen: sie passt ihren Inhalt selbst an die Breite an (_kopf_anpassen)
@@ -223,16 +422,19 @@ class Hauptfenster(QMainWindow):
         mitte = QHBoxLayout()
         mitte.setSpacing(10)
         senkrecht.addLayout(mitte, 1)
-        nav = Flaeche("kapsel")                       # schwebende Kapsel
+        nav = NavLeiste()                              # schwebende Kapsel mit gleitendem Knet-Tropfen
         nav.setObjectName("navigation")
         nav.setFixedWidth(84)
+        self.navleiste = nav
         nl = QVBoxLayout(nav)
         nl.setContentsMargins(2, 14, 2, 14)
         nl.setSpacing(2)
         self.nav = {}
-        for key, sym, text in ANSICHTEN:
+        for i, (key, sym, text) in enumerate(ANSICHTEN):
             b = NavKnopf(key, sym, text, spaeter=(key == "chat"))
             b.clicked.connect(lambda _=False, k=key: self.zeige(k))
+            tasten = f"Strg+{i + 1}" if i < 7 else ""
+            hovercard.karte(b, text.replace("\n", " ").replace("& ", "& "), SEITEN_TEXT.get(key, ""), tasten)
             nl.addWidget(b)
             self.nav[key] = b
         nl.addStretch(1)
@@ -253,26 +455,36 @@ class Hauptfenster(QMainWindow):
         self.seiten["auftraege"].ergebnis_ansehen.connect(self._ergebnis_ansehen)
         mitte.addWidget(self.stapel, 1)
 
-        # Fußzeile
-        fuss = Flaeche("fuss")
-        fuss.setObjectName("fusszeile")
+        # Fußzeile: Warteschlange mit Stufen, Fortschritt und Restzeit
+        fuss = Warteleiste()
+        self.fuss = fuss
         f = QHBoxLayout(fuss)
         f.setContentsMargins(24, 7, 24, 7)
         f.setSpacing(14)
         t = label("Warteschlange", "fett")
         f.addWidget(t)
-        self.f_job = label("nichts in Arbeit", "mono")
-        f.addWidget(self.f_job)
+        self.f_job = label("nichts in Arbeit", "dim")
+        self.f_job.setMinimumWidth(10)
+        self.f_job.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        f.addWidget(self.f_job, 2)
+        self.f_stufen = QWidget()                          # Platzhalter: die Stufen malt die Warteleiste selbst
+        self.f_stufen.setFixedSize(400, 26)
+        self.f_stufen.hide()
+        f.addWidget(self.f_stufen)
         self.f_balken = QProgressBar()
         self.f_balken.setRange(0, 1000)
-        self.f_balken.setFixedWidth(180)
+        self.f_balken.setFixedWidth(150)
         self.f_balken.hide()
         glow(self.f_balken, "#ff2bd6", 14, 0.7)
         f.addWidget(self.f_balken)
+        self.f_rest = label("", "fett")
+        self.f_rest.setStyleSheet(f"color: {FARBEN['accent2']};")
+        f.addWidget(self.f_rest)
         self.f_danach = label("", "dim")
         f.addWidget(self.f_danach)
         f.addStretch(1)
-        self.f_meldung = label("", "warn")
+        self.f_meldung = label("", "warn")                 # alte Statuszeile: Meldungen kommen jetzt als Toast
+        self.f_meldung.hide()
         f.addWidget(self.f_meldung)
         self.f_system = label("", "dim")
         f.addWidget(self.f_system)
@@ -281,10 +493,40 @@ class Hauptfenster(QMainWindow):
         self._meldung_timer.setSingleShot(True)
         self._meldung_timer.timeout.connect(lambda: self.f_meldung.setText(""))
 
+    def _baue_ebenen(self):
+        w = self.centralWidget()
+        self.toasts = ToastStapel(w, abstand_unten=66)
+        self.palette = Befehlspalette(w, self._befehle)
+        self.kuerzel_ansicht = KuerzelUebersicht(w)
+        self.ablage_ebene = AblageEbene(w)
+        self.konfetti = Konfetti(w)
+        self.tour = None
+
+    def _kuerzel(self):
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: self.befehle_oeffnen())
+        QShortcut(QKeySequence("Ctrl+P"), self, activated=lambda: self.befehle_oeffnen())
+        QShortcut(QKeySequence(Qt.Key_F1), self, activated=self.kuerzel_zeigen)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=lambda: (self.b_baum.toggle(), self._baum_knopf(self.b_baum.isChecked())))
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=self._bild_holen)
+        for i, (key, _, _) in enumerate(ANSICHTEN[:7]):
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda k=key: self.zeige(k))
+        # „?“ öffnet die Kürzel-Übersicht. Textfelder beanspruchen druckbare Tasten selbst (ShortcutOverride),
+        # beim Tippen in ein Feld passiert also nichts.
+        QShortcut(QKeySequence("?"), self, activated=self._fragezeichen)
+        QShortcut(QKeySequence("Shift+?"), self, activated=self._fragezeichen)
+
+    def _fragezeichen(self):
+        if not _tippt(QApplication.focusWidget()) and not self.palette.isVisible():
+            self.kuerzel_zeigen()
+
     # ---------- Platz sparen ----------
     def _baum_knopf(self, an: bool):
-        self._baum_manuell = True
+        if self.aktuelle_ansicht() == "ansicht":                  # in der 3D-Ansicht merkt sich der Baum seinen eigenen Zustand
+            self._baum_3d = an
+        else:
+            self._baum_manuell = True
         self.baum.setVisible(an)
+        self._baum_knopf_sync()
         if an and self.width() < BAUM_AB - 60:           # sonst wird der Seiteninhalt zusammengedrückt: Fenster passend verbreitern
             scr = self.screen().availableGeometry().width() if self.screen() else 1920
             self.resize(min(BAUM_AB - 60, scr), self.height())
@@ -294,11 +536,12 @@ class Hauptfenster(QMainWindow):
         w = e.size().width()
         if not hasattr(self, "pille_mcp"):
             return
-        if not getattr(self, "_baum_manuell", False):             # schmal: Projektbaum automatisch einklappen
+        if not getattr(self, "_baum_manuell", False) and self.aktuelle_ansicht() != "ansicht":   # schmal: Projektbaum automatisch einklappen
             sichtbar = w >= BAUM_AB
             self.baum.setVisible(sichtbar)
             self.b_baum.setChecked(sichtbar)
         self._kopf_anpassen(w - 24)
+        self._fuss_anordnen()
 
     # Stufen der Kopfleiste von „alles“ bis „nur Symbole“; es wird die kleinste Stufe gewählt, bei der alles hineinpasst
     KOPF_STUFEN = 5
@@ -306,10 +549,12 @@ class Hauptfenster(QMainWindow):
     def _kopf_stufe_setzen(self, stufe: int):
         self.pille_mcp.setVisible(stufe < 1)
         self.nacht.setVisible(stufe < 2)
+        self.b_suche.kurz = stufe >= 2
+        self.b_suche.setFixedWidth(44 if stufe >= 2 else (270 if stufe == 0 else 240))
         self.b_feedback.setText("💬" if stufe >= 3 else "💬 Feedback")
         self.b_feedback.setToolTip("Feedback geben" if stufe >= 3 else "")
         self.pille_gpu.setze(self._gpu_texte[1 if stufe >= 4 else 0], self._gpu_farbe)
-        self.combo.setMinimumWidth(170 if stufe < 5 else 110)
+        self.combo.setMinimumWidth(190 if stufe < 5 else 120)
         self._kopf.layout().invalidate()
         self._kopf.layout().activate()
 
@@ -354,13 +599,16 @@ class Hauptfenster(QMainWindow):
             return
         vorher = self.kontext.jobs.get(job["id"], {}).get("status")
         self.kontext.jobs[job["id"]] = job
+        if job["status"] == "laeuft" and job["id"] not in self._job_start:
+            self._job_start[job["id"]] = (time.monotonic(), float(job.get("anteil", 0) or 0))
         self._fusszeile()
         self.kontext.job_ereignis.emit(e)
         if job["status"] in ("fertig", "fehler", "abgebrochen") and vorher != job["status"]:
+            self._job_start.pop(job["id"], None)
             self.kontext.aktualisieren()
             d = job.get("daten", {})
             if job["status"] == "fertig" and job["art"] == "kneten":
-                self._meldung(f"Fertig: {job_titel(job)}")
+                self._meldung(f"Fertig: {job_titel(job)}", art="ok")
                 key = (d.get("projekt"), d.get("modell"))
                 if key in self.kontext.schnell_modelle:
                     self.kontext.schnell_modelle.discard(key)
@@ -369,23 +617,50 @@ class Hauptfenster(QMainWindow):
                     self.kontext.waehle(d["bereich"], d["modell"], n)
                     self.zeige("ansicht")
             elif job["status"] == "fehler":
-                self._meldung(f"Fehler: {job.get('meldung', '')}")
+                self._meldung(f"Fehler: {job.get('meldung', '')}", art="fehler")
+
+    def restzeit(self, job: dict) -> float | None:
+        """Schätzt die Restzeit in Sekunden aus bisheriger Dauer und Fortschritt (None, solange zu wenig bekannt)."""
+        start = self._job_start.get(job.get("id"))
+        a = float(job.get("anteil", 0) or 0)
+        if not start or a <= start[1] + 0.03:
+            return None
+        verstrichen = time.monotonic() - start[0]
+        return verstrichen * (1 - a) / (a - start[1])
 
     def _fusszeile(self):
         jobs = [j for j in self.kontext.jobs.values() if j.get("status") in AKTIV]
         laeuft = [j for j in jobs if j["status"] != "wartend"] or jobs
         if laeuft:
             j = laeuft[0]
+            a = float(j.get("anteil", 0) or 0)
             self.f_job.setText(f"▶ {job_titel(j)} – {j.get('meldung', '')}")
-            self.f_balken.setValue(int(float(j.get("anteil", 0)) * 1000))
+            self.f_job.setProperty("rolle", "fett")
+            self.f_balken.setValue(int(a * 1000))
             self.f_balken.show()
+            kneten = j.get("art") == "kneten"
+            self.f_stufen.setVisible(kneten)
+            self.f_rest.setText(restzeit_text(self.restzeit(j)) if j["status"] == "laeuft" else "wartet")
             rest = [x for x in jobs if x is not j]
-            self.f_danach.setText("dann: " + " · ".join(job_titel(x) for x in rest[:3]) if rest else "")
+            self.f_danach.setText(f"danach: {', '.join(job_titel(x) for x in rest[:2])}" + (f" +{len(rest) - 2}" if len(rest) > 2 else "")
+                                  if rest else "")
+            self.fuss.setze_lauf(kneten, stufe_von(a))
         else:
-            self.f_job.setText("nichts in Arbeit")
+            self.f_job.setText("nichts in Arbeit – zieh ein Bild ins Fenster, dann knetet es los")
             self.f_balken.hide()
+            self.f_stufen.hide()
+            self.f_rest.setText("")
             self.f_danach.setText("")
+            self.fuss.setze_lauf(False, -1)
+        QTimer.singleShot(0, self._fuss_anordnen)
         self._puls(bool(laeuft))
+
+    def _fuss_anordnen(self):
+        if hasattr(self, "f_stufen") and self.f_stufen.isVisible():
+            self.fuss.stufen_rect = QRectF(self.f_stufen.geometry())
+        else:
+            self.fuss.stufen_rect = QRectF()
+        self.fuss.update()
 
     def _puls(self, an: bool):
         """Lässt die „Kneten!“-Knöpfe orange pulsieren, solange ein Auftrag läuft."""
@@ -448,7 +723,35 @@ class Hauptfenster(QMainWindow):
             return
         self.stapel.setCurrentWidget(w)
         self.nav[key].setChecked(True)
+        self.navleiste.gehe_zu(self.nav[key])
+        self._baum_fuer_seite(key)
         protokoll.log(f"Ansicht: {key}")
+
+    def _baum_fuer_seite(self, key: str):
+        """In der 3D-Ansicht ist der Projektbaum standardmäßig zu: Dort ist „Wartet auf dich“ oben der Hauptweg,
+        der Name steht groß im Kopf. „☰ Alle Modelle“ (oder Strg+B) holt ihn bei Bedarf; beim Verlassen kommt der alte Zustand zurück."""
+        if not hasattr(self, "baum"):
+            return
+        alt = getattr(self, "_seite_fuer_baum", None)
+        if key == "ansicht" and alt != "ansicht":
+            self._baum_vorher = not self.baum.isHidden()
+            an = getattr(self, "_baum_3d", False)
+            self.baum.setVisible(an)
+            self.b_baum.setChecked(an)
+        elif key != "ansicht" and alt == "ansicht":
+            vorher = getattr(self, "_baum_vorher", None)
+            if vorher is not None:
+                self.baum.setVisible(vorher)
+                self.b_baum.setChecked(vorher)
+        self._seite_fuer_baum = key
+        self._baum_knopf_sync()
+
+    def _baum_knopf_sync(self):
+        s = self.seiten.get("ansicht") if hasattr(self, "seiten") else None
+        if s is not None and hasattr(s, "b_alle"):
+            s.b_alle.blockSignals(True)
+            s.b_alle.setChecked(not self.baum.isHidden())
+            s.b_alle.blockSignals(False)
 
     def aktuelle_ansicht(self) -> str:
         for k, w in self.seiten.items():
@@ -464,6 +767,7 @@ class Hauptfenster(QMainWindow):
 
     def _baum_modell(self, bereich, modell, version):
         """Baum-Klick auf ein Modell: In „Entscheiden“ wählt er es in der Übersicht aus und zeigt die Vorschau (andere Seiten bleiben, wie sie sind)."""
+        merker.zuletzt_merken("zuletzt_modelle", f"{self.kontext.projekt}/{bereich}/{modell}")
         if self.aktuelle_ansicht() == "abnahme":
             self.seiten["abnahme"].waehle(bereich, modell)
 
@@ -482,6 +786,97 @@ class Hauptfenster(QMainWindow):
         for b in self.nav.values():
             b.update()
 
+    # ---------- Befehlspalette, Kürzel, Tour, Erfolg ----------
+    def _befehle(self) -> list[dict]:
+        """Alles, was die Befehlspalette (Strg+K) findet: Seiten, Aktionen, Modelle des aktiven Projekts."""
+        b = []
+        for i, (key, sym, text) in enumerate(ANSICHTEN):
+            if key == "chat":
+                continue
+            b.append({"id": f"seite:{key}", "titel": text.replace("\n", " "), "unter": SEITEN_TEXT.get(key, ""), "symbol": sym,
+                      "art": "Seite", "kuerzel": f"Strg+{i + 1}", "aktion": lambda k=key: self.zeige(k),
+                      "stichworte": {"ansicht": "3d modell drehen ergebnis", "abnahme": "abnehmen annehmen prüfen",
+                                     "werkstatt": "bild kneten pinsel markieren", "auftraege": "tafel liste",
+                                     "projekt": "ordner spiel godot neues projekt"}.get(key, "")})
+        aktionen = [
+            ("neues_modell", "🖼️", "Bild hineinholen – neues Modell", "Bild auswählen und daraus ein Modell kneten", "Strg+I",
+             self._bild_holen, "import datei bild neu kneten"),
+            ("neuer_auftrag", "➕", "Neuer Auftrag", "Auftrag mit Maßen und Anweisung anlegen", "",
+             lambda: (self.zeige("auftraege"), self.seiten["auftraege"]._neu()),
+             "auftrag anlegen ki"),
+            ("neues_projekt", "📁", "Neues Projekt anlegen", "Für ein neues Spiel oder Vorhaben", "",
+             lambda: (self.zeige("projekt"), self.seiten["projekt"].n_name.setFocus()), "projekt anlegen"),
+            ("baum", "☰", "Projektbaum ein- oder ausblenden", "", "Strg+B",
+             lambda: (self.b_baum.toggle(), self._baum_knopf(self.b_baum.isChecked())), "liste links"),
+            ("erklaerungen", "💡", "Erklärungen ein/aus", "Ausführlichere Hilfe-Karten", "", self.erkl.toggle, "hilfe tooltip"),
+            ("kuerzel", "⌨️", "Tastenkürzel anzeigen", "", "?", self.kuerzel_zeigen, "hilfe tasten"),
+            ("tour", "🧭", "Einführung starten", "Kurze Tour durch das Programm", "", self.tour_starten, "hilfe tour anleitung"),
+            ("feedback", "💬", "Feedback geben", "Lob, Fehler, Wünsche an die Entwickler", "", self.feedback, "fehler melden"),
+            ("papierkorb", "🗑️", "Papierkorb öffnen", "Gelöschtes wiederherstellen oder endgültig leeren", "", self.papierkorb_zeigen,
+             "löschen wiederherstellen"),
+        ]
+        for i_, sym, titel, unter, kz, fn, sw in aktionen:
+            b.append({"id": f"aktion:{i_}", "titel": titel, "unter": unter, "symbol": sym, "art": "Aktion", "kuerzel": kz,
+                      "aktion": fn, "stichworte": sw})
+        k = self.kontext
+        for bid, bname, mid, m in k.modelle_flach():
+            schl = f"{k.projekt}/{bid}/{mid}"
+            n = (m.get("versionen") or [None])[-1]
+            fav = merker.ist_favorit(schl)
+            b.append({"id": f"modell:{schl}", "titel": m.get("name", mid), "unter": f"{bname} · {m.get('status', '')}" + (f" · v{n}" if n else ""),
+                      "symbol": "🧊", "art": "Modell in 3D", "favorit": fav, "stichworte": f"modell {bname}",
+                      "aktion": lambda bi=bid, mi=mid, nn=n: (self.kontext.waehle(bi, mi, nn), self.zeige("ansicht" if nn else "werkstatt"))})
+            b.append({"id": f"werkstatt:{schl}", "titel": f"{m.get('name', mid)} bearbeiten", "unter": f"In der Werkstatt öffnen · {bname}",
+                      "symbol": "🖐️", "art": "Modell", "stichworte": f"werkstatt bild {bname}",
+                      "aktion": lambda bi=bid, mi=mid, nn=n: (self.kontext.waehle(bi, mi, nn), self.zeige("werkstatt"))})
+            b.append({"id": f"fav:{schl}", "titel": f"{m.get('name', mid)} {'nicht mehr ' if fav else ''}als Liebling merken",
+                      "unter": "Lieblinge stehen in Strg+K ganz oben", "symbol": "★" if not fav else "☆", "art": "Liebling",
+                      "stichworte": "favorit stern", "aktion": lambda s_=schl, nm=m.get("name", mid): self._favorit(s_, nm)})
+        return b
+
+    def _favorit(self, schl: str, name: str):
+        an = merker.favorit_umschalten(schl)
+        self._meldung(f"„{name}“ ist jetzt ein Liebling – steht in Strg+K oben." if an else f"„{name}“ ist kein Liebling mehr.", art="info")
+
+    def befehle_oeffnen(self, text: str = ""):
+        self.kuerzel_ansicht.schliessen()
+        self.palette.oeffnen(text)
+
+    def kuerzel_zeigen(self):
+        if self.kuerzel_ansicht.isVisible():
+            self.kuerzel_ansicht.schliessen()
+        else:
+            self.kuerzel_ansicht.oeffnen()
+            self.kuerzel_ansicht.setFocus()
+
+    def tour_starten(self):
+        schritte = [
+            (None, "Willkommen in deinem Knetlabor!", "Hier wird aus einem Bild ein 3D-Modell für dein Spiel. "
+                                                      "Fünf kurze Schritte – dann weißt du, wo alles ist."),
+            (self.navleiste, "Links: deine Seiten", "Von oben nach unten: Aufträge, Werkstatt, 3D-Ansicht, Entscheiden, "
+                                                    "Projekt, Bibliothek, Wissen. Der orange Tropfen zeigt, wo du bist."),
+            (self.stapel, "In der Mitte wird gearbeitet", "Zieh ein Bild irgendwo ins Fenster – daraus knetet das Programm "
+                                                          "ein Modell. Wünsche schreibst oder sprichst du einfach dazu."),
+            (self.b_suche, "Alles finden mit Strg+K", "Tipp los, was du willst: „3D“, den Namen eines Modells, „neuer Auftrag“. "
+                                                      "Enter – schon passiert es."),
+            (self.fuss, "Unten: was gerade läuft", "Hier siehst du beim Kneten jede Stufe und wie lange es noch dauert. "
+                                                   "Meldungen erscheinen kurz unten rechts."),
+        ]
+        self.tour = Tour(self.centralWidget(), schritte)
+        self.tour.oeffnen()
+
+    def feiern(self, text: str = "Abgenommen!", mitte: QPointF | None = None):
+        """Kurzer Erfolgs-Moment (Konfetti + Leuchtring), z. B. nach dem Abnehmen."""
+        self.konfetti.feuern(mitte, text)
+
+    def papierkorb_zeigen(self):
+        try:
+            from app.ui.papierkorb import PapierkorbDialog
+        except ImportError:
+            self._meldung("Den Papierkorb gibt es in dieser Fassung noch nicht.", art="warn")
+            return
+        PapierkorbDialog(self, self.kontext).exec()
+
     # ---------- Projekte ----------
     def _projekte_laden(self, erste=False):
         projekte = kern.wert("projekte.liste", standard=[])
@@ -494,7 +889,9 @@ class Hauptfenster(QMainWindow):
         if erste:
             if projekte:
                 self.kontext.setze_projekt(projekte[0]["id"])
-            self.zeige("werkstatt")      # Startansicht: Werkstatt (bei leerem Programm der Schnellstart)
+            # Startansicht: Gibt es schon Projekte, geht es dort weiter, wo gearbeitet wird (Aufträge).
+            # Nur ein ganz leeres Programm startet mit dem Schnellstart „Bild hinein – Modell heraus“.
+            self.zeige("auftraege" if projekte else "werkstatt")
         self._combo_setze(self.kontext.projekt)
         self._badges()
 
@@ -531,31 +928,137 @@ class Hauptfenster(QMainWindow):
         dlg.exec()
         self._projekte_laden()
 
+    def _bild_holen(self):
+        from PySide6.QtWidgets import QFileDialog
+        pf, _ = QFileDialog.getOpenFileNames(self, "Bild oder 3D-Datei wählen", str(Path.home()),
+                                             "Bilder und 3D (*.png *.jpg *.jpeg *.webp *.stl *.obj *.glb *.gltf *.blend);;Alle Dateien (*)")
+        if pf:
+            self.importieren(pf, self.kontext.bereich, self.kontext.modell)
+
     def feedback(self):
         FeedbackDialog(self, self.kontext).exec()
 
-    def _meldung(self, text: str):
+    def _meldung(self, text: str, art: str | None = None, knopf=None):
+        """Kurzmeldung: erscheint als Toast unten rechts (und steht im Protokoll)."""
         self.f_meldung.setText(text)
         self._meldung_timer.start(12000)
         protokoll.log(text)
+        if text:
+            self.toasts.zeige(text, art or art_aus_text(text), knopf=knopf)
+
+    def melde(self, text: str, art: str | None = None, knopf=None):
+        self._meldung(text, art, knopf)
 
     # ---------- Ziehen auf das ganze Fenster ----------
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
+            n = len(e.mimeData().urls())
+            self.ablage_ebene.zeigen("Loslassen – daraus wird ein neues Modell" if n == 1 else f"Loslassen – {n} Dateien übernehmen")
+
+    def dragLeaveEvent(self, e):
+        self.ablage_ebene.verstecken()
 
     def dropEvent(self, e):
+        self.ablage_ebene.verstecken()
         pf = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         if pf:
             self.importieren(pf, self.kontext.bereich, self.kontext.modell)
 
+    # ---------- Beenden ----------
     def closeEvent(self, e):
-        for t in (self._timer_abholen, self._timer_status):
-            t.stop()
+        """Fenster zu = Programm zu. Läuft noch etwas, fragt das Programm: abbrechen, fertig machen oder zurück."""
+        from app import beenden
+        ws = self.kontext.warteschlange
+        if not getattr(self, "_jetzt_beenden", False):
+            aktiv = beenden.aktive_jobs(ws)
+            if aktiv:
+                wahl = beenden.frage_beim_schliessen(self, aktiv)
+                if wahl == beenden.ZURUECK:
+                    e.ignore()
+                    return
+                if wahl == beenden.FERTIG:
+                    e.ignore()
+                    self._fertig_machen()
+                    return
+                self._meldung("Breche ab …", "warn")
+                beenden.abbrechen_und_warten(ws)
+        self._aufraeumen()
+        super().closeEvent(e)
+
+    def _aufraeumen(self):
+        for t in (self._timer_abholen, self._timer_status, getattr(self, "_timer_fertig", None)):
+            if t is not None:
+                t.stop()
         ws = self.kontext.warteschlange
         if ws is not None and hasattr(ws, "beenden"):
             try:
-                ws.beenden()
+                ws.beenden()                      # stoppt den Arbeiter und ComfyUI – nur, wenn wir es gestartet haben
             except Exception:
                 pass
-        super().closeEvent(e)
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.hide()
+
+    def _fertig_machen(self):
+        """„Fertig machen, dann beenden“: Fenster weg, Arbeit läuft weiter, danach beendet sich das Programm selbst."""
+        from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+        from app import beenden
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+        self._tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray = QSystemTrayIcon(self.windowIcon(), self)
+            m = QMenu()
+            m.addAction("Fenster wieder zeigen").triggered.connect(self.nach_vorn)
+            m.addAction("Jetzt abbrechen & beenden").triggered.connect(self._jetzt_abbrechen)
+            self._tray_menue = m
+            self._tray.setContextMenu(m)
+            self._tray.activated.connect(lambda *_: self.nach_vorn())
+            self._tray.show()
+            self._tray.showMessage("Knet-O-MatI macht noch fertig",
+                                   "Nach dem letzten Auftrag beendet sich das Programm selbst.", QSystemTrayIcon.Information, 6000)
+            self.hide()
+        else:
+            self.showMinimized()              # ohne Systembereich: klein in der Leiste, Titel zeigt den Fortschritt
+        self._timer_fertig = QTimer(self)
+        self._timer_fertig.setInterval(1500)
+        self._timer_fertig.timeout.connect(self._fertig_pruefen)
+        self._timer_fertig.start()
+        self._fertig_pruefen()
+
+    def _fertig_pruefen(self):
+        from app import beenden
+        aktiv = beenden.aktive_jobs(self.kontext.warteschlange)
+        if not aktiv:
+            self._timer_fertig.stop()
+            self._jetzt_beenden = True
+            self.setWindowTitle("Knet-O-MatI")
+            self.close()
+            QApplication.instance().quit()
+            return
+        laeuft = next((j for j in aktiv if j.get("status") != "wartend"), aktiv[0])
+        text = f"Macht noch fertig: {job_titel(laeuft)} – {int(100 * float(laeuft.get('anteil') or 0))} %, noch {len(aktiv)}"
+        self.setWindowTitle(f"Knet-O-MatI – {text}")
+        if getattr(self, "_tray", None) is not None:
+            self._tray.setToolTip(text)
+
+    def _jetzt_abbrechen(self):
+        from app import beenden
+        beenden.abbrechen_und_warten(self.kontext.warteschlange)
+        self._jetzt_beenden = True
+        self.close()
+        QApplication.instance().quit()
+
+    def nach_vorn(self):
+        """Zweiter Programmstart oder Klick im Systembereich: dieses Fenster nach vorn holen."""
+        if getattr(self, "_timer_fertig", None) is not None and self._timer_fertig.isActive():
+            self._timer_fertig.stop()          # „Fertig machen“ ist vorbei, das Fenster bleibt wieder offen
+            QApplication.instance().setQuitOnLastWindowClosed(True)
+            self.setWindowTitle("Knet-O-MatI")
+            if getattr(self, "_tray", None) is not None:
+                self._tray.hide()
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()

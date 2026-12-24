@@ -24,6 +24,11 @@ def main():
     px = int(a[3]) if len(a) > 3 else 768
     oben = a[4] if len(a) > 4 else "+Y"
     objs = g.szene_leeren_und_laden(glb, oben)
+    # Reine Kollisionsknoten einer Baugruppe (Godot-Suffix -colonly/-convcolonly) nicht rendern
+    kollision = [o for o in objs if o.name.lower().split(".")[0].endswith(("-colonly", "-convcolonly", "_colonly", "_convcolonly"))]
+    for o in kollision:
+        o.hide_render = True
+    objs = [o for o in objs if o not in kollision] or objs
     mn, mx = g.bbox(objs)
     mn, mx = mathutils.Vector(mn), mathutils.Vector(mx)
     ctr = (mn + mx) / 2

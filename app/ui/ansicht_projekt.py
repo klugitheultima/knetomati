@@ -6,9 +6,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QScrollArea,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QScrollArea,
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from app.theme import FARBEN
 from app import kern
 from app.hintergrund import Hintergrund
 from app.ui.bausteine import h2, h3, karte, knopf, label, zeile
@@ -62,9 +64,12 @@ class ProjektAnsicht(QWidget):
         gesamt = QVBoxLayout(w)
         gesamt.setContentsMargins(14, 14, 14, 14)
         gesamt.setSpacing(12)
-        self.titel = h2("Projekt & Dateien")
+        self.titel = label("Projekt & Dateien", "h1")
         self.b_dateimanager = knopf("📂 Im Dateimanager öffnen", klick=self._dateimanager)
-        gesamt.addWidget(zeile(self.titel, "|", self.b_dateimanager))
+        self.b_papierkorb = knopf("🗑 Papierkorb", klick=lambda: self.window().papierkorb_zeigen())
+        from app.ui import hovercard
+        hovercard.karte(self.b_papierkorb, "Papierkorb", "Alles, was du gelöscht hast. Dort holst du es zurück oder löschst es endgültig.")
+        gesamt.addWidget(zeile(self.titel, "|", self.b_papierkorb, self.b_dateimanager))
         self.einleitung = label("", "dim", wort=True)
         gesamt.addWidget(self.einleitung)
         raster = QHBoxLayout()
@@ -79,7 +84,7 @@ class ProjektAnsicht(QWidget):
         # links: Ordnerbaum als echter Baum
         bk = karte()
         bk.layout().addWidget(h3("So ist dein Projektordner aufgebaut"))
-        bk.layout().addWidget(label("Alles sind normale Dateien und Ordner – lesbar für dich und jede KI. Doppelklick öffnet im Dateimanager.", "klein", wort=True))
+        bk.layout().addWidget(label("Alles sind normale Dateien und Ordner – lesbar für dich und jede KI. Doppelklick öffnet im Dateimanager, Rechtsklick legt in den Papierkorb.", "klein", wort=True))
         self.baum = QTreeWidget()
         self.baum.setColumnCount(2)
         self.baum.setHeaderLabels(["Ordner / Datei", "Wozu?"])
@@ -88,6 +93,8 @@ class ProjektAnsicht(QWidget):
         self.baum.setIndentation(16)
         self.baum.setMinimumHeight(380)
         self.baum.itemDoubleClicked.connect(lambda it, _: self._dateimanager(it))
+        self.baum.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.baum.customContextMenuRequested.connect(self._menue)
         bk.layout().addWidget(self.baum, 1)
         links.addWidget(bk, 1)
 
@@ -130,7 +137,7 @@ class ProjektAnsicht(QWidget):
         self.n_ordner = QLineEdit()
         self.n_ordner.setPlaceholderText("Spielordner (kannst du auch später verbinden)")
         self.n_status = label("", "dim", wort=True)
-        nk.layout().addWidget(zeile(self.n_name, self.n_engine, knopf("Anlegen", klick=self._anlegen)))
+        nk.layout().addWidget(zeile(self.n_name, self.n_engine, knopf("Anlegen", "primaer", self._anlegen)))
         nk.layout().addWidget(zeile(self.n_ordner, knopf("Ordner wählen …", klick=self._ordner_fuer_neu)))
         nk.layout().addWidget(self.n_status)
         rechts.addWidget(nk)
@@ -185,7 +192,7 @@ class ProjektAnsicht(QWidget):
             for e in eintraege[:40]:
                 it = QTreeWidgetItem(eltern, [("📁 " if e.is_dir() else "📄 ") + e.name, KOMMENTAR.get(e.name, "")])
                 it.setData(0, Qt.UserRole, str(e))
-                it.setForeground(1, self.palette().placeholderText())
+                it.setForeground(1, QColor(FARBEN["dim"]))
                 if e.is_dir() and t > 1 and e.name != "vorschau":
                     lauf(it, e, t - 1)
             if len(eintraege) > 40:
@@ -299,6 +306,26 @@ class ProjektAnsicht(QWidget):
                 self.bestand_status.setText(str(res))
             k.aktualisieren()
         self.hg.starte(arbeit, fertig=fertig)
+
+    def menue_fuer(self, item) -> QMenu | None:
+        """Rechtsklick: im Dateimanager öffnen – und bei Projekt, Bereich, Modell oder Version „In den Papierkorb …“."""
+        from app.ui import papierkorb
+        if item is None or not item.data(0, Qt.UserRole):
+            return None
+        m = QMenu()                    # ohne Eltern: lebt nur so lange wie der Rechtsklick (sauberer Abbau)
+        m.addAction("📂  Im Dateimanager zeigen").triggered.connect(lambda: self._dateimanager(item))
+        ziel = papierkorb.ziel_aus_pfad(self.kontext.projekt, item.data(0, Qt.UserRole)) if self.kontext.projekt else None
+        if ziel is not None:
+            m.addSeparator()
+            art = "Version" if "version" in ziel else "Modell" if "modell" in ziel else "Bereich" if "bereich" in ziel else "Projekt"
+            papierkorb.menue_eintrag(m, self.window(), self.kontext, self.kontext.projekt, ziel.get("bereich"), ziel.get("modell"),
+                                     ziel.get("version"), text=f"{art} in den Papierkorb …")
+        return m
+
+    def _menue(self, pos):
+        m = self.menue_fuer(self.baum.itemAt(pos))
+        if m is not None:
+            m.exec(self.baum.viewport().mapToGlobal(pos))
 
     def _dateimanager(self, item=None):
         pfad = None

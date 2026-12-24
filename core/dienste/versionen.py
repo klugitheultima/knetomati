@@ -29,12 +29,15 @@ def markierungen_lesen(version_dir) -> list:
     return d.json_lesen(Path(version_dir) / "markierungen.json", [])
 
 
-def markierung_hinzu(version_dir, text: str, punkt, kamera) -> dict:
+def markierung_hinzu(version_dir, text: str, punkt, kamera, arten=None) -> dict:
+    """``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen."""
     liste = markierungen_lesen(version_dir)
     eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text,
                "punkt": [float(x) for x in punkt],
                "kamera": {"pos": list(kamera.get("pos", [])), "ziel": list(kamera.get("ziel", []))},
                "erledigt": False}
+    if arten:
+        eintrag["arten"] = [str(a) for a in arten]
     liste.append(eintrag)
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
     return eintrag
@@ -50,6 +53,46 @@ def markierung_erledigt(version_dir, nr: int, erledigt: bool = True, notiz: str 
                 m["notiz"] = notiz
             gefunden = True
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    return gefunden
+
+
+def markierung_loeschen(version_dir, nr: int) -> dict | None:
+    """Entfernt eine Markierung (Wunsch) und gibt sie zurück – für „Rückgängig“. Nummern der anderen bleiben."""
+    liste = markierungen_lesen(version_dir)
+    weg = next((m for m in liste if m.get("nr") == nr), None)
+    if weg is None:
+        return None
+    d.json_schreiben(Path(version_dir) / "markierungen.json", [m for m in liste if m.get("nr") != nr])
+    return weg
+
+
+def markierung_wiederherstellen(version_dir, eintrag: dict) -> bool:
+    """Legt eine gelöschte Markierung mit ihrer alten Nummer wieder an (Rückgängig)."""
+    liste = markierungen_lesen(version_dir)
+    if any(m.get("nr") == eintrag.get("nr") for m in liste):
+        return False
+    liste.append(dict(eintrag))
+    liste.sort(key=lambda m: m.get("nr", 0))
+    d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    return True
+
+
+def markierung_aendern(version_dir, nr: int, text: str | None = None, arten=None) -> bool:
+    """Text und/oder Änderungsarten einer Markierung nachträglich ändern."""
+    liste = markierungen_lesen(version_dir)
+    gefunden = False
+    for m in liste:
+        if m.get("nr") == nr:
+            if text is not None:
+                m["text"] = text
+            if arten is not None:
+                if arten:
+                    m["arten"] = [str(a) for a in arten]
+                else:
+                    m.pop("arten", None)
+            gefunden = True
+    if gefunden:
+        d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
     return gefunden
 
 
@@ -184,6 +227,18 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
     punkt_mat = _punkt_materialplaetze(auftrag, man)
     if punkt_mat:
         out.append(punkt_mat)
+
+    # Baugruppe: alle Teile als Knoten da, Namen eindeutig, bewegliche Teile mit Drehpunkt (nur wenn Teile im Manifest)
+    if man.get("teile"):
+        if vorhanden:
+            try:
+                from core.dienste import baugruppen
+                r = baugruppen.teile_pruefen(glb_pfad, man["teile"])
+                out.append({"punkt": "Teile", "ok": r["ok"], "text": r["text"]})
+            except Exception as e:  # noqa: BLE001
+                out.append({"punkt": "Teile", "ok": False, "text": f"Teile nicht prüfbar: {e}"})
+        else:
+            out.append({"punkt": "Teile", "ok": False, "text": "modell.glb fehlt"})
 
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen

@@ -131,13 +131,72 @@ def wunsch_anzahl(vd: Path | None, frei: str | None = None, marken: list | None 
     return len(offen) + (1 if frei else 0)
 
 
+def _art_vorsatz(arten) -> str:
+    from app.ui.aenderung_chips import kurztext
+    t = kurztext(arten)
+    return f"[{t}] " if t else ""
+
+
 def wunsch_text(vd: Path | None, frei: str | None = None, marken: list | None = None) -> str:
+    """„1) [Oberfläche & Farbe] Klinge matter; …“ – die Art steht nur davor, wenn sie angegeben ist (alte Markierungen: ohne)."""
     offen = [m for m in (marken if marken is not None else offene_markierungen(vd)) if not m.get("erledigt")]
-    teile = [f"{m['nr']}) {m['text']}" for m in offen]
+    teile = [f"{m['nr']}) {_art_vorsatz(m.get('arten'))}{m['text']}" for m in offen]
     frei = anmerkung(vd) if frei is None else frei.strip()
     if frei:
         teile.append(frei)
     return "; ".join(teile)
+
+
+def wunsch_arten(vd: Path | None, marken: list | None = None, frei_arten=None) -> list[str]:
+    """Alle Änderungsarten der offenen Wünsche (Markierungen + Anmerkung) zusammen – Vorschlag für die Chips beim Nachbessern."""
+    from app.ui.aenderung_chips import normal
+    offen = [m for m in (marken if marken is not None else offene_markierungen(vd)) if not m.get("erledigt")]
+    alle = [a for m in offen for a in normal(m.get("arten"))]
+    if frei_arten is None and vd is not None:
+        frei_arten = kern.wert("versionen.manifest_lesen", vd, standard={}).get("anmerkung_arten")
+    alle += normal(frei_arten)
+    return normal(alle)
+
+
+def modell_wunsch_arten(md: Path | None) -> list[str]:
+    """Wie wunsch_arten, aber über alle nicht abgenommenen Versionen eines Modells (für „Entscheiden“)."""
+    from app.ui.aenderung_chips import normal
+    alle: list[str] = []
+    if md is None:
+        return alle
+    for n in kern.wert("projekte.versionen_liste", md, standard=[]):
+        vd = md / "versionen" / f"v{n}"
+        man = kern.wert("versionen.manifest_lesen", vd, standard={})
+        if man.get("status") == "abgenommen":
+            continue
+        alle += wunsch_arten(vd, frei_arten=man.get("anmerkung_arten") if (man.get("anmerkung") or "").strip() else [])
+    return normal(alle)
+
+
+def offene_anmerkungen(md: Path | None) -> list[tuple[int, str]]:
+    """Alle noch offenen Wünsche eines Modells über ALLE Versionen: [(Version, Text)] – offene Markierungen und freie Anmerkungen.
+
+    Sichtbar in „Entscheiden“ und im Projektbaum, auch wenn noch nicht „Nachbessern“ geklickt wurde.
+    Abgenommene Versionen zählen nicht (ihre Anmerkung ist nur eine Notiz).
+    """
+    out: list[tuple[int, str]] = []
+    if md is None:
+        return out
+    for n in kern.wert("projekte.versionen_liste", md, standard=[]):
+        vd = md / "versionen" / f"v{n}"
+        man = kern.wert("versionen.manifest_lesen", vd, standard={})
+        if man.get("status") == "abgenommen":
+            continue
+        for m in offene_markierungen(vd):
+            out.append((n, f"{m.get('nr', '')}) {_art_vorsatz(m.get('arten'))}{m.get('text', '')}".strip()))
+        frei = (man.get("anmerkung") or "").strip()
+        if frei:
+            out.append((n, frei))
+    return out
+
+
+def anmerkungs_chip(anzahl: int) -> str:
+    return "" if not anzahl else ("1 Anmerkung offen" if anzahl == 1 else f"{anzahl} Anmerkungen offen")
 
 
 def auftrag_zum_modell(k):
@@ -217,25 +276,30 @@ def wieder_aufnehmen(k, meld):
     meld("Wieder aufgenommen.", True)
 
 
-def ki_beauftragen(k, meld, text: str) -> bool:
-    """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang)."""
+def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
+    """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang).
+    ``arten`` (z. B. ["oberflaeche"]) steht im Auftrag und in seinem Verlauf – die KI sieht so, was sie ändern soll."""
+    from app.ui.aenderung_chips import kurztext, normal
     vd = k.version_dir()
     if vd is None:
         return False
     if not text:
         meld("Schreib erst auf, was besser werden soll: eine Markierung am Modell oder eine Anmerkung.", False)
         return False
-    kern.rufe("versionen.manifest_aendern", vd, status="zurueck", anmerkung=text)
+    arten = normal(arten)
+    kern.rufe("versionen.manifest_aendern", vd, status="zurueck", anmerkung=text, **({"anmerkung_arten": arten} if arten else {}))
     kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"status": "zurueck"})
     a = auftrag_zum_modell(k)
     if a:
-        kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "zurueck", text)
+        ok_, _w = kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "zurueck", text, arten=arten)
+        if not ok_:                      # älterer Kern ohne „arten“: wenigstens den Text weitergeben
+            kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "zurueck", (f"[{kurztext(arten)}] " if arten else "") + text)
         aid = a["id"]
     else:
         mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={})
         ok, neu = kern.rufe("auftraege.anlegen", k.projekt, {
             "titel": mj.get("name", k.modell), "bereich": k.bereich, "modell": k.modell, "weg": "ki",
-            "absender": "timo", "beschreibung": text, "masse": []})
+            "absender": "timo", "beschreibung": text, "masse": [], "arten": arten})
         if not ok:
             meld(f"Ging nicht: {neu}", False)
             return False
@@ -246,21 +310,188 @@ def ki_beauftragen(k, meld, text: str) -> bool:
     return True
 
 
-def neu_kneten(k, meld, text: str) -> bool:
-    """Reiht einen neuen Knetlauf mit den Wünschen ein (Eingabebild der Version, sonst das erste Quellbild)."""
+def materialplaetze(k, man: dict | None = None) -> list[str]:
+    """Materialplätze für „nur Oberfläche“: aus dem Auftrag, sonst die benannten Materialien der Version."""
+    a = auftrag_zum_modell(k)
+    if a:
+        p = kern.wert("materialien.plaetze_aus_auftrag", a, standard=None) or a.get("materialplaetze")
+        if p:
+            return [str(x) for x in p]
+    man = man if man is not None else kern.wert("versionen.manifest_lesen", k.version_dir(), standard={})
+    namen = [str(x) for x in (man.get("materialien") or []) if str(x) and not str(x).lower().startswith(("material", "mat_"))]
+    return namen
+
+
+def nur_farben_neu(k, meld, text: str, rumpf: dict | None = None) -> bool:
+    """„Nur Oberfläche & Farbe“: nicht neu kneten – den Materialschritt auf der vorhandenen Version wiederholen.
+
+    ``rumpf`` (bei Baugruppen, siehe ``baugruppe_der_version``): der Materialschritt läuft auf dem KI-Rumpf, danach
+    wird die Baugruppe mit derselben teile.json neu gebaut – die Teile bleiben erhalten."""
     vd = k.version_dir()
     if vd is None:
         meld("Bitte zuerst ein Modell mit Version wählen.", False)
         return False
-    text = ("Änderungswünsche: " + text) if text else ""
+    ws = k.warteschlange
+    if ws is None:
+        meld("Die Warteschlange ist noch nicht verfügbar.", False)
+        return False
+    mz = (rumpf or {}).get("manifest", {}).get("materialzuordnung") or {}
+    plaetze = [str(x) for x in (mz.get("plaetze") or [])] or materialplaetze(k)
+    if not plaetze:
+        meld("Für eine reine Farbänderung braucht das Modell Materialplätze (z. B. Holz, Metall). "
+             "Leg sie in der 3D-Ansicht unter „Materialien“ fest – oder wähle zusätzlich „Form / 3D“, dann wird neu geknetet.", False)
+        return False
+    daten = {"projekt": k.projekt, "bereich": k.bereich, "modell": k.modell,
+             "version": int(rumpf["version"]) if rumpf else int(k.version),
+             "plaetze": plaetze, "geometrie_der_version": True, "arten": ["oberflaeche"],
+             "basis_version": int(k.version), "nachbessern_arten": ["oberflaeche"]}
+    if rumpf:
+        daten["teile"] = rumpf["teile"]
+        if mz.get("optionen"):
+            daten["optionen"] = mz["optionen"]
+    if text:
+        daten["hinweis"] = "Nur Oberfläche & Farbe: " + text
+    a = auftrag_zum_modell(k)
+    if a:
+        daten["auftrag"] = a["id"]
+    try:
+        ws.einreihen("materialien", daten)
+    except Exception as e:  # noqa: BLE001
+        meld(f"Konnte nicht einreihen: {e}", False)
+        return False
+    if a:
+        kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "in_arbeit", text or "Farben neu zuordnen", arten=["oberflaeche"])
+    if text:
+        kern.rufe("versionen.manifest_aendern", vd, anmerkung=text, anmerkung_arten=["oberflaeche"])
+    protokoll.log(f"Nur Oberfläche neu: {k.projekt}/{k.modell} v{k.version} {plaetze}" + (f" (Rumpf v{rumpf['version']})" if rumpf else ""))
+    k.aktualisieren()
+    if rumpf:
+        meld(f"Die Form bleibt – die Farben des KI-Rumpfs (v{rumpf['version']}) werden neu zugeordnet, danach wird die Baugruppe "
+             "mit denselben Teilen neu gebaut. Die neue Version erscheint hier, sobald sie fertig ist.", True)
+    else:
+        meld("Die Form bleibt – nur die Farben werden neu zugeordnet. Die neue Version erscheint hier, sobald sie fertig ist.", True)
+    return True
+
+
+TEILE_HINWEIS = ("Teile ändern geht nicht durch neues Kneten: Die Teileliste der Baugruppe (teile.json) muss eine KI-Session "
+                 "anpassen. Der Auftrag ist deshalb an die KI zurückgegeben.")
+
+
+def baugruppe_der_version(md: Path | None, vd: Path | None, man: dict | None = None) -> dict | None:
+    """Ist die Version eine Baugruppe (manifest quelle „baugruppe“ und teile.json vorhanden)?
+    Dann {"teile": Spec aus teile.json, "version": Nr. des KI-Rumpfs, "manifest": Manifest des Rumpfs}, sonst None."""
+    import json
+    if md is None or vd is None:
+        return None
+    man = man if man is not None else kern.wert("versionen.manifest_lesen", vd, standard={})
+    tj = vd / "teile.json"
+    if man.get("quelle") != "baugruppe" or not tj.is_file():
+        return None
+    try:
+        teile = json.loads(tj.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    n, rm = man.get("quell_version"), {}
+    for _ in range(8):   # Rumpf einer Baugruppe aus einer Baugruppe: weiter zurück bis zur KI-Form
+        if not n:
+            break
+        rm = kern.wert("versionen.manifest_lesen", md / "versionen" / f"v{int(n)}", standard={}) or {}
+        if rm.get("quelle") != "baugruppe":
+            break
+        n = rm.get("quell_version")
+    if not n:
+        return None
+    return {"teile": teile, "version": int(n), "manifest": rm}
+
+
+def knet_werte(k, man: dict) -> dict:
+    """Auflösung und Budget aus der Version, auf der nachgebessert wird (sonst Modell/Auftrag/Bereich).
+
+    Auflösung: gewünschte Stufe der Version (ein Speicher-Rückfall auf 512 gilt nicht als Wunsch), sonst
+    die Modell-Einstellung, sonst 1024. Budget: max_dreiecke der Version, sonst ``dreiecks_ziel``."""
+    par = man.get("parameter") or {}
+    einst = (kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) or {}).get("einstellungen") or {}
+    aufl = par.get("aufloesung_gewuenscht") or par.get("aufloesung") or einst.get("aufloesung") or 1024
+    tris = par.get("max_dreiecke") or dreiecks_ziel(k)
+    return {"aufloesung": int(aufl), "max_dreiecke": int(tris) if tris else None}
+
+
+def neu_kneten(k, meld, text: str, arten=None) -> bool:
+    """„Nachbessern → neu kneten“, abhängig von der Version, auf der nachgebessert wird.
+
+    Normale Version: neuer Knetlauf (Eingabebild der Version, neuer Seed, Auflösung/Budget der Version);
+    nur „Oberfläche & Farbe“ → nur der Materialschritt.
+    Baugruppe (teile.json): „Teile“ → Auftrag an die KI; nur „Oberfläche & Farbe“ → Materialschritt auf dem Rumpf;
+    sonst wird nur der KI-Rumpf neu geknetet (Seed/Auflösung des Rumpfs) und die Baugruppe mit derselben teile.json
+    automatisch neu gebaut. Jede neue Version bekommt basis_version und nachbessern_arten ins Manifest."""
+    from app.ui.aenderung_chips import kurztext, normal, nur_oberflaeche
+    vd = k.version_dir()
+    if vd is None:
+        meld("Bitte zuerst ein Modell mit Version wählen.", False)
+        return False
+    arten = normal(arten)
     man = kern.wert("versionen.manifest_lesen", vd, standard={})
+    rumpf = baugruppe_der_version(k.modell_dir(), vd, man)
+    if rumpf and "teile" in arten:
+        def meld_ki(t, ok=True):
+            meld((TEILE_HINWEIS + " " + t) if ok else t, ok)
+        return ki_beauftragen(k, meld_ki, text or "Teile der Baugruppe ändern (teile.json anpassen).", arten)
+    if nur_oberflaeche(arten):
+        return nur_farben_neu(k, meld, text, rumpf)
+    text = ("Änderungswünsche" + (f" ({kurztext(arten)})" if arten else "") + ": " + text) if text else ""
+    basis = {"basis_version": int(k.version), "nachbessern_arten": arten}
+    if rumpf:
+        rm = rumpf["manifest"]
+        bild = quellbild(k.modell_dir(), rm) or quellbild(k.modell_dir(), man)
+        if bild is None:
+            meld("Kein Eingabebild gefunden – bitte in der Werkstatt eines hinzufügen.", False)
+            return False
+        werte = knet_werte(k, rm)
+        seed = (rm.get("parameter") or {}).get("seed")
+        seed = int(seed) if isinstance(seed, int) else neuer_seed(k.modell_dir())
+        mz = rm.get("materialzuordnung") or man.get("materialzuordnung") or {}
+        extra = {**basis, "teile": rumpf["teile"], "rumpf_version": rumpf["version"],
+                 "materialplaetze": [str(x) for x in (mz.get("plaetze") or [])] or None,
+                 "material_optionen": mz.get("optionen") or None}
+        ok, m = kneten.einreihen(k, bild, werte["aufloesung"], werte["max_dreiecke"], 1, text, seed=seed, extra=extra)
+        meld(m + (f" Nur der KI-Rumpf wird neu geknetet (wie v{rumpf['version']}: Seed {seed}, Stufe {werte['aufloesung']}); "
+                  "danach baut das Programm die Baugruppe mit denselben Teilen neu. Die neue Version erscheint hier, "
+                  "sobald sie fertig ist." if ok else ""), ok)
+        return ok
     bild = quellbild(k.modell_dir(), man)
     if bild is None:
         meld("Kein Eingabebild gefunden – bitte in der Werkstatt eines hinzufügen.", False)
         return False
-    ok, m = kneten.einreihen(k, bild, 1024, k.budgets().get(k.bereich), 1, text)
-    meld(m + (" Die neue Version erscheint hier, sobald sie fertig ist." if ok else ""), ok)
+    werte = knet_werte(k, man)
+    seed = neuer_seed(k.modell_dir())
+    ok, m = kneten.einreihen(k, bild, werte["aufloesung"], werte["max_dreiecke"], 1, text, seed=seed, extra=basis)
+    meld(m + (f" (neuer Zufallswert {seed}.) Die neue Version erscheint hier, sobald sie fertig ist." if ok else ""), ok)
     return ok
+
+
+def neuer_seed(md: Path | None, standard: int = 42) -> int:
+    """Höchster bisher benutzter Seed aller Versionen des Modells + 1 – sonst käme beim Nachbessern dieselbe Form heraus."""
+    benutzt = []
+    if md is not None:
+        for n in kern.wert("projekte.versionen_liste", md, standard=[]):
+            man = kern.wert("versionen.manifest_lesen", md / "versionen" / f"v{n}", standard={})
+            sd = (man.get("parameter") or {}).get("seed")
+            if isinstance(sd, int):
+                benutzt.append(sd)
+    return max(benutzt) + 1 if benutzt else standard
+
+
+def dreiecks_ziel(k):
+    """Dreiecksbudget: zuerst die Modell-Einstellung (Werkstatt, aktueller Wunsch), dann der Auftrag, zuletzt das Budget
+    des Bereichs – dieselbe Reihenfolge wie beim Abholen und in der Warteschlange. (Früher kam der Auftrag zuerst:
+    ein veralteter Auftragswert wie 1000 schlug dann Timos Einstellung 50 000.)"""
+    e = (kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) or {}).get("einstellungen") or {}
+    if e.get("max_dreiecke"):
+        return int(e["max_dreiecke"])
+    a = auftrag_zum_modell(k)
+    if a and a.get("max_dreiecke"):
+        return int(a["max_dreiecke"])
+    return k.budgets().get(k.bereich)
 
 
 def quellbild(md: Path | None, man: dict | None = None) -> Path | None:
@@ -279,12 +510,30 @@ def quellbild(md: Path | None, man: dict | None = None) -> Path | None:
     return None
 
 
-def baue_nachbessern_menue(parent, neu_kneten_cb, ki_cb):
-    """Menü „Nachbessern“ mit den zwei Wegen. Gibt (Menü, Knopf neu kneten, Knopf KI) zurück."""
-    from PySide6.QtWidgets import QMenu, QWidgetAction
+NEU_KNETEN_TEXT = ("Jetzt neu kneten mit meinen Wünschen", "Das Programm knetet sofort eine neue Version.")
+NUR_FARBEN_TEXT = ("Farben neu zuordnen – Form bleibt", "Kein neues Kneten: nur die Materialien der Version werden neu gesetzt.")
+
+
+def baue_nachbessern_menue(parent, neu_kneten_cb, ki_cb, arten=None):
+    """Menü „Nachbessern“: oben „Was soll sich ändern?“ (Chips), darunter die zwei Wege.
+    Gibt (Menü, Knopf neu kneten, Knopf KI) zurück; die Chips hängen als ``menue.chips`` am Menü."""
+    from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget, QWidgetAction
+    from app.ui.aenderung_chips import AenderungsChips, nur_oberflaeche
+    from app.ui.bausteine import label
     from app.ui.panel_stil import AktionsKnopf
     menue = QMenu(parent)
-    b_neu = AktionsKnopf("🖐️", "Jetzt neu kneten mit meinen Wünschen", "Das Programm knetet sofort eine neue Version.", neu_kneten_cb)
+    kopf = QWidget()
+    v = QVBoxLayout(kopf)
+    v.setContentsMargins(10, 8, 10, 6)
+    v.setSpacing(6)
+    v.addWidget(label("Was soll sich ändern?", "h3"))
+    chips = AenderungsChips(arten)
+    v.addWidget(chips)
+    kopf.setFixedWidth(350)
+    wa = QWidgetAction(menue)
+    wa.setDefaultWidget(kopf)
+    menue.addAction(wa)
+    b_neu = AktionsKnopf("🖐️", *NEU_KNETEN_TEXT, neu_kneten_cb)
     b_ki = AktionsKnopf("🤖", "KI-Assistent beauftragen", "Deine KI-Session bekommt die Wünsche als Auftrag.", ki_cb)
     for b in (b_neu, b_ki):
         b.setFixedWidth(350)
@@ -292,4 +541,12 @@ def baue_nachbessern_menue(parent, neu_kneten_cb, ki_cb):
         wa = QWidgetAction(menue)
         wa.setDefaultWidget(b)
         menue.addAction(wa)
+
+    def anpassen(a):
+        titel, text = NUR_FARBEN_TEXT if nur_oberflaeche(a) else NEU_KNETEN_TEXT
+        b_neu.setze_text(titel, text)
+        b_neu.symbol.setText("🎨" if nur_oberflaeche(a) else "🖐️")
+    chips.geaendert.connect(anpassen)
+    anpassen(chips.arten())
+    menue.chips = chips
     return menue, b_neu, b_ki

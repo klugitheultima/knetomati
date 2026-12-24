@@ -68,9 +68,14 @@ def vorschau(glb, ziel_prefix, winkel=(30, 150), oben="+Y") -> list[Path]:
     return [Path(p) for p in erg["dateien"]]
 
 
-def reduzieren(glb_ein, glb_aus, ziel_dreiecke, oben="+Y") -> dict:
+def reduzieren(glb_ein, glb_aus, ziel_dreiecke, oben="+Y", grenzschutz=True, gewichte: list[dict] | None = None) -> dict:
+    """Decimate auf ziel_dreiecke; grenzschutz hält Material- und Farbgrenzen fest (siehe reduzieren.py).
+    gewichte: [{"min": [x,y,z], "max": [x,y,z], "gewicht": 0…1}] (Dateiachsen) – kleines Gewicht = weniger reduziert."""
     Path(glb_aus).parent.mkdir(parents=True, exist_ok=True)
-    return ausfuehren("reduzieren.py", glb_ein, glb_aus, int(ziel_dreiecke), oben, timeout=1800)
+    args = [glb_ein, glb_aus, int(ziel_dreiecke), oben, "an" if grenzschutz else "aus"]
+    if gewichte:
+        args.append(json.dumps(gewichte))
+    return ausfuehren("reduzieren.py", *args, timeout=1800)
 
 
 def anpassen(glb_ein, glb_aus, masse: list[dict], oben="+Y", einheit="m") -> dict:
@@ -80,3 +85,43 @@ def anpassen(glb_ein, glb_aus, masse: list[dict], oben="+Y", einheit="m") -> dic
 
 def messen(glb, oben="+Y") -> dict:
     return ausfuehren("messen.py", glb, oben)
+
+
+def zusammenbauen(teile: list[dict], glb_aus, oben="+Y", wurzel="Modell", ziel="godot", optionen: dict | None = None,
+                  clips: list[dict] | None = None) -> dict:
+    """Teil-GLBs zu einer GLB mit benannten Knoten, Hierarchie, Gelenk-Knoten und extras (siehe zusammenbauen.py).
+    teile: [{name, glb, art, position, drehung, eltern, beweglich, material, kollision, baustein}]; Teile der Art
+    „anker“ brauchen keine glb (leerer Knoten). ziel: godot (Kollisions-Suffixe) | threejs (Kollision als Daten).
+    optionen: {wurzel: false, gelenke: "im_teil", kollision: false, szene_extras}; clips: Drehspuren -> glTF-Animationen."""
+    import tempfile
+    Path(glb_aus).parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="zusammenbauen_") as tmp:
+        datei = Path(tmp) / "teile.json"
+        liste = [{**t, "glb": str(t["glb"]) if t.get("glb") else None} for t in teile]
+        inhalt = {"teile": liste, "optionen": optionen or {}, "clips": clips or []} if (optionen or clips) else liste
+        datei.write_text(json.dumps(inhalt, ensure_ascii=False), encoding="utf-8")
+        return ausfuehren("zusammenbauen.py", datei, glb_aus, oben, wurzel, ziel, timeout=1800)
+
+
+def teile_trennen(glb_ein, regeln: list[dict], ziel_ordner, oben="+Y", optionen: dict | None = None) -> dict:
+    """Teile aus einer GLB entfernen oder abtrennen (siehe werkzeuge/blender/teile_trennen.py).
+    Schreibt ziel_ordner/rest.glb und ziel_ordner/<name>.glb je abgetrenntem Teil.
+    Rückgabe: {rest, teile, regeln, warnungen, dreiecke_vorher, bbox_vorher}."""
+    import tempfile
+    Path(ziel_ordner).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="teile_trennen_") as tmp:
+        datei = Path(tmp) / "regeln.json"
+        datei.write_text(json.dumps({"regeln": regeln, "optionen": optionen or {}}, ensure_ascii=False), encoding="utf-8")
+        return ausfuehren("teile_trennen.py", glb_ein, ziel_ordner, datei, oben, timeout=1800)
+
+
+def baustein(art: str, parameter: dict | None, glb_aus, oben="+Y") -> dict:
+    """Prozedurales Bauteil (werkzeuge/blender/bausteine.py): wendeltreppe, treppe_gerade, leiter, gelaender, podest,
+    rohr, ringoese, Fahrzeug: rad, leuchte, fuge, sticker_flaeche, kette (+ Strecken-Bausteine). Maße in Metern, Punkte/Anker in Dateiachsen.
+    Rückgabe u. a. {dreiecke, dreiecke_kollision, masse_m, objekte, anker, anker_richtung, ursprung, info, hinweise}."""
+    import tempfile
+    Path(glb_aus).parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="baustein_") as tmp:
+        datei = Path(tmp) / "parameter.json"
+        datei.write_text(json.dumps(parameter or {}, ensure_ascii=False), encoding="utf-8")
+        return ausfuehren("bausteine.py", art, datei, glb_aus, oben, timeout=300)

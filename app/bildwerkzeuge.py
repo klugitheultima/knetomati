@@ -82,6 +82,7 @@ def freistellen_ablauf(ws, ein: Path, aus: Path, status=lambda text: None) -> Pa
         status("Hintergrund wird entfernt …")
         comfy.freistellen(ein, aus)
     finally:
+        status("Fertig – der KI-Motor räumt auf und gibt die Grafikkarte frei …")
         try:
             comfy.freigeben()
         finally:

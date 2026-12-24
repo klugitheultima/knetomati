@@ -33,8 +33,9 @@ def masse_des_modells(kontext) -> tuple[list[dict], str]:
 
 
 def einreihen(kontext, bild: Path, aufloesung=1024, max_dreiecke=None, varianten=1, beschreibung="",
-              seed=42) -> tuple[bool, str]:
-    """Reiht n Kneten-Jobs ein. Rückgabe (ok, Meldung)."""
+              seed=42, extra: dict | None = None) -> tuple[bool, str]:
+    """Reiht n Kneten-Jobs ein. Rückgabe (ok, Meldung).
+    ``extra``: weitere Job-Daten (z. B. teile, materialplaetze, basis_version, nachbessern_arten beim Nachbessern)."""
     ws = kontext.warteschlange
     if ws is None:
         return False, "Die Warteschlange ist noch nicht verfügbar (Kern-Baustein fehlt)."
@@ -48,6 +49,8 @@ def einreihen(kontext, bild: Path, aufloesung=1024, max_dreiecke=None, varianten
         daten["auftrag"] = auftrag
     if beschreibung:
         daten["beschreibung"] = beschreibung
+    if extra:
+        daten.update({k: v for k, v in extra.items() if v is not None})
     ids = []
     try:
         for i in range(max(1, int(varianten))):

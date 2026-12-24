@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from app import kern, protokoll
@@ -77,7 +78,19 @@ def _bild_fuer_auftrag(pid: str, a: dict) -> Path | None:
     if a.get("bereich") and a.get("modell"):
         ok, md = kern.rufe("projekte.modell_pfad", pid, a["bereich"], a["modell"])
         if ok and (Path(md) / "quellen").is_dir():
-            for p in sorted((Path(md) / "quellen").iterdir()):
+            q = Path(md) / "quellen"
+            # zuerst die in der Werkstatt gewählte Eingabe (z. B. freigestellt), dann die letzte KI-Eingabe
+            mj = kern.wert("projekte.modell_lade", pid, a["bereich"], a["modell"], standard={}) or {}
+            if mj.get("eingabe") and (q / mj["eingabe"]).is_file():
+                return q / mj["eingabe"]
+            try:
+                eintraege = json.loads((q / "quellen.json").read_text(encoding="utf-8"))
+            except Exception:
+                eintraege = []
+            for e in reversed(eintraege if isinstance(eintraege, list) else []):
+                if e.get("art") == "ki_eingabe" and (q / str(e.get("datei", ""))).is_file():
+                    return q / e["datei"]
+            for p in sorted(q.iterdir()):
                 if p.suffix.lower() in BILD_ENDUNGEN:
                     return p
     pd = kern.projekt_dir(pid)

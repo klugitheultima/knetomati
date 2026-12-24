@@ -36,7 +36,7 @@ class DiktatKnopf(QPushButton):
         self.ziel = ziel
         self.setProperty("rolle", "mikro")
         self.setCheckable(True)
-        self.setFixedSize(30, 30)
+        self.setFixedSize(34, 34)
         self.setToolTip("Diktat: klicken, sprechen, nochmal klicken")
         self.setCursor(self.cursor())
         self.toggled.connect(self._umschalten)

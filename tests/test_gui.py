@@ -443,12 +443,17 @@ def test_auftraege_verschieben_per_ziehen_und_menue(fenster, ws):
     fenster.kontext.aktualisieren()
     av = fenster.seiten["auftraege"]
     assert aid in av._karten and av._karten[aid].parent() is not None
-    # echter Drop-Ereignis-Weg: Karte aus „Wartet auf dich“ in „Freigegeben“
-    ziel = av.spaltenwidgets[1]
+    # echter Drop-Ereignis-Weg: „Wartet auf dich“ → „Freigegeben“ ist nicht erlaubt (nimmt nicht an) …
     md = QMimeData()
-    md.setData(MIME, aid.encode())
-    ziel.dropEvent(QDropEvent(QPointF(10, 10), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier))
-    assert warte(lambda: auftraege.lade(pid, aid)["status"] == "freigegeben", 2)
+    md.setData(MIME, f"{aid}\nabnahme".encode())
+    av.spaltenwidgets[2].dropEvent(QDropEvent(QPointF(10, 10), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier))
+    warte(sek=0.2)
+    assert auftraege.lade(pid, aid)["status"] == "abnahme"
+    # … „Wartet auf dich“ → „Bei der KI“ (nachbessern) schon
+    av.spaltenwidgets[1].dropEvent(QDropEvent(QPointF(10, 10), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier))
+    assert warte(lambda: auftraege.lade(pid, aid)["status"] == "zurueck", 2)
+    av.setze_status(aid, "freigegeben")
+    assert auftraege.lade(pid, aid)["status"] == "freigegeben"
     # Menü-Weg: „Zurück zur Bearbeitung“
     av.setze_status(aid, "zurueck")
     assert auftraege.lade(pid, aid)["status"] == "zurueck"
@@ -461,9 +466,36 @@ def test_auftraege_verschieben_per_ziehen_und_menue(fenster, ws):
     assert auftraege.lade(pid, aid)["status"] == "bereitgestellt" and lieferung.liste(pid)
     # zurückschieben nimmt die Abnahme mit zurück
     assert av.verschiebe(aid, "eingang") is True
-    assert auftraege.lade(pid, aid)["status"] == "zurueck" and not lieferung.liste(pid)
+    assert auftraege.lade(pid, aid)["status"] == "eingang" and not lieferung.liste(pid)
     assert versionen.manifest_lesen(vd)["status"] == "abnahme"
     assert av.spaltenwidgets[0].zahl.text() == "1" and av.d_ansehen.isVisibleTo(av)
+
+
+def test_auftraege_spalte_bei_der_ki(fenster, ws):
+    import os
+    from app.ui.ansicht_auftraege import SPALTEN, STATUS_NAME
+    from core.dienste import auftraege
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    assert [s[0] for s in SPALTEN][:3] == ["Eingang", "Bei der KI", "Freigegeben"] and STATUS_NAME["zurueck"] == "Bei der KI"
+    a1 = _auftrag_anlegen(pid, b, m, "eingang")
+    a2 = _auftrag_anlegen(pid, b, m, "zurueck")
+    fenster.kontext.aktualisieren()
+    av = fenster.seiten["auftraege"]
+    assert av.spaltenwidgets[0].zahl.text() == "1" and av.spaltenwidgets[1].zahl.text() == "1"
+    assert a2 in av._karten and av._karten[a2] in av.spaltenwidgets[1].findChildren(type(av._karten[a2]))
+    av._waehle(av._auftrag(a2))
+    assert av.d_freigeben.isEnabled()
+    # Ablegen: Bei der KI setzt zurueck, Eingang setzt eingang
+    assert av.verschiebe(a1, "zurueck") and auftraege.lade(pid, a1)["status"] == "zurueck"
+    assert av.verschiebe(a1, "eingang") and auftraege.lade(pid, a1)["status"] == "eingang"
+    # Änderung von außen (Datei) wird vom Wächter bemerkt
+    fenster.zeige("auftraege")
+    av._pruefe_aussen()
+    auftraege.status_setzen(pid, a1, "zurueck", "von der KI")
+    p = auftraege._finde(pid, a1) / "auftrag.json"
+    os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + 5_000_000_000))
+    av._pruefe_aussen()
+    assert av.spaltenwidgets[1].zahl.text() == "2"
 
 
 def test_auftraege_ergebnis_ansehen_knopf(fenster, ws):
@@ -633,8 +665,9 @@ def test_entscheiden_einfachklick_zeigt_vorschau_doppelklick_oeffnet_3d(fenster,
     assert fenster.aktuelle_ansicht() == "ansicht" and fenster.kontext.modell == erste.version["modell"]
     assert [k.version["modell"] for k in e._kacheln] == reihenfolge
     fenster.zeige("abnahme")
-    _klick(e.b_alle)                                        # „Alle der Reihe nach“: das erste
-    assert fenster.aktuelle_ansicht() == "ansicht" and fenster.kontext.modell == reihenfolge[0]
+    _klick(e.b_alle)                                        # „Mit dem ersten beginnen“: zeigt es rechts, kein Sprung nach 3D
+    assert fenster.aktuelle_ansicht() == "abnahme" and fenster.kontext.modell == reihenfolge[0]
+    assert e.vorschau.name.text() in ("zweit", "Axt") and e._gewaehlt[1] == reihenfolge[0]
     from core.dienste import versionen
     versionen.manifest_aendern(vd2, status="abgenommen")
     fenster.kontext.aktualisieren()
@@ -1007,3 +1040,94 @@ def _speichere(f, name):
     s.panel.scroll.verticalScrollBar().setValue(s.panel.scroll.verticalScrollBar().value() + 120)
     warte(sek=0.4)
     f.grab().save(str(pfad))
+
+
+def test_baum_mehrere_projekte_offen(fenster, ws):
+    """Mehrere Projekte dürfen gleichzeitig aufgeklappt sein; Klick auf ein Modell im anderen Projekt wechselt dorthin."""
+    from core.dienste import projekte
+    a = projekte.anlegen("Projekt A", "godot")
+    b = projekte.anlegen("Projekt B", "godot")
+    for p in (a, b):
+        bid = projekte.bereich_anlegen(p["id"], "Teile")
+        projekte.modell_anlegen(p["id"], bid, "Kiste")
+    k = fenster.kontext
+    k.setze_projekt(a["id"])
+    k.aktualisieren()
+    warte(sek=0.2)
+    baum = fenster.baum.baum
+    tops = {baum.topLevelItem(i).text(0): baum.topLevelItem(i) for i in range(baum.topLevelItemCount())}
+    assert tops["Projekt A"].isExpanded() and not tops["Projekt B"].isExpanded()
+    assert tops["Projekt B"].childCount() == 1                       # Inhalt ist da, nur zugeklappt
+    tops["Projekt B"].setExpanded(True)
+    fenster.baum.neu()
+    tops = {baum.topLevelItem(i).text(0): baum.topLevelItem(i) for i in range(baum.topLevelItemCount())}
+    assert tops["Projekt A"].isExpanded() and tops["Projekt B"].isExpanded()   # beide bleiben offen
+    modell_b = tops["Projekt B"].child(0).child(0)
+    fenster.baum._klick(modell_b, 0)
+    warte(sek=0.2)
+    assert k.projekt == b["id"] and k.modell
+    tops = {baum.topLevelItem(i).text(0): baum.topLevelItem(i) for i in range(baum.topLevelItemCount())}
+    assert tops["Projekt A"].isExpanded() and tops["Projekt B"].isExpanded()
+
+
+def test_tour_karte_bleibt_im_fenster_und_esc_beendet(fenster, qapp=None):
+    """Die Tour darf nie hängen: Karte samt Knöpfen immer sichtbar, Esc/Klick daneben helfen weiter."""
+    from PySide6.QtCore import Qt, QPoint
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    for groesse in ((1500, 900), (1184, 760), (1280, 800)):
+        fenster.resize(*groesse)
+        fenster.show()
+        QApplication.processEvents()
+        fenster.tour_starten()
+        t = fenster.tour
+        for i in range(len(t.schritte)):
+            QApplication.processEvents()
+            k = t.karte.geometry()
+            assert t.rect().contains(k), (groesse, i, k, t.rect())
+            t.weiter() if i < len(t.schritte) - 1 else None
+        QApplication.sendEvent(t, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert not t.isVisible()
+
+
+def test_start_mit_projekten_zeigt_auftraege(ws):
+    from core.dienste import projekte
+    from app.hauptfenster import Hauptfenster
+    projekte.anlegen("Testprojekt", "godot")
+    f = Hauptfenster(warteschlange_fabrik=FakeWarteschlange, autostart=False)
+    assert f.aktuelle_ansicht() == "auftraege"
+    f.close()
+    f.deleteLater()
+    warte(sek=0.2)
+
+
+def test_start_ohne_projekte_zeigt_schnellstart(ws):
+    from app.hauptfenster import Hauptfenster
+    f = Hauptfenster(warteschlange_fabrik=FakeWarteschlange, autostart=False)
+    assert f.aktuelle_ansicht() == "werkstatt"
+    f.close()
+    f.deleteLater()
+    warte(sek=0.2)
+
+
+def test_3d_wunsch_loeschen_mit_rueckgaengig(fenster, ws):
+    """Ein versehentlicher Wunsch lässt sich in der 3D-Ansicht löschen – und per Toast zurückholen."""
+    from core.dienste import versionen
+    pid, b, m, n, vd = modell_mit_version(ws)
+    versionen.markierung_hinzu(vd, "aus Versehen", [0, 0, 0], {"pos": [1, 1, 1], "ziel": [0, 0, 0]})
+    k = fenster.kontext
+    k.setze_projekt(pid)
+    k.aktualisieren()
+    k.waehle(b, m, n)
+    fenster.zeige("ansicht")
+    seite = fenster.seiten["ansicht"]
+    seite._zeige_wuensche(versionen.markierungen_lesen(vd))
+    gemerkt = {}
+    fenster.melde = lambda text, art=None, knopf=None: gemerkt.update(text=text, knopf=knopf)
+    seite._wunsch_loeschen(seite._marken[0])
+    assert versionen.markierungen_lesen(vd) == []
+    assert "gelöscht" in gemerkt["text"] and gemerkt["knopf"][0] == "Rückgängig"
+    gemerkt["knopf"][1]()
+    assert versionen.markierungen_lesen(vd)[0]["text"] == "aus Versehen"
+    assert len(seite._marken) == 1

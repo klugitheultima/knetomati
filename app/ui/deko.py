@@ -104,9 +104,9 @@ def _male_flaeche_roh(ziel, rect, rolle):
     r = QRectF(rect).adjusted(1, 1, -1, -1)
     pfad = organisch(r, *ecken)
     f = QLinearGradient(r.topLeft(), r.bottomRight())
-    f.setColorAt(0, QColor(30, 23, 66, 222))
-    f.setColorAt(0.55, QColor(17, 13, 40, 228))
-    f.setColorAt(1, QColor(11, 9, 26, 235))
+    f.setColorAt(0, QColor(40, 28, 74, 228))
+    f.setColorAt(0.55, QColor(27, 19, 50, 234))
+    f.setColorAt(1, QColor(20, 13, 38, 240))
     p.fillPath(pfad, f)
     # weiches Farbleuchten in zwei Ecken
     p.save()
@@ -124,9 +124,9 @@ def _male_flaeche_roh(ziel, rect, rolle):
     p.restore()
     # Neon-Rand mit Verlauf
     rg = QLinearGradient(r.topLeft(), r.bottomRight())
-    rg.setColorAt(0, alpha(CYAN, 0.55 * rand_st))
-    rg.setColorAt(0.5, alpha("#7a5cff", 0.30 * rand_st))
-    rg.setColorAt(1, alpha(MAGENTA, 0.50 * rand_st))
+    rg.setColorAt(0, alpha(CYAN, 0.42 * rand_st))
+    rg.setColorAt(0.5, alpha("#8b6cff", 0.26 * rand_st))
+    rg.setColorAt(1, alpha(MAGENTA, 0.42 * rand_st))
     p.setPen(QPen(QBrush(rg), 1.2))
     p.setBrush(Qt.NoBrush)
     p.drawPath(pfad)
@@ -253,12 +253,12 @@ class MeshHintergrund(QWidget):
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         g = QLinearGradient(0, 0, w * 0.6, h)
-        g.setColorAt(0, QColor("#07070f"))
-        g.setColorAt(0.5, QColor("#0d0b1e"))
-        g.setColorAt(1, QColor("#15112e"))
+        g.setColorAt(0, QColor("#0d0818"))
+        g.setColorAt(0.5, QColor("#140d26"))
+        g.setColorAt(1, QColor("#1d1134"))
         p.fillRect(0, 0, w, h, g)
         for (fx, fy, rad, farbe, a) in ((0.08, 0.05, 0.55, "#5a2bd6", 0.20), (0.95, 0.95, 0.5, "#ff2bd6", 0.10),
-                                        (0.62, 0.0, 0.35, "#00f0ff", 0.06), (0.02, 0.9, 0.35, "#ff8a2a", 0.05)):
+                                        (0.62, 0.0, 0.35, "#00f0ff", 0.05), (0.02, 0.95, 0.55, "#ff8a2a", 0.11)):
             rg = QRadialGradient(w * fx, h * fy, max(w, h) * rad)
             rg.setColorAt(0, alpha(farbe, a))
             rg.setColorAt(1, alpha(farbe, 0))

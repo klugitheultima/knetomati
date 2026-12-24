@@ -348,6 +348,8 @@ def test_stufenwahl_nach_voxelzahl():
     st, grund = comfyui.waehle_stufe(1536, kiste)
     assert st == 512 and "zu viele" in grund
     assert comfyui.waehle_stufe(512, kiste)[0] == 512
+    tank = {1280: 52000, 1152: 41000, 1024: 33193}                          # Tank lief bei 1024 (9,15 GB)
+    assert comfyui.waehle_stufe(1280, tank)[0] == 1024
     # Klartext fürs Manifest und für Timo
     h = comfyui.rueckfall_hinweis(1536, 1024, [{"art": "voxel"}])
     assert "1536" in h and "1024" in h and "Details" in h
@@ -681,3 +683,37 @@ def test_job_art_materialien_legt_neue_version_an(tmp_path, monkeypatch):
         assert man2["materialzuordnung"]["quelle_version"] == 1 and "Team" in man2["materialien"]
     finally:
         ws.beenden()
+
+
+def test_abholen_nimmt_gewaehlte_eingabe(tmp_path, monkeypatch):
+    """Beim Abholen zählt die in der Werkstatt gewählte Eingabe (modell.json „eingabe“), nicht das alphabetisch erste Bild."""
+    monkeypatch.setenv("KNETOMATI_WERKSTATT", str(tmp_path))
+    from app import schnellstart
+    from core.dienste import _datei as d, projekte
+    pr = projekte.anlegen("Test", "godot")["id"]
+    b = projekte.bereich_anlegen(pr, "Umgebung")
+    mid = projekte.modell_anlegen(pr, b, "Tank")
+    md = projekte.modell_pfad(pr, b, mid)
+    (md / "quellen").mkdir(exist_ok=True)
+    for n in ("referenz.png", "referenz_freigestellt.png"):
+        (md / "quellen" / n).write_bytes(b"\x89PNG")
+    mj = d.json_lesen(md / "modell.json")
+    mj["eingabe"] = "referenz_freigestellt.png"
+    d.json_schreiben(md / "modell.json", mj)
+    assert schnellstart._bild_fuer_auftrag(pr, {"bereich": b, "modell": mid, "id": "x"}).name == "referenz_freigestellt.png"
+
+
+def test_laenge_mit_tiefe_auf_x():
+    """E-Motorrad-Fall: Länge 2,2 + Tiefe 0,8 – die Länge muss auf X, nicht auf dieselbe Achse wie die Tiefe."""
+    import importlib.util
+    import pathlib
+    spec = importlib.util.spec_from_file_location("_gem", pathlib.Path(__file__).parents[1] / "werkzeuge" / "blender" / "_gemeinsam.py")
+    gem = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gem)
+    masse = [{"was": "laenge", "wert": 2.2, "einheit": "m", "art": "genau"},
+             {"was": "tiefe", "wert": 0.8, "einheit": "m", "art": "genau"},
+             {"was": "hoehe", "wert": 1.1, "einheit": "m", "art": "genau"}]
+    assert gem.braucht_drehung(masse, (0.6, 1.0, 1.0))            # Modell liegt längs Y → drehen
+    assert not gem.braucht_drehung(masse, (1.0, 0.6, 1.0))
+    z = gem.achsenziele(masse, (0.6, 1.0, 1.0))
+    assert z[0] == (2.2, 2.2) and z[1] == (0.8, 0.8) and z[2] == (1.1, 1.1)

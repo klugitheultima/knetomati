@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from app.theme import FARBEN
+from app.theme import FARBEN, GROESSE, kopf_schrift
 from app.ui.deko import FlowLayout, Flaeche, GlowKnopf, KugelWidget, STILE, alpha, organisch
 from app.ui.diktat_knopf import DiktatKnopf
 
@@ -28,10 +28,10 @@ def label(text="", rolle=None, wort=False, **props) -> QLabel:
         l.setProperty(k, v)
     l.setWordWrap(wort)
     l.setTextFormat(Qt.RichText if "<" in text else Qt.PlainText)
-    if rolle in ("h2", "h3", "titel_gross"):                         # Überschriften: etwas weiter gesetzt
-        f = QFont(l.font())
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.4 if rolle == "h3" else 0.6)
-        l.setFont(f)
+    if rolle in ("h1", "h3", "abschnitt", "titel_gross"):            # Überschriften: Plakatschrift (schmal, fett)
+        kopf_schrift(l, gewicht=800 if rolle in ("h1", "titel_gross") else 700)
+    elif rolle == "h2":
+        kopf_schrift(l, gewicht=700, schmal=False)
     return l
 
 
@@ -40,23 +40,85 @@ def h2(text) -> QLabel:
 
 
 def h3(text) -> QLabel:
-    return label(text.upper(), "h3")
+    """Abschnittsüberschrift (früher in Großbuchstaben – jetzt normal geschrieben, Farbe und Schrift tragen die Hierarchie)."""
+    t = text.strip()
+    if t.isupper():
+        t = t[:1] + t[1:].lower()
+    return label(t, "h3")
+
+
+def _tip_als_karte(b: QPushButton, tip):
+    """tip = Text oder (Titel, Text[, Kürzel[, Mehr]]) -> Hover-Karte (app/ui/hovercard.py)."""
+    from app.ui.hovercard import karte
+    if isinstance(tip, (tuple, list)):
+        karte(b, *tip)
+        return
+    titel = (getattr(b, "_name", "") or b.text()).lstrip()
+    i = 0
+    while i < len(titel) and not titel[i].isalnum():          # führende Symbole („🖌️ “) weglassen
+        i += 1
+    titel = titel[i:].strip()
+    karte(b, titel if len(titel) > 1 else "", tip)
 
 
 def knopf(text, rolle=None, klick=None, tip=None, checkbar=False) -> QPushButton:
-    b = QPushButton(text)
+    b = WerkzeugKnopf(text) if rolle == "werkzeug_gross" else QPushButton(text)
     b.setObjectName("knopf_" + (rolle or "normal"))
     if rolle:
         b.setProperty("rolle", rolle)
     if klick:
         b.clicked.connect(klick)
     if tip:
-        b.setToolTip(tip)
+        _tip_als_karte(b, tip)
     b.setCheckable(checkbar)
     b.setCursor(Qt.PointingHandCursor)
     if rolle == "primaer":
         GlowKnopf(b)                       # orange Leuchten, Hover-Glow, Puls während Aufträge laufen
     return b
+
+
+class WerkzeugKnopf(QPushButton):
+    """Knopf der Werkzeugleiste: großes Symbol oben, kleine Beschriftung darunter (Text im Format „Symbol\nName“)."""
+
+    def __init__(self, text: str):
+        sym, _, name = text.partition("\n")
+        super().__init__("")
+        self._sym, self._name = sym, name
+        self.setProperty("rolle", "werkzeug_gross")
+        self.setObjectName("knopf_werkzeug_gross")
+        self.setCursor(Qt.PointingHandCursor)
+
+    def sizeHint(self):
+        f = QFont(self.font())
+        f.setPixelSize(GROESSE["mini"])
+        f.setBold(True)
+        fm = QFontMetricsF(f)
+        return QSize(max(48, int(fm.horizontalAdvance(self._name)) + 18), 54)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, e):
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton, QStylePainter
+        p = QStylePainter(self)
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        p.drawControl(QStyle.CE_PushButtonBevel, opt)
+        f = QFont(self.font())
+        f.setPixelSize(20 if self._name else 19)
+        p.setFont(f)
+        an = self.isEnabled()
+        farbe = QColor(FARBEN["accent2"] if self.isChecked() else (FARBEN["text"] if an else FARBEN["aus"]))
+        p.setPen(farbe)
+        if self._name:
+            p.drawText(QRectF(0, 3, self.width(), 28), Qt.AlignCenter, self._sym)
+            f.setPixelSize(GROESSE["mini"])
+            f.setBold(self.isChecked())
+            p.setFont(f)
+            p.drawText(QRectF(0, 31, self.width(), 20), Qt.AlignCenter, self._name)
+        else:
+            p.drawText(QRectF(0, 0, self.width(), self.height()), Qt.AlignCenter, self._sym)
 
 
 # Mindest-Innenabstand (links/oben/rechts/unten), damit Inhalt nicht in die geschwungenen Ecken läuft
@@ -118,11 +180,11 @@ class Pille(QFrame):
         self.setProperty("rolle", "pille")
         self.setObjectName("pille")
         l = QHBoxLayout(self)
-        l.setContentsMargins(10, 3, 10, 3)
-        l.setSpacing(6)
+        l.setContentsMargins(12, 4, 12, 4)
+        l.setSpacing(7)
         self._punkt = QLabel()
         self._punkt.setProperty("rolle", "punkt")
-        self._punkt.setFixedSize(8, 8)
+        self._punkt.setFixedSize(10, 10)
         self._text = QLabel(text)
         l.addWidget(self._punkt)
         l.addWidget(self._text)
@@ -144,14 +206,14 @@ class Schalter(QAbstractButton):
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
     def sizeHint(self):
-        return QSize(42 + self.fontMetrics().horizontalAdvance(self.text()), 20)
+        return QSize(46 + self.fontMetrics().horizontalAdvance(self.text()), 24)
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         an = self.isChecked()
-        spur = QRectF(1, 2, 32, 16)
-        p.setPen(QPen(alpha(FARBEN["accent"] if an else "#4a4290", 0.9), 1))
+        spur = QRectF(1, 3, 36, 18)
+        p.setPen(QPen(alpha(FARBEN["accent"] if an else FARBEN["feld_rand"], 0.95), 1))
         if an:
             g = QLinearGradient(spur.topLeft(), spur.topRight())
             g.setColorAt(0, QColor("#ff8a2a"))
@@ -159,16 +221,16 @@ class Schalter(QAbstractButton):
             p.setBrush(g)
         else:
             p.setBrush(QColor(FARBEN["eingabe"]))
-        p.drawRoundedRect(spur, 8, 8)
+        p.drawRoundedRect(spur, 9, 9)
         if an:                                                      # Leuchtpunkt
             p.setPen(Qt.NoPen)
             p.setBrush(alpha(FARBEN["accent"], 0.25))
-            p.drawEllipse(QRectF(16, 2, 16, 16))
+            p.drawEllipse(QRectF(18, 3, 18, 18))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(FARBEN["schalter_an"] if an else FARBEN["schalter_aus"]))
-        p.drawEllipse(QRectF(18 if an else 4, 5, 10, 10))
+        p.drawEllipse(QRectF(21 if an else 5, 6, 12, 12))
         p.setPen(QColor(FARBEN["text"]))
-        p.drawText(self.rect().adjusted(40, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.drawText(self.rect().adjusted(44, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
 
 
 class Segment(QFrame):
@@ -331,3 +393,76 @@ def textfeld(text="", hoehe=90, platzhalter="") -> QPlainTextEdit:
     t.setPlaceholderText(platzhalter)
     t.setFixedHeight(hoehe)
     return t
+
+
+class Schritte(QWidget):
+    """Schritt-Anzeige für echte Abläufe (1 → 2 → 3): erledigte Schritte grün mit Haken, der aktuelle orange leuchtend."""
+
+    def __init__(self, namen: list[str]):
+        super().__init__()
+        self.namen = namen
+        self.erledigt: set[int] = set()
+        self.setFixedHeight(46)
+        self.setMinimumWidth(120 * len(namen))
+
+    def setze(self, erledigt):
+        self.erledigt = set(erledigt)
+        self.update()
+
+    def aktuell(self) -> int:
+        for i in range(len(self.namen)):
+            if i not in self.erledigt:
+                return i
+        return -1
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        n = len(self.namen)
+        b = self.width() / n
+        akt = self.aktuell()
+        f = QFont(self.font())
+        for i, name in enumerate(self.namen):
+            c = QPointF(b * i + 22, self.height() / 2)
+            if i < n - 1:                                          # Verbindungslinie
+                fertig = i in self.erledigt
+                p.setPen(QPen(QColor(FARBEN["ok"] if fertig else "#4a3d80"), 2, Qt.SolidLine if fertig else Qt.DashLine))
+                p.drawLine(QPointF(c.x() + 20, c.y()), QPointF(b * (i + 1) + 2, c.y()))
+            if i in self.erledigt:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(FARBEN["ok"]))
+                p.drawEllipse(c, 15, 15)
+                p.setPen(QPen(QColor(FARBEN["auf_akzent"]), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPolyline([QPointF(c.x() - 6, c.y()), QPointF(c.x() - 1.5, c.y() + 5), QPointF(c.x() + 7, c.y() - 5)])
+                farbe = QColor(FARBEN["ok"]).lighter(120)
+            elif i == akt:
+                for r_, a_ in ((22, 0.10), (18, 0.22)):
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(alpha(FARBEN["accent"], a_))
+                    p.drawEllipse(c, r_, r_)
+                g = QLinearGradient(c.x() - 15, c.y() - 15, c.x() + 15, c.y() + 15)
+                g.setColorAt(0, QColor("#ffb556"))
+                g.setColorAt(1, QColor("#ff6a1e"))
+                p.setBrush(g)
+                p.drawEllipse(c, 15, 15)
+                p.setPen(QColor(FARBEN["auf_akzent"]))
+                f.setPixelSize(15)
+                f.setBold(True)
+                p.setFont(f)
+                p.drawText(QRectF(c.x() - 15, c.y() - 15, 30, 30), Qt.AlignCenter, str(i + 1))
+                farbe = QColor("#ffffff")
+            else:
+                p.setPen(QPen(QColor("#6a58b0"), 1.5))
+                p.setBrush(QColor(FARBEN["panel2"]))
+                p.drawEllipse(c, 15, 15)
+                p.setPen(QColor(FARBEN["dim"]))
+                f.setPixelSize(15)
+                f.setBold(True)
+                p.setFont(f)
+                p.drawText(QRectF(c.x() - 15, c.y() - 15, 30, 30), Qt.AlignCenter, str(i + 1))
+                farbe = QColor(FARBEN["dim"])
+            f.setPixelSize(GROESSE["text"])
+            f.setBold(i == akt)
+            p.setFont(f)
+            p.setPen(farbe)
+            p.drawText(QRectF(c.x() + 24, 0, b - 50, self.height()), Qt.AlignVCenter | Qt.AlignLeft, name)

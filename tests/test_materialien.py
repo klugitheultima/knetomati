@@ -585,3 +585,206 @@ def test_debug_ansicht_im_cache_nicht_in_der_version(werkstatt_tmp):
     u = mat.uebersicht(p, b, m, r1["version"])
     assert u["angewendet"] and u["kann_lernen"] and {x["platz"] for x in u["plaetze"]} == {"Concrete", "SteelDark", "Hazard", "Team", "Light"}
     assert any(x["farbe"].startswith("#") and x["anteil"] > 0 for x in u["plaetze"])
+
+
+# ---------------------------------------------------------------------------
+# Glättung kleiner Inseln, Mehrheit je Teil, Bereichsregeln, Farben aus anderer Datei
+# ---------------------------------------------------------------------------
+def _gitter(n=4):
+    """n×n Quadrate (je zwei Dreiecke) in der Ebene z = 0: (pos, schleifen_vertex, von, start, nf)."""
+    pos = np.array([(x, y, 0) for y in range(n + 1) for x in range(n + 1)], float)
+    tri = []
+    for y in range(n):
+        for x in range(n):
+            a = y * (n + 1) + x
+            tri += [(a, a + 1, a + n + 2), (a, a + n + 2, a + n + 1)]
+    tri = np.array(tri)
+    nf = len(tri)
+    return pos, tri.reshape(-1), np.repeat(np.arange(nf), 3), np.arange(nf) * 3, nf
+
+
+def test_flaechen_kanten_mit_laenge():
+    pos, vi, von, st, nf = _gitter(4)
+    fa, fbb, ln = fb.flaechen_kanten(pos, vi, von, st, nf)
+    assert len(fa) == 40 and np.all(fa < fbb)                       # 16 Diagonalen + 24 Gitterkanten innen
+    assert np.isclose(ln.min(), 1.0) and np.isclose(ln.max(), np.sqrt(2))
+
+
+def test_kleine_insel_geht_an_den_nachbarn_mit_der_laengsten_grenze():
+    labels = np.array([0, 1, 2])
+    flaeche = np.array([10.0, 10.0, 0.1])
+    fa, fbb = np.array([0, 1]), np.array([2, 2])
+    neu, f, n = fb.kleine_inseln_aufloesen(labels, fa, fbb, np.array([3.0, 1.0]), flaeche, min_anteil=0.05)
+    assert neu.tolist() == [0, 1, 0] and f == 1 and n == 1
+    neu, *_ = fb.kleine_inseln_aufloesen(labels, fa, fbb, np.array([1.0, 3.0]), flaeche, min_anteil=0.05)
+    assert neu.tolist() == [0, 1, 1]
+    # absolute Mindestfläche wirkt genauso, große Inseln bleiben
+    neu, *_ = fb.kleine_inseln_aufloesen(labels, fa, fbb, np.array([3.0, 1.0]), flaeche, min_flaeche=0.5)
+    assert neu.tolist() == [0, 1, 0]
+    # fest (Bereichsregel) bleibt
+    neu, f, _ = fb.kleine_inseln_aufloesen(labels, fa, fbb, np.array([3.0, 1.0]), flaeche, min_anteil=0.05,
+                                           fest=np.array([False, False, True]))
+    assert neu.tolist() == [0, 1, 2] and f == 0
+    # Standard ohne Schwelle: nichts passiert
+    assert fb.kleine_inseln_aufloesen(labels, fa, fbb, np.array([3.0, 1.0]), flaeche)[1] == 0
+
+
+def test_kleine_insel_farbschutz_und_kein_tauschen():
+    labels = np.array([0, 1, 2])
+    flaeche = np.array([10.0, 10.0, 0.1])
+    fa, fbb, ln = np.array([0, 1]), np.array([2, 2]), np.array([3.0, 1.0])
+    lab = np.array([[50.0, 0, 0], [50.0, 40, 0], [50.0, 40, 2]])     # Fleck hat die Farbe von 1, nicht von 0
+    neu, *_ = fb.kleine_inseln_aufloesen(labels, fa, fbb, ln, flaeche, min_anteil=0.05, lab=lab, verwandt=12.0)
+    assert neu.tolist() == [0, 1, 1]                                  # längere Grenze zu 0, aber Farbe passt nur zu 1
+    lab[2] = [50.0, -60, 60]                                          # ganz andere Farbe (Licht): bleibt
+    neu, f, _ = fb.kleine_inseln_aufloesen(labels, fa, fbb, ln, flaeche, min_anteil=0.05, lab=lab, verwandt=12.0)
+    assert neu.tolist() == [0, 1, 2] and f == 0
+    # zwei kleine Nachbarinseln tauschen nicht, beide gehen an den großen Nachbarn
+    labels = np.array([0, 1, 2])
+    flaeche = np.array([10.0, 0.1, 0.1])
+    neu, *_ = fb.kleine_inseln_aufloesen(labels, np.array([1, 0, 0]), np.array([2, 1, 2]), np.array([5.0, 1.0, 1.0]),
+                                         flaeche, min_anteil=0.05)
+    assert neu.tolist() == [0, 0, 0]
+
+
+def test_kleine_inseln_anteil_am_teil():
+    """Teil-Modus: zählt der Anteil des Materials am Teil; Kanten zwischen Teilen zählen nicht."""
+    labels = np.array([0, 1, 1, 1])
+    flaeche = np.array([6.0, 3.0, 1.0, 5.0])
+    teile = np.array([0, 0, 0, 1])
+    fa, fbb, ln = np.array([0, 0, 1, 0]), np.array([1, 2, 2, 3]), np.array([1.0, 1.0, 1.0, 9.0])
+    neu, f, _ = fb.kleine_inseln_aufloesen(labels, fa, fbb, ln, flaeche, teile=teile, teil_anteil=0.5)
+    assert neu.tolist() == [0, 0, 0, 1] and f == 2                    # 40 % im Teil 0 -> weg; Teil 1 bleibt
+    neu, f, _ = fb.kleine_inseln_aufloesen(labels, fa, fbb, ln, flaeche, teile=teile, teil_anteil=0.3)
+    assert f == 0
+
+
+def test_kleine_inseln_im_gitter():
+    pos, vi, von, st, nf = _gitter(4)
+    fa, fbb, ln = fb.flaechen_kanten(pos, vi, von, st, nf)
+    labels = np.zeros(nf, int)
+    labels[16:] = 1                    # obere Hälfte Material 1
+    labels[[10, 11]] = 2               # Fleck im unteren Teil
+    labels[[30]] = 0                   # Sprenkel oben
+    neu, f, n = fb.kleine_inseln_aufloesen(labels, fa, fbb, ln, np.full(nf, 0.5), min_anteil=0.1)
+    assert neu[:16].tolist() == [0] * 16 and neu[16:].tolist() == [1] * 16 and f == 3
+
+
+def test_teil_mehrheit():
+    teile = np.array([0, 0, 0, 1, 1])
+    labels = np.array([0, 0, 1, 1, 2])
+    a = np.ones(5)
+    neu, f, n = fb.teil_mehrheit(teile, labels, a)
+    assert neu.tolist() == [0, 0, 0, 1, 1] and f == 2 and n == 2
+    neu, f, n = fb.teil_mehrheit(teile, labels, a, min_anteil=0.6)
+    assert neu.tolist() == [0, 0, 0, 1, 2] and n == 1
+    neu, *_ = fb.teil_mehrheit(teile, labels, a, fest=np.array([False, False, True, False, False]))
+    assert neu[2] == 1
+
+
+def test_bereichsregeln_pruefen():
+    bmin, bmax = [0, 0, 0], [4, 2, 1]
+    with pytest.raises(ValueError, match="Platz"):
+        fb.bereichsregeln_vorbereiten([{"platz": "Gold", "art": "box", "min": [0, 0, 0], "max": [1, 1, 1]}], ["Concrete"], bmin, bmax)
+    with pytest.raises(ValueError, match="Art"):
+        fb.bereichsregeln_vorbereiten([{"platz": "Concrete", "art": "lose_teile"}], ["Concrete"], bmin, bmax)
+    with pytest.raises(ValueError, match="platz"):
+        fb.bereichsregeln_vorbereiten([{"art": "box", "min": [0, 0, 0], "max": [1, 1, 1]}], ["Concrete"], bmin, bmax)
+    with pytest.raises(ValueError, match="max"):
+        fb.bereichsregeln_vorbereiten([{"platz": "Concrete", "art": "box", "min": [1, 1, 1], "max": [0, 0, 0]}], ["Concrete"], bmin, bmax)
+    assert fb.bereichsregeln_vorbereiten([], ["Concrete"], bmin, bmax) == []
+
+
+def test_bereichsregeln_zonen_reihenfolge_richtung_relativ():
+    plaetze = ["Concrete", "Steel", "Team"]
+    P = np.array([[0.5, 0.5, 0.5], [1.5, 0.5, 0.5], [2.5, 0.5, 0.5], [3.5, 1.9, 0.5], [3.5, 0.5, 0.5]])
+    N = np.array([[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 1, 0], [1, 0, 0]], float)
+    A = np.ones(5)
+    bmin, bmax = [0, 0, 0], [4, 2, 1]
+    regeln = fb.bereichsregeln_vorbereiten([
+        {"name": "links", "platz": "steel", "art": "box", "min": [0, 0, 0], "max": [2, 2, 1]},          # Groß/klein egal
+        {"name": "mitte", "platz": "Team", "art": "box", "min": [1, 0, 0], "max": [3, 2, 1],
+         "richtung": [0, 1, 0], "winkel": 30},                                                             # nur nach oben
+        {"name": "oben_rechts", "platz": "Concrete", "art": "box", "relativ": True, "min": [0.75, 0.75, 0], "max": [1, 1, 1],
+         "ohne": [{"art": "box", "min": [3, 0, 0], "max": [4, 1, 1]}]},
+        {"name": "nichts", "platz": "Team", "art": "kugel", "punkte": [[9, 9, 9]], "radius": 0.1},
+    ], plaetze, bmin, bmax)
+    platz, bericht = fb.bereichsregeln_anwenden(regeln, P, A, N, "+Y", bmin, bmax)
+    assert platz.tolist() == [1, 2, -1, 0, -1]           # spätere Regel gewinnt; Fläche 2 zeigt zur Seite
+    assert [b["flaechen"] for b in bericht] == [2, 1, 1, 0] and bericht[0]["platz"] == 1
+
+
+def test_bereichsregeln_material_und_farbe():
+    P = np.zeros((3, 3))
+    regeln = fb.bereichsregeln_vorbereiten([{"platz": "Team", "art": "material", "namen": ["Streifen"]},
+                                            {"platz": "LightWarm", "art": "farbe", "farbe": "#ffd9a0", "toleranz": 10}],
+                                           ["Concrete", "Team", "LightWarm"], [0, 0, 0], [1, 1, 1])
+    lab = np.array([fb.hex_zu_lab("#808080"), fb.hex_zu_lab("#808080"), fb.hex_zu_lab("#ffd9a0")])
+    platz, _ = fb.bereichsregeln_anwenden(regeln, P, np.ones(3), np.zeros((3, 3)), "+Y", [0, 0, 0], [1, 1, 1],
+                                         {"material": ["Wand", "Streifen", "Wand"], "farbe_lab": lab})
+    assert platz.tolist() == [-1, 1, 2]
+
+
+@BLENDER
+def test_blender_bereichsregeln_und_richtung(tmp_path):
+    """Zwei gleichfarbige Würfel: Regel macht den rechten zu Team, eine zweite nur die Deckfläche des linken zu Steel."""
+    ein = _glb_boxen(tmp_path / "ein.glb", [((0, 0, 0), (1, 1, 1), GRAU), ((2, 0, 0), (3, 1, 1), GRAU)])
+    aus = tmp_path / "aus.glb"
+    regeln = [{"name": "rechts", "platz": "Team", "art": "box", "min": [1.5, -1, -1], "max": [3.5, 2, 2]},
+              {"name": "deckel", "platz": "Steel", "art": "box", "min": [-1, 0.5, -1], "max": [1.2, 2, 2], "richtung": [0, 1, 0], "winkel": 10}]
+    erg = blender.ausfuehren("materialien.py", ein, aus, _konfig(tmp_path, ["Concrete", "Steel", "Team"], {"bereichsregeln": regeln}))
+    flaechen = _material_je_flaeche(aus)
+    assert all(m == "Team" for m, p in flaechen if p[0] > 1.5)
+    assert {m for m, p in flaechen if p[0] < 1.5 and p[1] > 0.99} == {"Steel"}          # Deckfläche (y = 1)
+    assert {m for m, p in flaechen if p[0] < 1.5 and p[1] < 0.99} == {"Concrete"}
+    assert [(r["name"], r["platz"], r["flaechen"]) for r in erg["bereichsregeln"]] == [("rechts", "Team", 12), ("deckel", "Steel", 2)]
+    zu = {z["platz"]: z for z in erg["zuordnung"]}
+    assert zu["Team"]["gefunden"] and zu["Team"]["bereichsregel"] == 1.0
+    assert not any("Team" in w for w in erg["warnungen"])
+    # unbekannter Platz in einer Regel: klarer Fehler
+    with pytest.raises(Exception, match="Gold"):
+        blender.ausfuehren("materialien.py", ein, tmp_path / "x.glb",
+                           _konfig(tmp_path, ["Concrete"], {"bereichsregeln": [{"platz": "Gold", "art": "box", "min": [0, 0, 0], "max": [1, 1, 1]}]}))
+
+
+@BLENDER
+def test_blender_farben_aus_anderer_datei_und_namen_ohne_suffix(tmp_path):
+    """Geometrie aus A (einfarbig), Farben aus B; erneuter Lauf auf einer Datei mit Materialien behält die Namen."""
+    geo = _glb_boxen(tmp_path / "geo.glb", [((0, 0, 0), (1, 1, 1), "#808080"), ((2, 0, 0), (3, 1, 1), "#808080")])
+    farben = _glb_boxen(tmp_path / "farben.glb", [((0, 0, 0), (1, 1, 1), FARBEN["Beton"]), ((2, 0, 0), (3, 1, 1), FARBEN["Warnung"])])
+    aus = tmp_path / "aus.glb"
+    blender.ausfuehren("materialien.py", geo, aus, _konfig(tmp_path, ["Concrete", "Hazard"], {"farben_aus": str(farben)}))
+    flaechen = _material_je_flaeche(aus)
+    assert {m for m, p in flaechen if p[0] < 1.5} == {"Concrete"} and {m for m, p in flaechen if p[0] > 1.5} == {"Hazard"}
+    # Eingabe hat schon Materialien „Concrete“/„Hazard“ (ohne Vertexfarben): Farben wieder aus B, Namen ohne .001
+    aus2 = tmp_path / "aus2.glb"
+    blender.ausfuehren("materialien.py", aus, aus2, _konfig(tmp_path, ["Concrete", "Hazard"], {"farben_aus": str(farben)}))
+    namen = {m.get("name") for m in glb_info._json_chunk(aus2)["materials"]}
+    assert namen == {"Concrete", "Hazard"}
+    assert {m for m, p in _material_je_flaeche(aus2) if p[0] > 1.5} == {"Hazard"}
+
+
+@BLENDER
+def test_materialien_anwenden_geometrie_der_version_und_hinweis(werkstatt_tmp):
+    """Version mit Materialien und geänderter Geometrie: Netz aus der Version, Farben aus der Quelle, Hinweis im Manifest."""
+    p = projekte.anlegen("Spiel", "dateien")["id"]
+    b = projekte.bereich_anlegen(p, "Umgebung")
+    m = projekte.modell_anlegen(p, b, "Anlage")
+    n, vd = projekte.neue_version(p, b, m)
+    _glb_quader(vd / "modell.glb", [FARBEN["Beton"], FARBEN["Warnung"]])
+    versionen.manifest_schreiben(vd, {"modell": m, "version": n, "quelle": "ki", "status": "abnahme"})
+    r = mat.materialien_anwenden(p, b, m, n, ["Concrete", "Hazard"])
+    # Version „mit besseren Normalen“: etwas verschoben, damit man die Geometriequelle erkennt
+    n3, vd3 = projekte.neue_version(p, b, m)
+    _glb_boxen(vd3 / "modell.glb", [((0.25, 0, 0), (1.25, 1, 1), "#808080"), ((2.25, 0, 0), (3.25, 1, 1), "#808080")])
+    man = versionen.manifest_lesen(projekte.version_pfad(p, b, m, r["version"]))
+    versionen.manifest_schreiben(vd3, {**man, "version": n3})
+    r4 = mat.materialien_anwenden(p, b, m, n3, ["Concrete", "Hazard"], geometrie_der_version=True, hinweis="Zonen neu")
+    v4 = projekte.version_pfad(p, b, m, r4["version"])
+    j = glb_info._json_chunk(v4 / "modell.glb")
+    xmin = min(j["accessors"][pr["attributes"]["POSITION"]]["min"][0] for pr in j["meshes"][0]["primitives"])
+    assert abs(xmin - 0.25) < 1e-4                                       # Geometrie aus v3
+    assert {mm for mm, pp in _material_je_flaeche(v4 / "modell.glb") if pp[0] > 2} == {"Hazard"}   # Farben aus v1
+    man4 = versionen.manifest_lesen(v4)
+    assert man4["materialzuordnung"]["quelle_version"] == n and "Zonen neu" in man4["hinweise"]
+    assert d.json_lesen(v4 / "materialzuordnung.json")["geometrie_version"] == n3

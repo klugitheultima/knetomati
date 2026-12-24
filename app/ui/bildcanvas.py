@@ -23,6 +23,7 @@ class BildCanvas(QWidget):
     markierung_gewaehlt = Signal(int)     # Index oder -1
     zuschnitt_bereit = Signal(bool)
     anpassung_geaendert = Signal()        # Regler-Vorschau (Helligkeit …) hat sich geändert
+    farbe_aufgenommen = Signal(QColor, bool)   # Pipette: Farbe aus dem Bild, True = vom Pipetten-Werkzeug (nicht Alt-Klick)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -31,7 +32,9 @@ class BildCanvas(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.bild = QImage()
         self.markierungen: list[dict] = []     # {"rect":[x,y,w,h], "text":str} in Bildpixeln
-        self.modus = "schieben"                # schieben | zuschneiden | markieren | pinsel | radierer | anpassen
+        self.modus = "schieben"                # schieben (ohne Werkzeug) | zuschneiden | markieren | pinsel | radierer | pipette | anpassen
+        self._leertaste = False                # Leertaste gedrückt: Ziehen verschiebt das Bild (in jedem Werkzeug)
+        self.beschaeftigt_text = ""            # steht groß über dem Bild, solange etwas im Hintergrund läuft
         self.pinsel_groesse = 30               # Durchmesser in Bildpixeln
         self.pinsel_farbe = QColor(ORANGE)
         self._maus: QPointF | None = None      # Mausposition im Widget (für den Pinsel-Kreis)
@@ -75,13 +78,47 @@ class BildCanvas(QWidget):
         self.modus = m
         self._rahmen = None
         self.zuschnitt_bereit.emit(False)
-        if m in ("pinsel", "radierer"):
+        self._cursor_setzen()
+        self.update()
+
+    def _cursor_setzen(self):
+        if self._leertaste:
+            self.setCursor(Qt.OpenHandCursor)
+        elif self.modus in ("pinsel", "radierer"):
             self.setCursor(Qt.BlankCursor)             # der Pinselkreis wird selbst gezeichnet
-        elif m in ("zuschneiden", "markieren"):
+        elif self.modus in ("zuschneiden", "markieren", "pipette"):
             self.setCursor(Qt.CrossCursor)
         else:
             self.setCursor(Qt.OpenHandCursor)
+
+    def setze_beschaeftigt(self, text: str = ""):
+        """Zeigt einen Hinweis über dem Bild (z. B. beim Freistellen); leerer Text blendet ihn aus."""
+        self.beschaeftigt_text = text
         self.update()
+
+    # ---------- Pipette ----------
+    def farbe_an(self, bx: float, by: float) -> QColor | None:
+        """Farbe des Bildpunkts (Bildpixel) – None, wenn außerhalb oder durchsichtig."""
+        if not self.hat_bild():
+            return None
+        x, y = int(bx), int(by)
+        if not (0 <= x < self.bild.width() and 0 <= y < self.bild.height()):
+            return None
+        c = QColor.fromRgba(self.bild.pixel(x, y))
+        if c.alpha() < 16:
+            return None
+        c.setAlpha(255)
+        return c
+
+    def farbe_aufnehmen(self, bx: float, by: float, vom_werkzeug: bool = True) -> bool:
+        """Nimmt die Farbe an diesem Bildpunkt als Pinselfarbe auf."""
+        c = self.farbe_an(bx, by)
+        if c is None:
+            return False
+        self.pinsel_farbe = c
+        self.farbe_aufgenommen.emit(c, vom_werkzeug)
+        self.update()
+        return True
 
     def _merke_roh(self):
         self._undo.append((self.bild.copy(), copy.deepcopy(self.markierungen)))
@@ -288,10 +325,29 @@ class BildCanvas(QWidget):
         self.versatz = QPointF(p.x() - bp.x() * self.zoom, p.y() - bp.y() * self.zoom)
         self.update()
 
+    def _kreuz_rect(self, r: QRectF) -> QRectF:
+        """Das kleine ✕ zum Löschen sitzt am Rand der gewählten Markierung (Widget-Koordinaten)."""
+        w = self._zu_widget(r)
+        c = QPointF(w.center().x() + w.width() / 2 * 0.7071, w.center().y() - w.height() / 2 * 0.7071)
+        return QRectF(c.x() - 10, c.y() - 10, 20, 20)
+
+    def _starte_schieben(self, e):
+        self._zug = (self._zu_bild(e.position()), e.position(), "schieben", QPointF(self.versatz))
+        self.setCursor(Qt.ClosedHandCursor)
+
     def mousePressEvent(self, e):
-        if not self.hat_bild() or e.button() != Qt.LeftButton:
+        if not self.hat_bild():
+            return
+        self.setFocus()
+        if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and self._leertaste):
+            self._starte_schieben(e)                     # mittlere Taste oder Leertaste + Ziehen: Bild verschieben
+            return
+        if e.button() != Qt.LeftButton:
             return
         bp = self._zu_bild(e.position())
+        if self.modus == "pipette" or (self.modus == "pinsel" and e.modifiers() & Qt.AltModifier):
+            self.farbe_aufnehmen(bp.x(), bp.y(), vom_werkzeug=self.modus == "pipette")
+            return
         if self.modus in ("pinsel", "radierer"):
             self._merke()
             self._letzter = bp
@@ -300,12 +356,15 @@ class BildCanvas(QWidget):
             self.update()
             return
         if self.modus in ("schieben", "anpassen"):
-            self._zug = (bp, e.position(), "schieben", QPointF(self.versatz))
-            self.setCursor(Qt.ClosedHandCursor)
+            self._starte_schieben(e)
         elif self.modus == "zuschneiden":
             self._zug = (bp, e.position(), "rahmen", None)
             self._rahmen = QRectF(bp, bp)
         elif self.modus == "markieren":
+            if 0 <= self.auswahl < len(self.markierungen):      # ✕ an der gewählten Markierung löscht sie
+                if self._kreuz_rect(QRectF(*self.markierungen[self.auswahl]["rect"])).contains(e.position()):
+                    self.markierung_loeschen()
+                    return
             for i in range(len(self.markierungen) - 1, -1, -1):   # vorhandene anklicken
                 x, y, w, h = self.markierungen[i]["rect"]
                 if QRectF(x, y, w, h).contains(bp):
@@ -319,7 +378,7 @@ class BildCanvas(QWidget):
     def mouseMoveEvent(self, e):
         self._maus = e.position()
         if not self._zug:
-            if self.modus in ("pinsel", "radierer"):
+            if self.modus in ("pinsel", "radierer", "pipette"):
                 self.update()
             return
         bp0, wp0, art, v0 = self._zug
@@ -345,7 +404,7 @@ class BildCanvas(QWidget):
             self._veraendert()
             return
         if art == "schieben":
-            self.setCursor(Qt.OpenHandCursor)
+            self._cursor_setzen()
         elif art == "rahmen":
             ok = self._rahmen is not None and self._rahmen.width() > 4 and self._rahmen.height() > 4
             self.zuschnitt_bereit.emit(ok)
@@ -358,6 +417,9 @@ class BildCanvas(QWidget):
                 self.auswahl = len(self.markierungen) - 1
                 self.markierung_gewaehlt.emit(self.auswahl)
                 self._veraendert(pixel=False)
+            elif self.auswahl >= 0:                      # Klick ins Leere: Auswahl aufheben
+                self.auswahl = -1
+                self.markierung_gewaehlt.emit(-1)
         self.update()
 
     def leaveEvent(self, e):
@@ -365,7 +427,10 @@ class BildCanvas(QWidget):
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self._leertaste = True
+            self._cursor_setzen()
+        elif e.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.zuschnitt_anwenden()
         elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.modus == "markieren":
             self.markierung_loeschen()
@@ -373,6 +438,15 @@ class BildCanvas(QWidget):
             self._rahmen = None
             self.zuschnitt_bereit.emit(False)
             self.update()
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self._leertaste = False
+            self._cursor_setzen()
+
+    def enterEvent(self, e):
+        self.setFocus()                                  # damit Leertaste und Entf sofort ankommen
+        super().enterEvent(e)
 
     # ---------- Zeichnen ----------
     def paintEvent(self, _):
@@ -397,6 +471,14 @@ class BildCanvas(QWidget):
             p.drawImage(ziel, self.bild)
         for i, m in enumerate(self.markierungen):
             self._zeichne_markierung(p, QRectF(*m["rect"]), m["text"], i == self.auswahl)
+        if self.modus == "markieren" and 0 <= self.auswahl < len(self.markierungen):
+            k = self._kreuz_rect(QRectF(*self.markierungen[self.auswahl]["rect"]))
+            p.setPen(QPen(QColor("white"), 1.5))
+            p.setBrush(QColor(FARBEN["bad"]))
+            p.drawEllipse(k.adjusted(1, 1, -1, -1))
+            m_ = k.center()
+            p.drawLine(QPointF(m_.x() - 4, m_.y() - 4), QPointF(m_.x() + 4, m_.y() + 4))
+            p.drawLine(QPointF(m_.x() - 4, m_.y() + 4), QPointF(m_.x() + 4, m_.y() - 4))
         if self._rahmen is not None:
             if self.modus == "zuschneiden":
                 r = self._zu_widget(self._rahmen)
@@ -418,6 +500,27 @@ class BildCanvas(QWidget):
                 p.drawEllipse(self._zu_widget(self._rahmen))
         if self.modus in ("pinsel", "radierer") and self._maus is not None:
             self._zeichne_pinselkreis(p)
+        if self.modus == "pipette" and self._maus is not None:
+            bp = self._zu_bild(self._maus)
+            c = self.farbe_an(bp.x(), bp.y())
+            p.setPen(QPen(QColor("white"), 2))
+            p.setBrush(c if c is not None else QColor(0, 0, 0, 0))
+            p.drawEllipse(self._maus + QPointF(16, -16), 13, 13)
+            if c is not None:
+                p.setPen(QColor("white"))
+                p.setBrush(Qt.NoBrush)
+                f = QFont(p.font())
+                f.setPixelSize(11)
+                p.setFont(f)
+                p.drawText(self._maus + QPointF(34, -12), c.name())
+        if self.beschaeftigt_text:
+            p.fillRect(self.rect(), QColor(5, 4, 14, 150))
+            f = QFont(p.font())
+            f.setPixelSize(16)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("white"))
+            p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.beschaeftigt_text)
 
     def _zeichne_pinselkreis(self, p: QPainter):
         r = max(self.pinsel_groesse * self.zoom / 2, 1.5)

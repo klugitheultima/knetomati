@@ -7,20 +7,22 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QMenu, QPushButton, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QScrollArea, QSlider, QSpinBox,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from app import bildwerkzeuge, kern, kneten, protokoll, schnellstart
 from app.theme import FARBEN
 from app.hintergrund import Hintergrund
-from app.ui.bausteine import (Ablage, Optionen, Segment, eigenschaft, h2, h3, karte, knopf, label, mit_mikro, rahmen, textfeld,
+from app.ui.bausteine import (Ablage, Optionen, Schritte, Segment, eigenschaft, h2, h3, karte, knopf, label, mit_mikro, rahmen, textfeld,
                               zeile)
 from app.ui.bildcanvas import BildCanvas
 from app.ui.dialoge import ImportDialog, ModellWahlDialog, UebergabeDialog
+from app.ui.hovercard import karte
 from app.ui.jobanzeige import JobAnzeige
+from app.ui.panel_stil import Einklappbar
 
-BREITE_RECHTS = 340
+BREITE_RECHTS = 316
 BILD = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
 
@@ -64,11 +66,24 @@ class _Schnellstart(QWidget):
         mitte = karte.layout()
         aussen.addWidget(karte, 0, Qt.AlignVCenter)
         aussen.addStretch(1)
-        kopf = label("🖐️ Bild hinein – Modell heraus", "titel_gross")
+        kopf = label("Bild hinein – Modell heraus", "titel_gross")
         mitte.addWidget(kopf)
-        mitte.addWidget(label("Zieh ein Bild hierher (oder Strg+V zum Einfügen), sag in ein, zwei Sätzen, was daraus werden soll, "
-                              "und klick auf „Kneten!“. Alles Weitere macht das Programm selbst.", "dim", wort=True))
-        self.ablage = Ablage("⬇ <b>Bild hierher ziehen</b><br><span style='font-size:14px'>oder klicken zum Auswählen · Strg+V fügt aus der Zwischenablage ein</span>", gross=True)
+        # Wer schon Projekte hat, will meist nur weiterschauen – nicht neu anfangen
+        weiter = QHBoxLayout()
+        weiter.setSpacing(8)
+        weiter.addWidget(label("Oder weitermachen:", "dim"))
+        for text, ziel in (("📋 Aufträge", "auftraege"), ("✅ Entscheiden", "abnahme"), ("📁 Projekt && Dateien", "projekt"),
+                           ("🧊 3D-Ansicht", "ansicht")):
+            b = knopf(text, "", lambda _=False, z=ziel: self.fenster.zeige(z))
+            b.setCursor(Qt.PointingHandCursor)
+            weiter.addWidget(b)
+        weiter.addStretch(1)
+        mitte.addLayout(weiter)
+        mitte.addWidget(label("Im Projektbaum links ein Modell anklicken öffnet es direkt hier in der Werkstatt.", "dim", wort=True))
+        mitte.addWidget(label("Zieh ein Bild hierher und sag, was daraus werden soll. Den Rest macht das Programm.", "text", wort=True))
+        self.schritte = Schritte(["Bild hinein", "Wunsch sagen", "Kneten"])
+        mitte.addWidget(self.schritte)
+        self.ablage = Ablage("<b>Bild hierher ziehen</b><br><span style='font-size:15px; color:#c4bbe8'>oder klicken zum Auswählen · Strg+V fügt ein</span>", gross=True)
         self.ablage.setMinimumSize(620, 300)
         self.ablage.dateien.connect(self._dateien)
         self.ablage.geklickt.connect(self._waehle)
@@ -81,17 +96,30 @@ class _Schnellstart(QWidget):
         self.dateiname = label("", "dim")
         mitte.addWidget(self.dateiname)
         mitte.addWidget(h3("Anweisung"))
-        self.text = textfeld(hoehe=84, platzhalter="Was soll entstehen? z. B. „Wikinger-Axt mit Wolfskopf, Runen leuchten blau“ (🎤 zum Diktieren)")
+        self.text = textfeld(hoehe=96, platzhalter="Was soll entstehen? z. B. „Wikinger-Axt mit Wolfskopf, Runen leuchten blau“ – 🎤 zum Diktieren")
+        self.text.textChanged.connect(self._schritte_neu)
         mitte.addWidget(mit_mikro(self.text))
-        self.kneten = knopf("🖐️ Kneten!", "primaer", self._los)
+        self.kneten = knopf("🖐️ Kneten!", "primaer", self._los,
+                            ("Kneten!", "Startet sofort: Projekt, Modell und Auftrag legt das Programm selbst an.", "",
+                             "Es braucht dafür nur ein Bild. Der Wunsch hilft, ist aber freiwillig."))
         eigenschaft(self.kneten, gross="true")
         self.kneten.setObjectName("schnell_kneten")
         mitte.addWidget(self.kneten)
-        self.status = label("Läuft lokal. Keine Cloud, keine Token-Kosten.", "klein", wort=True)
+        self.status = label("Erst ein Bild hineinziehen – dann leuchtet „Kneten!“. Läuft lokal, ohne Cloud.", "dim", wort=True)
         mitte.addWidget(self.status)
+        self._schritte_neu()
         self.job = JobAnzeige(kontext)
         mitte.addWidget(self.job)
         QShortcut(QKeySequence.Paste, self, activated=self._einfuegen, context=Qt.WidgetWithChildrenShortcut)
+
+    def _schritte_neu(self):
+        fertig = set()
+        if self.bild is not None:
+            fertig.add(0)
+            if self.text.toPlainText().strip():
+                fertig.add(1)
+        self.schritte.setze(fertig)
+        self.kneten.setEnabled(self.bild is not None)
 
     def _waehle(self):
         p, _ = QFileDialog.getOpenFileName(self, "Bild wählen", "", "Bilder (*.png *.jpg *.jpeg *.webp *.bmp)")
@@ -124,7 +152,8 @@ class _Schnellstart(QWidget):
             if self.ablage.hero:
                 self.ablage.hero.hide()
         self.dateiname.setText("📷 " + self.bild.name)
-        self.status.setText("Bild gewählt. Jetzt noch die Anweisung – und los.")
+        self.status.setText("Bild gewählt. Sag noch, was daraus werden soll – und los.")
+        self._schritte_neu()
 
     def _los(self):
         if self.bild is None:
@@ -142,18 +171,35 @@ class _Schnellstart(QWidget):
                 self.ablage.setMinimumHeight(300)
             self.dateiname.setText("")
             self.text.clear()
+            self._schritte_neu()
             self.kontext.meldung.emit("Kneten gestartet – du siehst das Ergebnis gleich in der 3D-Ansicht.")
 
 
 # ---------------------------------------------------------------------------
+# Was zu jedem Werkzeug rechts erklärt wird: (Überschrift, Satz)
 HINWEISE = {
-    "schieben": "Bild mit der Maus verschieben, mit dem Mausrad zoomen.",
-    "zuschneiden": "Rahmen aufziehen, dann „✓ Zuschnitt“ klicken (oder Enter).",
-    "markieren": "Kreis um eine Stelle ziehen und unten dazuschreiben, was dort sein soll – die KI sieht dann genauer hin.",
-    "pinsel": "Mit gedrückter Maustaste ins Bild malen. Strg+Z nimmt den letzten Strich zurück (↶).",
-    "radierer": "Macht die Stellen durchsichtig (Schachbrett) – so entfernst du Reste vom Hintergrund.",
-    "anpassen": "Regler ziehen – du siehst das Ergebnis sofort. „Anwenden“ übernimmt es ins Bild.",
+    "schieben": ("Bild ansehen", "Wähle oben ein Werkzeug. Mausrad = zoomen · Mitte oder Leertaste + Ziehen = verschieben."),
+    "zuschneiden": ("Zuschneiden", "Zieh einen Rahmen um den Teil, der bleiben soll. Der Rest wird abgeschnitten."),
+    "markieren": ("Markieren", "Zieh einen Kreis um eine Stelle und schreib dazu, was dort sein soll – die KI sieht dann genauer hin."),
+    "pinsel": ("Pinsel", "Malt Farbe ins Bild. Damit korrigierst du falsche Farben oder übermalst Störendes, bevor geknetet wird."),
+    "pipette": ("Pipette", "Klick ins Bild: Die Farbe an dieser Stelle wird zur Pinselfarbe. Danach malst du damit."),
+    "radierer": ("Radierer", "Macht Stellen durchsichtig (Schachbrett). So entfernst du Reste vom Hintergrund."),
+    "anpassen": ("Helligkeit und Farbe", "Regler ziehen, das Ergebnis siehst du sofort. „Anwenden“ übernimmt es ins Bild."),
+    "freistellen": ("Freistellen", "Entfernt den Hintergrund automatisch (KI). Der KI-Motor startet dafür von selbst – beim ersten Mal dauert das etwa eine Minute."),
 }
+WERKZEUGE = (  # (Name, Beschriftung, Karte (Titel, Text, Kürzel, Mehr))
+    ("zuschneiden", "✂️\nZuschneiden", ("Zuschneiden", "Rahmen aufziehen, Enter schneidet zu.", "C",
+                                         "Alles außerhalb des Rahmens wird abgeschnitten. Mit Strg+Z holst du es zurück.")),
+    ("markieren", "⭕\nMarkieren", ("Markieren", "Kreis aufziehen und dazuschreiben, was dort sein soll.", "M",
+                                    "Die KI liest den Text und schaut an dieser Stelle genauer hin. Löschen: Kreis anklicken, dann Entf oder ✕.")),
+    ("pinsel", "🖌️\nPinsel", ("Pinsel", "Malt Farbe ins Bild – zum Korrigieren von Farben oder Übermalen von Störendem.", "B",
+                               "Alt + Klick nimmt eine Farbe aus dem Bild auf (Pipette).")),
+    ("radierer", "🧽\nRadierer", ("Radierer", "Macht Stellen durchsichtig, z. B. Reste vom Hintergrund.", "E", "")),
+    ("anpassen", "☀️\nHelligkeit", ("Helligkeit und Farbe", "Helligkeit, Kontrast und Sättigung ändern.", "H", "")),
+    ("freistellen", "🪄\nFreistellen", ("Freistellen", "Hintergrund automatisch entfernen (KI).", "",
+                                       "Der KI-Motor startet dafür bei Bedarf von selbst und beendet sich danach wieder.")),
+)
+KUERZEL = {"zuschneiden": "C", "markieren": "M", "pinsel": "B", "radierer": "E", "anpassen": "H", "pipette": "I"}
 
 DETAIL_STUFEN = [("Wenig – 5 000 Dreiecke (Hintergrund)", 5000), ("Mittel – 20 000 Dreiecke", 20000),
                  ("Viel – 50 000 Dreiecke (Standard)", 50000), ("Alles – ohne Reduktion", 0)]
@@ -181,10 +227,9 @@ class _Werkbank(QWidget):
 
         # --- links: Eingaben
         links = rahmen("seite", "v", 8, (14, 14, 14, 14))
-        links.setFixedWidth(242)
+        links.setFixedWidth(204)
         links.layout().addWidget(h2("Eingaben"))
-        links.layout().addWidget(label("Das markierte Bild wird geknetet. Neue Fassungen (freigestellt, bearbeitet) landen auch hier – das Original bleibt immer erhalten.",
-                                       "unterzeile", wort=True))
+        links.layout().addWidget(label("Das gewählte Bild wird geknetet. Das Original bleibt immer erhalten.", "unterzeile", wort=True))
         self.ablage = Ablage("⬇ Bild, Skizze, STL …<br>hierher ziehen<br><small>oder einfügen (Strg+V)</small>")
         self.ablage.dateien.connect(self._import)
         self.ablage.geklickt.connect(self._waehle)
@@ -192,7 +237,7 @@ class _Werkbank(QWidget):
         self.liste = QListWidget()
         self.liste.setViewMode(QListWidget.IconMode)
         self.liste.setIconSize(QSize(96, 96))
-        self.liste.setGridSize(QSize(104, 120))
+        self.liste.setGridSize(QSize(160, 128))
         self.liste.setResizeMode(QListWidget.Adjust)
         self.liste.setMovement(QListWidget.Static)
         self.liste.setWordWrap(True)
@@ -201,125 +246,107 @@ class _Werkbank(QWidget):
         links.layout().addWidget(self.liste, 1)
         raster.addWidget(links)
 
-        # --- Mitte: Werkzeuge + Bild
+        # --- Mitte: Werkzeugleiste + Bild
         mitte = QVBoxLayout()
         mitte.setSpacing(8)
         leiste = rahmen("leiste", "fluss", 4, (6, 6, 6, 6))
         self.werkzeuge = {}
-        for name, text, tip in (("schieben", "✋ Verschieben", "Bild verschieben, Mausrad zoomt"),
-                                ("zuschneiden", "✂️ Zuschneiden", "Rahmen aufziehen, Enter wendet an"),
-                                ("markieren", "⭕ Markieren", "Kreis aufziehen und Text dazu schreiben – sagt der KI „hier genauer hinsehen“"),
-                                ("pinsel", "🖌️ Pinsel", "Ins Bild malen"),
-                                ("radierer", "🧽 Radierer", "Stellen durchsichtig machen"),
-                                ("anpassen", "☀️ Helligkeit", "Helligkeit, Kontrast und Sättigung ändern")):
-            b = knopf(text, "werkzeug", checkbar=True, tip=tip)
-            b.clicked.connect(lambda _=False, n=name: self._modus(n))
+        for name, text, tip in WERKZEUGE:
+            b = knopf(text, "werkzeug_gross", checkbar=True, tip=tip)
+            b.clicked.connect(lambda _=False, n=name: self._werkzeug_klick(n))
             leiste.layout().addWidget(b)
             self.werkzeuge[name] = b
-        self.b_freistellen = knopf("🪄 Freistellen", "werkzeug", self._freistellen,
-                                   "Hintergrund automatisch entfernen (KI). Der KI-Motor startet dafür bei Bedarf von selbst.")
-        leiste.layout().addWidget(self.b_freistellen)
-        self.b_frei_zurueck = knopf("↶ Freistellen zurück", "werkzeug", self._freistellen_zurueck,
-                                    "Wieder das Bild von vorher als Eingabe nehmen")
-        self.b_frei_zurueck.hide()
-        leiste.layout().addWidget(self.b_frei_zurueck)
-        self.b_zuschnitt = knopf("✓ Zuschnitt", "werkzeug", lambda: self.canvas.zuschnitt_anwenden())
-        self.b_zuschnitt.setEnabled(False)
-        self.b_zuschnitt.hide()                               # nur im Modus „Zuschneiden“ sichtbar
-        leiste.layout().addWidget(self.b_zuschnitt)
-        for text, fn, tip in (("↻ Drehen", lambda: self.canvas.drehen(90), "90° drehen"),
-                              ("↔️ Spiegeln", lambda: self.canvas.spiegeln(), "Waagerecht spiegeln"),
-                              ("↶", lambda: self.canvas.rueckgaengig(), "Rückgängig (Strg+Z)"),
-                              ("↷", lambda: self.canvas.wiederholen(), "Wiederholen (Strg+Y)")):
-            leiste.layout().addWidget(knopf(text, "werkzeug", fn, tip))
-        leiste.layout().addStretch(1)
+        self.b_freistellen_leiste = self.werkzeuge["freistellen"]
+        self.b_bild = knopf("🖼️\nBild", "werkzeug_gross", tip=("Bild", "Drehen, Spiegeln und Einpassen – selten gebraucht, darum im Menü."))
+        self.b_bild.setMenu(self._baue_bild_menue())
+        leiste.layout().addWidget(self.b_bild)
         mitte.addWidget(leiste)
 
-        # Fortschritt beim Freistellen
-        self.frei_leiste = rahmen("leiste_u", "v", 4, (16, 6, 12, 6))
-        self.frei_text = label("", "ok", wort=True)
-        self.frei_balken = QProgressBar()
-        self.frei_balken.setRange(0, 0)                      # läuft hin und her, solange Zeit unbekannt
-        self.frei_leiste.layout().addWidget(self.frei_text)
-        self.frei_leiste.layout().addWidget(self.frei_balken)
-        self.frei_leiste.hide()
-        mitte.addWidget(self.frei_leiste)
-        self._frei_status.connect(self._frei_text_setzen)
-
-        # Einstellungen zum gewählten Werkzeug
-        self.opt = rahmen("leiste_u", "v", 4, (16, 6, 12, 6))
-        self.opt_hinweis = label("", "unterzeile", wort=True)
-        self.opt.layout().addWidget(self.opt_hinweis)
-        self.opt_stapel = QStackedWidget()
-        self.opt_stapel.addWidget(QWidget())                  # 0: nichts
-        self.opt_stapel.addWidget(self._baue_mal_seite())     # 1: Pinsel/Radierer
-        self.opt_stapel.addWidget(self._baue_anpass_seite())  # 2: Helligkeit …
-        self.opt.layout().addWidget(self.opt_stapel)
-        mitte.addWidget(self.opt)
-
         self.canvas = BildCanvas()
-        self.canvas.zuschnitt_bereit.connect(self.b_zuschnitt.setEnabled)
+        self.canvas.zuschnitt_bereit.connect(lambda ok: self.b_zuschnitt.setEnabled(ok))
         self.canvas.markierung_gewaehlt.connect(self._markierung_gewaehlt)
         self.canvas.geaendert.connect(self._geaendert)
         self.canvas.anpassung_geaendert.connect(self._anpassung_synchron)
+        self.canvas.farbe_aufgenommen.connect(self._farbe_aufgenommen)
         canvas_rahmen = rahmen("buehne", "v", 0, (0, 0, 0, 0))
         canvas_rahmen.layout().addWidget(self.canvas, 1)
         mitte.addWidget(canvas_rahmen, 1)
-        unten = rahmen("leiste_u", "h", 6, (6, 6, 6, 6))
-        unten.layout().addWidget(label("Markierung:", "dim"))
-        self.mark_text = QLineEdit()
-        self.mark_text.setPlaceholderText("Text zur gewählten Markierung, z. B. „Augen sollen gelb leuchten“")
-        self.mark_text.textChanged.connect(lambda t: self.canvas.markierung_text(t))
-        unten.layout().addWidget(mit_mikro(self.mark_text), 1)
-        unten.layout().addWidget(knopf("🗑", klick=lambda: self.canvas.markierung_loeschen(), tip="Gewählte Markierung löschen"))
-        self.b_speichern = knopf("💾 Als Eingabe speichern", klick=self._speichern,
-                                 tip="Bearbeitete Fassung als neue Eingabe ablegen. Das Original bleibt erhalten.")
+        unten = rahmen("leiste_u", "h", 6, (10, 6, 6, 6))
+        self.ansicht_hinweis = label("Mausrad zoomt · Mitte oder Leertaste + Ziehen verschiebt", "klein", wort=True)
+        unten.layout().addWidget(self.ansicht_hinweis, 1)
+        self.b_zurueck = knopf("↶", klick=lambda: self.canvas.rueckgaengig(), tip=("Rückgängig", "Nimmt die letzte Änderung zurück.", "Strg+Z"))
+        self.b_vor = knopf("↷", klick=lambda: self.canvas.wiederholen(), tip=("Wiederholen", "Holt die zurückgenommene Änderung wieder.", "Strg+Y"))
+        for b_ in (self.b_zurueck, self.b_vor):
+            b_.setFixedWidth(40)
+            b_.setStyleSheet('font-family: "DejaVu Sans"; font-size: 17px; padding: 3px 0;')
+            unten.layout().addWidget(b_)
+        unten.layout().addWidget(knopf("⤢", klick=lambda: (self.canvas.einpassen(), self.canvas.update()),
+                                       tip=("Einpassen", "Zeigt das ganze Bild und setzt das Zoomen zurück.")))
+        self.b_speichern = knopf("💾 Speichern", klick=self._speichern,
+                                 tip=("Als Eingabe speichern", "Legt die bearbeitete Fassung als neue Eingabe ab. Das Original bleibt erhalten."))
         self.b_speichern.setEnabled(False)
         unten.layout().addWidget(self.b_speichern)
         mitte.addWidget(unten)
         raster.addLayout(mitte, 1)
 
-        # --- rechts: Wünsche und Einstellungen
+        # --- rechts: oben die Einstellungen zum gewählten Werkzeug, darunter „Was soll entstehen?“
         aussen = rahmen("seiter", "v", 6, (14, 14, 14, 14))          # Rahmen: oben scrollbare Einstellungen, unten feste Knöpfe
         aussen.setFixedWidth(BREITE_RECHTS + 32)
         rechts = QWidget()
         rl = QVBoxLayout(rechts)
         rl.setContentsMargins(0, 0, 8, 0)
-        rl.setSpacing(4)
+        rl.setSpacing(8)
+
+        self.opt = rahmen("karte2", "v", 6, (12, 10, 12, 12))        # Werkzeug-Karte: ändert sich mit dem gewählten Werkzeug
+        self.opt_titel = label("", "h2")
+        self.opt.layout().addWidget(self.opt_titel)
+        self.opt_hinweis = label("", "unterzeile", wort=True)
+        self.opt.layout().addWidget(self.opt_hinweis)
+        self.opt_stapel = QStackedWidget()
+        self.opt_stapel.addWidget(QWidget())                         # 0: nichts weiter
+        self.opt_stapel.addWidget(self._baue_zuschnitt_seite())      # 1
+        self.opt_stapel.addWidget(self._baue_markier_seite())        # 2
+        self.opt_stapel.addWidget(self._baue_mal_seite())            # 3: Pinsel, Radierer, Pipette
+        self.opt_stapel.addWidget(self._baue_anpass_seite())         # 4: Helligkeit
+        self.opt_stapel.addWidget(self._baue_frei_seite())           # 5: Freistellen
+        self.opt.layout().addWidget(self.opt_stapel)
+        rl.addWidget(self.opt)
+
         rl.addWidget(h2("Was soll entstehen?"))
-        rl.addWidget(label("Deine Wünsche in eigenen Worten – tippen oder sprechen. Das ist die Anweisung für die KI.",
-                           "unterzeile", wort=True))
-        self.beschr = textfeld(hoehe=96, platzhalter="z. B. „Wikinger-Axt mit Wolfskopf, Runen leuchten blau“")
+        self.beschr = textfeld(hoehe=84, platzhalter="Deine Wünsche, z. B. „Wikinger-Axt mit Wolfskopf, Runen leuchten blau“")
+        karte(self.beschr, "Deine Wünsche", "Das ist die Anweisung für die KI. Tippen oder sprechen.")
         rl.addWidget(mit_mikro(self.beschr))
 
-        self._abschnitt(rl, "Wie entsteht das Modell?", "Im Moment baut die KI das Modell aus deinem Bild. Die anderen Wege folgen.")
-        self.weg = Optionen([
-            ("Aus dem Bild (KI)", True, ""),
-            ("Mit Blender-Skript bauen", False, "kommt später – ein Programm baut einfache Formen nach deinen Maßen, ganz ohne KI."),
-            ("Eigene 3D-Datei übernehmen", False, "kommt später – du bringst ein fertiges Modell mit, es wird nur angepasst."),
-            ("Fertiges Asset aus der Bibliothek", False, "kommt später – ein vorhandenes Modell, mit Prüfung der Lizenz.")])
-        rl.addWidget(self.weg)
-
-        self._abschnitt(rl, "Qualität", "Zum Ausprobieren reicht der Entwurf. Fürs fertige Modell nimmst du „Gut“.")
-        self.qual = Optionen([("Schnell – Entwurf (≈ 1 Min.)", True, ""), ("Gut – volle Details (≈ 3 Min.)", True, "")], start=1)
+        rl.addWidget(label("Qualität", "dim"))
+        self.qual = Segment(["Schnell · Entwurf", "Gut · volle Details"], start=1,
+                            tips=["Etwa 1 Minute. Zum Ausprobieren.", "Etwa 3 Minuten. Fürs fertige Modell."])
         rl.addWidget(self.qual)
-
-        self._abschnitt(rl, "Detailgrad fürs Spiel", "Wie viele Dreiecke das Modell höchstens bekommt. Weniger läuft flüssiger im Spiel, sieht aber gröber aus.")
-        self.ziel = QComboBox()
-        rl.addWidget(self.ziel)
-
-        self._abschnitt(rl, "Farben", "Woher das Modell seine Farben bekommt.")
-        self.textur = Optionen([
-            ("Farben aus dem Bild übernehmen", True, ""),
-            ("Teamfarben / feste Farbplätze", False, "kommt später – Teile des Modells bekommen Farben, die du im Spiel austauschen kannst."),
-            ("Echte Bildtextur (für Nahansicht)", False, "kommt später – ein scharfes Bild auf der Oberfläche, wenn man ganz nah herangeht.")])
-        rl.addWidget(self.textur)
-
-        self._abschnitt(rl, "Versuche", "Wie viele Versuche? (1–4) – jeder Versuch sieht etwas anders aus, danach suchst du dir den besten aus.")
         self.varianten = QSpinBox()
         self.varianten.setRange(1, 4)
-        self.varianten.setFixedWidth(90)
-        rl.addWidget(zeile(self.varianten, "|"))
+        self.varianten.setFixedWidth(70)
+        karte(self.varianten, "Versuche", "Wie viele Varianten die KI knetet (1–4). Jede sieht etwas anders aus, du suchst dir die beste aus.")
+        rl.addWidget(zeile(label("Versuche", "dim"), "|", self.varianten))
+
+        mehr = Einklappbar("Mehr Einstellungen")
+        mehr.add(label("Detailgrad fürs Spiel", "dim"))
+        self.ziel = QComboBox()
+        karte(self.ziel, "Detailgrad fürs Spiel", "Wie viele Dreiecke das Modell höchstens bekommt. Weniger läuft flüssiger im Spiel, sieht aber gröber aus.")
+        mehr.add(self.ziel)
+        mehr.add(label("Wie entsteht das Modell?", "dim"))
+        self.weg = Optionen([
+            ("Aus dem Bild (KI)", True, ""),
+            ("Mit Blender-Skript bauen", False, "kommt später – einfache Formen nach deinen Maßen, ganz ohne KI."),
+            ("Eigene 3D-Datei übernehmen", False, "kommt später – du bringst ein fertiges Modell mit."),
+            ("Fertiges Asset aus der Bibliothek", False, "kommt später – mit Prüfung der Lizenz.")])
+        mehr.add(self.weg)
+        mehr.add(label("Farben", "dim"))
+        self.textur = Optionen([
+            ("Farben aus dem Bild übernehmen", True, ""),
+            ("Teamfarben / feste Farbplätze", False, "kommt später – Teile bekommen Farben, die du im Spiel tauschen kannst."),
+            ("Echte Bildtextur (Nahansicht)", False, "kommt später – ein scharfes Bild auf der Oberfläche.")])
+        mehr.add(self.textur)
+        self.mehr = mehr
+        rl.addWidget(mehr)
 
         rl.addStretch(1)
         rechts_scroll = QScrollArea()                                   # Einstellungen scrollbar, damit auch 1280×800 reicht
@@ -332,20 +359,21 @@ class _Werkbank(QWidget):
         fl.addWidget(rechts_scroll, 1)
 
         # feste Knöpfe unten – immer sichtbar
-        self.gpu = rahmen("gpu", "h", 8, (8, 4, 8, 4))
+        self.gpu = rahmen("gpu", "h", 8, (8, 3, 8, 3))
         self.gpu_text = label("GPU: Status wird gelesen …", wort=True)
         self.gpu.layout().addWidget(self.gpu_text)
         fl.addWidget(self.gpu)
-        self.b_kneten = knopf("🖐 Jetzt kneten", "primaer", self._kneten)
+        self.b_kneten = knopf("🖐 Jetzt kneten", "primaer", self._kneten,
+                              ("Jetzt kneten", "Die KI baut aus deinem Bild ein 3D-Modell – hier auf deinem Rechner, etwa 1–2 Minuten.", "",
+                               "Die Grafikkarte gehört dabei ganz dem Kneten."))
         eigenschaft(self.b_kneten, gross="true")
         self.b_kneten.setObjectName("kneten")
         fl.addWidget(self.b_kneten)
-        fl.addWidget(label("läuft hier auf deinem Rechner, ≈ 1–2 Min.", "unterzeile", wort=True))
         self.b_uebergabe = knopf("🤖 KI-Assistent beauftragen", klick=self._uebergeben,
-                                 tip="Legt einen Auftrag an. Nichts startet von allein – dein KI-Assistent holt ihn ab.")
+                                 tip=("KI-Assistent beauftragen", "Legt einen Auftrag an. Dein KI-Assistent (Claude Code / Codex) liest Wünsche und Markierungen, "
+                                                                  "bearbeitet das Bild bei Bedarf und knetet dann. Du bekommst einen Satz zum Kopieren.",
+                                      "", "Nichts startet von allein – der Assistent holt den Auftrag ab."))
         fl.addWidget(self.b_uebergabe)
-        fl.addWidget(label("Claude Code / Codex liest deine Wünsche und Markierungen, bearbeitet das Bild bei Bedarf und knetet dann. "
-                           "Du bekommst einen Satz zum Kopieren.", "unterzeile", wort=True))
         self.uebergabe_hinweis = label("", "ok", wort=True)
         self.uebergabe_hinweis.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.uebergabe_hinweis.hide()
@@ -367,68 +395,140 @@ class _Werkbank(QWidget):
         QShortcut(QKeySequence.Paste, self, activated=self._einfuegen, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence.Undo, self, activated=lambda: self.canvas.rueckgaengig(), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence.Redo, self, activated=lambda: self.canvas.wiederholen(), context=Qt.WidgetWithChildrenShortcut)
+        for name, taste in KUERZEL.items():
+            QShortcut(QKeySequence(taste), self, activated=lambda n=name: self._werkzeug_klick(n), context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=lambda: self._modus("schieben"), context=Qt.WidgetWithChildrenShortcut)
         kontext.auswahl_geaendert.connect(self.neu_laden)
         kontext.daten_geaendert.connect(self.neu_laden)
         kontext.status_neu.connect(self._gpu)
+        self._frei_sek = 0
+        self._frei_basis = ""
+        self._frei_ticker = QTimer(self)
+        self._frei_ticker.setInterval(1000)
+        self._frei_ticker.timeout.connect(self._frei_tick)
+        self._modus_name = "schieben"
         self._modus("schieben")
         self.neu_laden()
 
     # ---------- Aufbau-Helfer ----------
-    @staticmethod
-    def _abschnitt(layout, titel: str, unter: str):
-        layout.addWidget(label(titel, "abschnitt"))
-        layout.addWidget(label(unter, "unterzeile", wort=True))
+    def _baue_bild_menue(self) -> QMenu:
+        m = QMenu(self)
+        m.addAction("↻  Um 90° drehen", lambda: self.canvas.drehen(90))
+        m.addAction("↔  Waagerecht spiegeln", lambda: self.canvas.spiegeln())
+        m.addSeparator()
+        m.addAction("⤢  Einpassen", lambda: (self.canvas.einpassen(), self.canvas.update()))
+        return m
+
+    def _seite_mit_layout(self, abstand=6):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 2, 0, 0)
+        l.setSpacing(abstand)
+        return w, l
+
+    def _baue_zuschnitt_seite(self) -> QWidget:
+        w, l = self._seite_mit_layout()
+        self.b_zuschnitt = knopf("✓ Zuschnitt anwenden", "primaer", lambda: self.canvas.zuschnitt_anwenden(),
+                                 ("Zuschnitt anwenden", "Schneidet das Bild auf den Rahmen zu.", "Enter"))
+        self.b_zuschnitt.setEnabled(False)
+        l.addWidget(self.b_zuschnitt)
+        return w
+
+    def _baue_markier_seite(self) -> QWidget:
+        w, l = self._seite_mit_layout()
+        self.mark_text = QLineEdit()
+        self.mark_text.setPlaceholderText("Was soll an dieser Stelle sein?")
+        self.mark_text.textChanged.connect(lambda t: self.canvas.markierung_text(t))
+        self.mark_text.setEnabled(False)
+        l.addWidget(label("Text zur gewählten Markierung", "dim"))
+        l.addWidget(mit_mikro(self.mark_text))
+        self.b_mark_loeschen = knopf("✕ Markierung löschen", "gefahr", lambda: self.canvas.markierung_loeschen(),
+                                     ("Markierung löschen", "Löscht die gewählte Markierung. Gleich wirkt Entf, wenn du den Kreis angeklickt hast.", "Entf"))
+        self.b_mark_loeschen.setEnabled(False)
+        l.addWidget(self.b_mark_loeschen)
+        l.addWidget(label("Kreis anklicken = auswählen · ✕ am Kreis oder Entf = löschen", "klein", wort=True))
+        return w
 
     def _baue_mal_seite(self) -> QWidget:
-        w = QWidget()
-        l = QHBoxLayout(w)
-        l.setContentsMargins(0, 0, 0, 0)
-        l.setSpacing(8)
-        l.addWidget(label("Größe", "dim"))
+        w, l = self._seite_mit_layout(8)
+        self.farb_zeile = QWidget()
+        fz = QHBoxLayout(self.farb_zeile)
+        fz.setContentsMargins(0, 0, 0, 0)
+        fz.setSpacing(8)
+        self.farbfeld = QPushButton()                                  # große Farbfläche – ein Klick öffnet die Farbwahl
+        self.farbfeld.setFixedSize(46, 32)
+        self.farbfeld.setCursor(Qt.PointingHandCursor)
+        self.farbfeld.clicked.connect(self._pinsel_farbe_waehlen)
+        karte(self.farbfeld, "Pinselfarbe", "Klick öffnet die Farbwahl.")
+        fz.addWidget(self.farbfeld)
+        self.b_farbe = knopf("Farbe wählen", "farbe", self._pinsel_farbe_waehlen, ("Farbe wählen", "Öffnet die Farbwahl für den Pinsel."))
+        self.b_pipette = knopf("💧 Pipette", "farbe", lambda: self._modus("pipette"),
+                               ("Pipette", "Klick ins Bild nimmt die Farbe an dieser Stelle auf.", "I", "Im Pinsel-Modus geht das auch mit Alt + Klick."))
+        fz.addWidget(self.b_farbe)
+        fz.addWidget(self.b_pipette)
+        fz.addStretch(1)
+        l.addWidget(self.farb_zeile)
+        self.groesse_zeile = QWidget()
+        gz = QHBoxLayout(self.groesse_zeile)
+        gz.setContentsMargins(0, 0, 0, 0)
+        gz.setSpacing(8)
+        gz.addWidget(label("Größe", "dim"))
         self.pinsel_regler = QSlider(Qt.Horizontal)
         self.pinsel_regler.setRange(1, 300)
         self.pinsel_regler.setValue(self.pinsel_start)
-        self.pinsel_regler.setMinimumWidth(160)
+        self.pinsel_regler.setMinimumWidth(100)
         self.pinsel_wert = label(f"{self.pinsel_start} px", "dim")
         self.pinsel_wert.setMinimumWidth(48)
         self.pinsel_regler.valueChanged.connect(self._pinsel_groesse)
-        l.addWidget(self.pinsel_regler, 1)
-        l.addWidget(self.pinsel_wert)
-        self.b_farbe = knopf("Farbe wählen", "farbe", self._pinsel_farbe_waehlen, "Farbe des Pinsels")
-        self.farbfeld = QLabel()
-        self.farbfeld.setFixedSize(22, 22)
+        gz.addWidget(self.pinsel_regler, 1)
+        gz.addWidget(self.pinsel_wert)
+        l.addWidget(self.groesse_zeile)
         self._farbfeld_setzen(QColor(FARBEN["accent"]))
-        l.addWidget(self.farbfeld)
-        l.addWidget(self.b_farbe)
         return w
 
     pinsel_start = 30
 
     def _baue_anpass_seite(self) -> QWidget:
-        w = QWidget()
-        g = QGridLayout(w)
-        g.setContentsMargins(0, 0, 0, 0)
-        g.setHorizontalSpacing(14)
-        g.setVerticalSpacing(2)
+        w, l = self._seite_mit_layout(4)
         self.regler = {}
-        for sp, (schluessel, text) in enumerate((("hell", "Helligkeit"), ("kontrast", "Kontrast"), ("saettigung", "Sättigung"))):
-            kopf = label(text, "dim")
+        for schluessel, text in (("hell", "Helligkeit"), ("kontrast", "Kontrast"), ("saettigung", "Sättigung")):
             wert = label("0", "dim")
             wert.setAlignment(Qt.AlignRight)
             sl = QSlider(Qt.Horizontal)
             sl.setRange(-100, 100)
             sl.setValue(0)
-            sl.setMinimumWidth(110)
             sl.valueChanged.connect(lambda v, wl=wert: wl.setText(f"{v:+d}" if v else "0"))
             sl.valueChanged.connect(lambda _=0: self._regler_bewegt())
             sl.mouseDoubleClickEvent = lambda ev, s_=sl: s_.setValue(0)
-            g.addWidget(kopf, 0, sp * 1)
-            g.addWidget(wert, 0, sp * 1, Qt.AlignRight)
-            g.addWidget(sl, 1, sp)
-            g.setColumnStretch(sp, 1)
+            l.addWidget(zeile(label(text, "dim"), "|", wert))
+            l.addWidget(sl)
             self.regler[schluessel] = (sl, wert)
-        g.addWidget(knopf("Anwenden", "primaer", lambda: self.canvas.anpassung_anwenden(), "Änderung ins Bild übernehmen"), 1, 3)
-        g.addWidget(knopf("Zurücksetzen", klick=lambda: self.canvas.anpassung_zuruecksetzen(), tip="Regler auf 0"), 1, 4)
+        l.addWidget(zeile(knopf("Anwenden", "primaer", lambda: self.canvas.anpassung_anwenden(), ("Anwenden", "Übernimmt die Änderung ins Bild.")),
+                          knopf("Zurücksetzen", klick=lambda: self.canvas.anpassung_zuruecksetzen(), tip=("Zurücksetzen", "Alle Regler auf 0.")), "|"))
+        return w
+
+    def _baue_frei_seite(self) -> QWidget:
+        w, l = self._seite_mit_layout(8)
+        self.b_freistellen = knopf("🪄 Hintergrund entfernen", "primaer", self._freistellen,
+                                   ("Hintergrund entfernen", "Die KI schneidet das Motiv aus. Das Ergebnis wird zur neuen Eingabe, das Original bleibt.",
+                                    "", "Der KI-Motor startet dafür bei Bedarf von selbst. Läuft gerade ein Kneten-Auftrag, geht es erst danach."))
+        l.addWidget(self.b_freistellen)
+        self.frei_leiste = QWidget()
+        fl_ = QVBoxLayout(self.frei_leiste)
+        fl_.setContentsMargins(0, 0, 0, 0)
+        fl_.setSpacing(4)
+        self.frei_text = label("", "ok", wort=True)
+        self.frei_balken = QProgressBar()
+        self.frei_balken.setRange(0, 0)                      # läuft hin und her, solange Zeit unbekannt
+        fl_.addWidget(self.frei_text)
+        fl_.addWidget(self.frei_balken)
+        self.frei_leiste.hide()
+        l.addWidget(self.frei_leiste)
+        self.b_frei_zurueck = knopf("↶ Freistellen zurücknehmen", None, self._freistellen_zurueck,
+                                    ("Freistellen zurücknehmen", "Nimmt wieder das Bild von vorher als Eingabe. Die freigestellte Fassung bleibt in der Liste."))
+        self.b_frei_zurueck.hide()
+        l.addWidget(self.b_frei_zurueck)
+        self._frei_status.connect(self._frei_status_setzen)
         return w
 
     # ---------- Pinsel / Regler ----------
@@ -437,13 +537,20 @@ class _Werkbank(QWidget):
         self.canvas.setze_pinsel(groesse=v)
 
     def _farbfeld_setzen(self, c: QColor):
-        self.farbfeld.setStyleSheet(f"background: {c.name()}; border: 1px solid {FARBEN['line']}; border-radius: 6px;")
+        self.farbfeld.setStyleSheet(f"background: {c.name()}; border: 2px solid {FARBEN['text']}; border-radius: 8px;")
 
     def _pinsel_farbe_waehlen(self):
         c = QColorDialog.getColor(self.canvas.pinsel_farbe, self, "Pinselfarbe")
         if c.isValid():
             self.canvas.setze_pinsel(farbe=c)
             self._farbfeld_setzen(c)
+
+    def _farbe_aufgenommen(self, c: QColor, vom_werkzeug: bool):
+        """Pipette hat eine Farbe aus dem Bild aufgenommen: als Pinselfarbe zeigen, vom Werkzeug aus gleich zum Pinsel wechseln."""
+        self._farbfeld_setzen(c)
+        self.kontext.meldung.emit(f"Farbe {c.name()} aufgenommen.")
+        if vom_werkzeug:
+            self._modus("pinsel")
 
     def _regler_bewegt(self):
         self.canvas.setze_anpassung(*(self.regler[k][0].value() for k in ("hell", "kontrast", "saettigung")))
@@ -603,21 +710,32 @@ class _Werkbank(QWidget):
                 "textur": "bildfarben", "varianten": self.varianten.value(), "weg": "ki"}
 
     def _markierung_gewaehlt(self, i):
+        gewaehlt = 0 <= i < len(self.canvas.markierungen)
         self.mark_text.blockSignals(True)
-        self.mark_text.setText(self.canvas.markierungen[i]["text"] if i >= 0 else "")
+        self.mark_text.setText(self.canvas.markierungen[i]["text"] if gewaehlt else "")
         self.mark_text.blockSignals(False)
-        self.mark_text.setFocus()
+        self.mark_text.setEnabled(gewaehlt)
+        self.b_mark_loeschen.setEnabled(gewaehlt)
+        if gewaehlt and not self.canvas.markierungen[i]["text"]:
+            self.mark_text.setFocus()                    # neue Markierung: gleich losschreiben. Angeklickte: Entf löscht den Kreis.
+
+    def _werkzeug_klick(self, name):
+        """Ein Klick wählt das Werkzeug, ein zweiter Klick auf dasselbe legt es wieder weg."""
+        self._modus("schieben" if name == self._modus_name else name)
 
     def _modus(self, name):
+        self._modus_name = name
         for n, b in self.werkzeuge.items():
             b.setChecked(n == name)
-        self.canvas.setze_modus(name)
-        self.opt_hinweis.setText(HINWEISE.get(name, ""))
-        self.opt_stapel.setCurrentIndex(1 if name in ("pinsel", "radierer") else 2 if name == "anpassen" else 0)
-        self.opt_stapel.setVisible(name in ("pinsel", "radierer", "anpassen"))
-        self.b_zuschnitt.setVisible(name == "zuschneiden")
-        self.b_farbe.setVisible(name == "pinsel")
-        self.farbfeld.setVisible(name == "pinsel")
+        self.canvas.setze_modus("schieben" if name == "freistellen" else name)
+        titel, text = HINWEISE.get(name, ("", ""))
+        self.opt_titel.setText(titel)
+        self.opt_hinweis.setText(text)
+        seite = {"zuschneiden": 1, "markieren": 2, "pinsel": 3, "radierer": 3, "pipette": 3, "anpassen": 4, "freistellen": 5}.get(name, 0)
+        self.opt_stapel.setCurrentIndex(seite)
+        self.opt_stapel.setVisible(seite != 0)
+        self.farb_zeile.setVisible(name in ("pinsel", "pipette"))
+        self.b_farbe.setVisible(name in ("pinsel", "pipette"))
 
     # ---------- Import ----------
     def _import(self, pfade):
@@ -677,10 +795,29 @@ class _Werkbank(QWidget):
         eigenschaft(self.frei_text, rolle=rolle)
         self.frei_text.setText(text)
 
+    def _frei_status_setzen(self, text: str):
+        """Schrittmeldung aus dem Hintergrund-Thread: groß über dem Bild und rechts im Werkzeugfeld, mit Sekundenzähler."""
+        self._frei_basis = text
+        self._frei_zeige()
+
+    def _frei_zeige(self):
+        t = f"{self._frei_basis} ({self._frei_sek} s)" if self._frei_sek else self._frei_basis
+        self._frei_text_setzen(t)
+        self.canvas.setze_beschaeftigt("🪄 " + t + "\nBitte einen Moment – das Bild bleibt unverändert, bis das Ergebnis da ist.")
+
+    def _frei_tick(self):
+        self._frei_sek += 1
+        self._frei_zeige()
+
+    def _frei_ende(self):
+        self._frei_ticker.stop()
+        self.canvas.setze_beschaeftigt("")
+
     def _freistellen(self):
         k = self.kontext
         if self._frei_aktiv or not self.canvas.hat_bild() or not (k.projekt and k.modell):
             return
+        self._modus("freistellen")                          # Fortschritt und Ergebnis stehen im Werkzeugfeld rechts
         if k.warteschlange is None:
             self._frei_fehler("Der KI-Motor ist nicht verfügbar – Freistellen geht gerade nicht.")
             return
@@ -691,9 +828,14 @@ class _Werkbank(QWidget):
         self._frei_aktiv = True
         self._vor_frei = self._pfad
         self.b_freistellen.setEnabled(False)
-        self._frei_text_setzen("Einen Moment …")
+        self.b_frei_zurueck.hide()
         self.frei_balken.show()
         self.frei_leiste.show()
+        self._frei_sek = 0
+        self._frei_basis = "Einen Moment …"
+        self._frei_zeige()
+        self._frei_ticker.start()
+        protokoll.log("Freistellen gestartet")
         ws = k.warteschlange
 
         def arbeit():
@@ -702,29 +844,36 @@ class _Werkbank(QWidget):
         self.hg.starte(arbeit, fertig=self._freistellen_fertig)
 
     def _frei_fehler(self, text: str):
+        self._frei_ende()
         self.frei_balken.hide()
         self._frei_text_setzen("⚠ " + text, "bad")
         self.frei_leiste.show()
+        protokoll.log("Freistellen fehlgeschlagen: " + text)
         self.kontext.meldung.emit("Freistellen nicht möglich: " + text)
 
     def _freistellen_fertig(self, ok, w):
         self._frei_aktiv = False
+        self._frei_ende()
         self.b_freistellen.setEnabled(True)
-        if not ok:
-            self._frei_fehler(str(w).split(": ", 1)[-1])
-            return
-        img = QImage(str(w))
-        if img.isNull():
-            self._frei_fehler("Das Ergebnis konnte nicht gelesen werden.")
-            return
-        neu = self._als_quelle_ablegen(Path(w), Path(w).name, "freigestellt", mit_markierungen=True)
-        if neu is None:
-            self._frei_fehler("Das Ergebnis konnte nicht abgelegt werden.")
-            return
-        self.frei_balken.hide()
-        self._frei_text_setzen("✓ Freigestellt – das Ergebnis ist jetzt deine Eingabe. Die alte Fassung bleibt in der Liste.")
-        self.b_frei_zurueck.setVisible(self._vor_frei is not None)
-        self.kontext.meldung.emit("Freigestellt – als neue Eingabe gespeichert.")
+        try:
+            if not ok:
+                self._frei_fehler(str(w).split(": ", 1)[-1])
+                return
+            img = QImage(str(w))
+            if img.isNull():
+                self._frei_fehler("Das Ergebnis konnte nicht gelesen werden.")
+                return
+            neu = self._als_quelle_ablegen(Path(w), Path(w).name, "freigestellt", mit_markierungen=True)
+            if neu is None:
+                self._frei_fehler("Das Ergebnis konnte nicht abgelegt werden.")
+                return
+            self.frei_balken.hide()
+            self._frei_text_setzen("✓ Freigestellt – das Ergebnis ist jetzt deine Eingabe. Die alte Fassung bleibt in der Liste.")
+            self.b_frei_zurueck.setVisible(self._vor_frei is not None)
+            protokoll.log("Freistellen fertig: " + neu.name)
+            self.kontext.meldung.emit("Freigestellt – als neue Eingabe gespeichert.")
+        except Exception as e:  # noqa: BLE001 – nie mit laufendem Balken stehen bleiben
+            self._frei_fehler(f"Unerwarteter Fehler: {type(e).__name__}: {e}")
 
     def _freistellen_zurueck(self):
         """Wieder die Eingabe von vor dem Freistellen wählen (die freigestellte Datei bleibt erhalten)."""
@@ -734,6 +883,7 @@ class _Werkbank(QWidget):
         self._speicher_timer.stop()
         self._speichere_alles()
         self.b_frei_zurueck.hide()
+        self.frei_leiste.show()
         self._frei_text_setzen("↶ Zurückgenommen – die vorherige Eingabe ist wieder aktiv.")
         self._vor_frei = None
 

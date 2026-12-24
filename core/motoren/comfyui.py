@@ -54,6 +54,9 @@ KNOTEN_MAX_S = 240     # ein Knoten ohne Fortschrittsmeldung (Decoder, Remesh �
 # Grenze für die Zahl aktiver Voxel (Zellen 16³) nach der Hochstufung. Der Decoder rechnet danach auf der vollen
 # Oberfläche; Speicherbedarf ≈ Voxel × 256 Punkte × ca. 1,9 KB. Gemessen: 23 652 laufen (Mauer 1280, Spitze 9,77 GB), 34 669 nicht (Mauer 1536), 56 440 nicht (Kiste 1024).
 VOXEL_GRENZE = 24000
+# Bei 1024 ist die Oberfläche je Voxel kleiner: Tank (33 193 Voxel) lief bei 1024 mit 9,15 GB Spitze durch.
+# Reicht es doch nicht, fängt der Speicher-Rückfall den Lauf ab.
+VOXEL_GRENZE_JE_STUFE = {1024: 34000}
 
 
 def sonde_stufen(gewuenscht: int) -> list[int]:
@@ -62,15 +65,18 @@ def sonde_stufen(gewuenscht: int) -> list[int]:
     return list(range(min(2048, g), 1023, -128)) if g >= 1024 else []
 
 
-def waehle_stufe(gewuenscht: int, voxel: dict[int, int], grenze: int = VOXEL_GRENZE) -> tuple[int, str]:
+def waehle_stufe(gewuenscht: int, voxel: dict[int, int], grenze: int | None = None) -> tuple[int, str]:
     """Höchste Stufe ≤ Wunsch, deren Voxelzahl unter der Grenze liegt; sonst 512. Gibt (stufe, grund) zurück.
     Fehlt die Messung für eine Stufe, gilt sie als nicht prüfbar und wird übersprungen."""
     if int(gewuenscht) < 1024:
         return 512, ""
+    def g(st):
+        return grenze if grenze is not None else VOXEL_GRENZE_JE_STUFE.get(int(st), VOXEL_GRENZE)
     for st in sorted(voxel, reverse=True):
-        if st <= gewuenscht and voxel[st] <= grenze:
-            return st, ("" if st == int(gewuenscht) else f"{voxel.get(int(gewuenscht), max(voxel.values()))} aktive Voxel bei {gewuenscht}, Grenze {grenze}")
-    return 512, f"auch bei {min(voxel) if voxel else 1024} zu viele aktive Voxel (Grenze {grenze})"
+        if st <= gewuenscht and voxel[st] <= g(st):
+            return st, ("" if st == int(gewuenscht) else
+                        f"{voxel.get(int(gewuenscht), max(voxel.values()))} aktive Voxel bei {gewuenscht}, Grenze {g(gewuenscht)}")
+    return 512, f"auch bei {min(voxel) if voxel else 1024} zu viele aktive Voxel (Grenze {g(1024)})"
 
 
 def rueckfall_hinweis(gewuenscht: int, ist: int, rueckfall: list[dict]) -> str:

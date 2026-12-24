@@ -1,6 +1,7 @@
 """Aufträge: auftrag.json ist die Wahrheit, auftrag.md die lesbare Fassung."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,33 @@ from core.dienste import projekte
 STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen")
 WEGE = ("ki", "skript", "hand", "fremd")
 ARTEN = ("genau", "hoechstens", "mindestens", "bereich")
+# Was bei „Nachbessern“ geändert werden soll (Feld "arten" im Auftrag, im Verlauf und je Markierung)
+AENDERUNGEN = {
+    "form": ("Form / 3D", "Geometrie, Maße, Proportionen – neu kneten."),
+    "oberflaeche": ("Oberfläche & Farbe", "Materialien, Farbflecken, Schattierung – Geometrie NICHT neu kneten, "
+                                          "nur den Materialschritt auf der vorhandenen Version wiederholen."),
+    "teile": ("Teile", "Abtrennen, Baustein ersetzen, bewegliche Teile."),
+    "detailgrad": ("Detailgrad", "Dreiecke, Löcher."),
+}
+
+
+def arten_normal(v) -> list[str]:
+    """Bekannte Änderungsarten in fester Reihenfolge (None/alt → [])."""
+    if not v:
+        return []
+    s = {str(x) for x in ([v] if isinstance(v, str) else v)}
+    return [k for k in AENDERUNGEN if k in s]
+
+
+def _arten_md(arten) -> list[str]:
+    arten = arten_normal(arten)
+    if not arten:
+        return []
+    z = ["", "## Was soll sich ändern", ""]
+    z += [f"- {AENDERUNGEN[k][0]}: {AENDERUNGEN[k][1]}" for k in arten]
+    if arten == ["oberflaeche"]:
+        z += ["", "Nur Oberfläche: Geometrie nicht neu kneten."]
+    return z
 _ART_TEXT = {"genau": "", "hoechstens": "höchstens", "mindestens": "mindestens", "bereich": "Bereich"}
 
 
@@ -40,6 +68,14 @@ def plaetze_normal(v) -> list[str]:
     return out
 
 
+def teile_normal(v) -> list[dict]:
+    """Teile-Spec einer Baugruppe prüfen (core/dienste/baugruppen.py); leer -> []."""
+    if not v:
+        return []
+    from core.dienste import baugruppen
+    return baugruppen.normalisieren(v)
+
+
 def _zahl(v) -> str:
     return f"{v:g}" if isinstance(v, (int, float)) else str(v)
 
@@ -55,11 +91,15 @@ def _md(a: dict) -> str:
         w = _zahl(m["wert"]) + (f"–{_zahl(m['wert2'])}" if m.get("wert2") is not None else "")
         art = m.get("art", "genau")
         z.append(f"- {m['was']}: {w} {m.get('einheit', 'm')}" + (f" ({art})" if art != "genau" else ""))
+    z += _arten_md(a.get("arten"))
     z += ["", "## Vorgaben", ""]
     if a.get("max_dreiecke"):
         z.append(f"- max_dreiecke: {a['max_dreiecke']}")
     if a.get("materialplaetze"):
         z.append("- materialplaetze: " + ", ".join(a["materialplaetze"]))
+    if a.get("teile"):
+        z += ["", "## Teile", "", "Baugruppe: " + ", ".join(f"{t['name']} ({t['art']})" for t in a["teile"]), "",
+              "```json", json.dumps(a["teile"], ensure_ascii=False, indent=2), "```"]
     z += ["", "## Lieferung", ""]
     z.append("- anhaenge: " + ", ".join(a.get("anhaenge", [])) if a.get("anhaenge") else "")
     if a.get("notiz"):
@@ -106,8 +146,13 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
          "absender": daten.get("absender", "timo"), "erstellt": d.jetzt(),
          "nacht": bool(daten.get("nacht", False)), "masse": masse,
          "max_dreiecke": daten.get("max_dreiecke"), "materialplaetze": plaetze_normal(daten.get("materialplaetze")),
+         "teile": teile_normal(daten.get("teile")),
          "beschreibung": daten.get("beschreibung", ""),
          "anhaenge": list(daten.get("anhaenge", []))}
+    if arten_normal(daten.get("arten")):
+        a["arten"] = arten_normal(daten.get("arten"))
+    if daten.get("teile_fehler"):
+        a["notiz"] = daten["teile_fehler"]
     p = wurzel / f"{date.today().isoformat()}_{aid}"
     (p / "anhaenge").mkdir(parents=True, exist_ok=True)
     return _speichern(p, a)
@@ -128,13 +173,21 @@ def aendern(projekt_id: str, auftrag_id: str, **felder) -> dict:
     return _speichern(p, a)
 
 
-def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = "") -> dict:
+def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = "", arten=None) -> dict:
+    """``arten``: was sich ändern soll (siehe AENDERUNGEN); steht dann im Verlaufseintrag und als aktueller Stand im Auftrag."""
     if status not in STATUS:
         raise ValueError(f"Unbekannter Status: {status}")
     p = _finde(projekt_id, auftrag_id)
     a = d.json_lesen(p / "auftrag.json")
     a["status"] = status
-    a.setdefault("verlauf", []).append({"zeit": d.jetzt(), "status": status, "notiz": notiz})
+    eintrag = {"zeit": d.jetzt(), "status": status, "notiz": notiz}
+    if arten is not None:
+        eintrag["arten"] = arten_normal(arten)
+        if eintrag["arten"]:
+            a["arten"] = eintrag["arten"]
+        else:
+            a.pop("arten", None)
+    a.setdefault("verlauf", []).append(eintrag)
     if notiz:
         a["notiz"] = notiz
     return _speichern(p, a)
@@ -186,6 +239,13 @@ def _parse_md(text: str, fallback_titel: str) -> dict:
                           "wert": _f(m.group(2)), "wert2": _f(m.group(3)) if m.group(3) else None,
                           "einheit": (m.group(4) or "m").lower(), "art": art if art in ARTEN else "genau"})
     daten["masse"] = masse
+    teile_text = "\n".join(abschnitte.get("teile", []))
+    m = re.search(r"```(?:json)?\s*\n(.*?)\n```", teile_text, re.S)
+    if m:
+        try:
+            daten["teile"] = teile_normal(json.loads(m.group(1)))
+        except (json.JSONDecodeError, ValueError) as e:
+            daten["teile_fehler"] = f"Teile nicht lesbar: {e}"
     for zeile in abschnitte.get("vorgaben", []):
         m = re.match(r"-?\s*max_dreiecke\s*:\s*(\d+)", zeile.strip())
         if m:
@@ -221,8 +281,11 @@ def einlesen(projekt_id: str) -> int:
                  "modell": daten.get("modell") or d.slug(daten["titel"]), "status": "eingang", "weg": weg,
                  "absender": daten.get("absender", "fremd"), "erstellt": d.jetzt(),
                  "nacht": daten["nacht"], "masse": daten["masse"], "max_dreiecke": daten.get("max_dreiecke"),
-                 "materialplaetze": daten.get("materialplaetze", []), "beschreibung": daten["beschreibung"],
+                 "materialplaetze": daten.get("materialplaetze", []), "teile": daten.get("teile", []),
+                 "beschreibung": daten["beschreibung"],
                  "anhaenge": sorted(x.name for x in (p / "anhaenge").iterdir()) if (p / "anhaenge").is_dir() else []}
+            if daten.get("teile_fehler"):
+                a["notiz"] = daten["teile_fehler"]
             d.schreiben(p / "auftrag_original.md", text)
             _speichern(p, a)
             n += 1

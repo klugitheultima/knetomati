@@ -3,6 +3,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
 
+// Hüllkasten nur über sichtbare Netze (Kollisionskörper zählen nicht mit)
+function sichtBox(obj) {
+  const b = new THREE.Box3();
+  obj.updateWorldMatrix(true, true);
+  obj.traverse(o => { if (o.isMesh && !o.userData.istKollision) b.expandByObject(o); });
+  return b.isEmpty() ? new THREE.Box3().setFromObject(obj) : b;
+}
+
 let py = null;                       // Python-Brücke (QWebChannel)
 const meldung = t => { const m = document.getElementById('meldung'); m.textContent = t || ''; m.style.display = t ? 'flex' : 'none'; };
 const sende = (fn, ...a) => { try { if (py && py[fn]) py[fn](...a); } catch (e) { console.log(e); } };
@@ -26,6 +34,33 @@ let modus = 'textur', markModus = false, waehlModus = false, marken = [], zielMa
 const strahl = new THREE.Raycaster();
 const originale = new Map();         // mesh -> Original-Material
 const lehm = new THREE.MeshStandardMaterial({ color: 0xb8b2a8, roughness: 0.9, metalness: 0 });
+// Kollisionskörper: normal unsichtbar; „Kollision zeigen“ blendet sie als magentafarbenes Drahtgitter ein
+const kollMat = new THREE.MeshBasicMaterial({ color: 0xff2bd6, wireframe: true, transparent: true, opacity: 0.7, depthTest: true });
+let kollisionSichtbar = false;
+// Vergleichsmodus: zweite Version in derselben Szene, gleiche Kamera (= synchron), zwei Ausschnitte im selben Canvas
+let vmodell = null;
+const vergleich = { art: 'aus', teil: 0.5, namen: ['', ''] };   // art: aus | nebeneinander | wischen
+
+// Kollisionskörper (Godot-Suffixe -col/-colonly/-convcolonly, „…_Kollision“, extras.kollision_fuer)
+// sind für die Engine da, nicht zum Anschauen: ausblenden, sonst wirkt das Modell wie ein grober Klotz.
+const istKollision = o => /-(conv)?col(only)?$/i.test(o.name || '') || /_Kollision/i.test(o.name || '')
+  || !!(o.userData && o.userData.knetomati && o.userData.knetomati.kollision_fuer);
+function kollisionMarkieren(obj) {
+  const kollision = [];
+  obj.traverse(o => { if (istKollision(o)) kollision.push(o); });
+  kollision.forEach(k => k.traverse(o => {                    // auch Kinder eines Kollisionsknotens zählen dazu
+    o.userData.istKollision = true;
+    if (o.isMesh) o.material = kollMat;
+  }));
+  kollision.forEach(o => { o.visible = kollisionSichtbar; });
+  return kollision.length;
+}
+function kollisionAnwenden() {
+  [modell, vmodell].forEach(m => m && m.traverse(o => {
+    if (o.userData.istKollision && istKollision(o)) o.visible = kollisionSichtbar;
+  }));
+}
+function vergessen(obj) { if (obj) obj.traverse(o => originale.delete(o)); }
 
 if (renderer) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -33,6 +68,9 @@ if (renderer) {
   document.body.insertBefore(renderer.domElement, document.body.firstChild);
   steuerung = new OrbitControls(kamera, renderer.domElement);
   steuerung.enableDamping = true;
+  // Maus: links ziehen = drehen, Mitte ziehen = verschieben, Rad = zoomen, rechts = drehen (oder verschieben, einstellbar)
+  steuerung.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+  renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   szene.add(new THREE.HemisphereLight(0xffffff, 0x3a2f66, 1.5));
   const sonne = new THREE.DirectionalLight(0xffffff, 2.1); sonne.position.set(3, 5, 4); szene.add(sonne);
   const fuell = new THREE.DirectionalLight(0x00f0ff, 0.9); fuell.position.set(-4, 2, -3); szene.add(fuell);       // Cyan-Kante
@@ -49,29 +87,42 @@ if (renderer) {
 function groesse() {
   if (!renderer) return;
   const w = window.innerWidth, h = window.innerHeight;
-  renderer.setSize(w, h, false); kamera.aspect = w / Math.max(h, 1); kamera.updateProjectionMatrix();
+  renderer.setSize(w, h, false); kamera.aspect = bereichA(w).breite / Math.max(h, 1); kamera.updateProjectionMatrix();
 }
 window.addEventListener('resize', groesse);
 
 function modusAnwenden() {
-  if (!modell) return;
-  modell.traverse(o => {
-    if (!o.isMesh) return;
+  [modell, vmodell].forEach(m => m && m.traverse(o => {
+    if (!o.isMesh || o.userData.istKollision) return;
     if (!originale.has(o)) originale.set(o, o.material);
     const orig = originale.get(o);
     const setz = (mat) => { o.material = mat; };
     if (modus === 'ohne_farbe') { setz(lehm); lehm.wireframe = false; }
     else if (modus === 'draht') { setz(lehm); lehm.wireframe = true; }
     else { setz(orig); }
-  });
+  }));
 }
 
-function einpassen() {
-  const box = new THREE.Box3().setFromObject(modell);
+// Kamera auf das Modell richten. richtung: Blickrichtung (vom Modell zur Kamera) oder null = Standardblick.
+// behalten=true: die Blickrichtung der Kamera bleibt, nur Ziel und Abstand passen sich dem Modell an.
+function einpassen(richtung = null, behalten = false) {
+  const box = sichtBox(modell);
   const mitte = box.getCenter(new THREE.Vector3()), gr = box.getSize(new THREE.Vector3());
   const r = Math.max(gr.x, gr.y, gr.z) || 1;
+  const kugel = gr.length() / 2 || r;
+  const abstand = kugel / Math.sin(THREE.MathUtils.degToRad(kamera.fov / 2)) * 1.05;
+  if (behalten && !richtung) {
+    // Versionen vergleichen: Kamera bleibt EXAKT, wo sie war (Blickpunkt, Abstand, Zoom) –
+    // so sieht man dieselbe Stelle in der anderen Version, ohne neu hinzudrehen.
+    kamera.near = Math.min(kamera.near, r / 200); kamera.far = Math.max(kamera.far, r * 200);
+    kamera.updateProjectionMatrix(); steuerung.update();
+    return;
+  }
+  let dir;
+  if (richtung) dir = new THREE.Vector3(...richtung).normalize();
+  else dir = new THREE.Vector3(1.3, 0.7, 1.8).normalize();
   steuerung.target.copy(mitte);
-  kamera.position.set(mitte.x + r * 1.3, mitte.y + r * 0.7, mitte.z + r * 1.8);
+  kamera.position.copy(mitte).addScaledVector(dir, abstand);
   kamera.near = r / 200; kamera.far = r * 200; kamera.updateProjectionMatrix();
   steuerung.update();
   const sk = Math.max(r / 5, 0.05);
@@ -81,19 +132,41 @@ function einpassen() {
 }
 
 const api = {
-  laden(url) {
+  // behalten: Blickrichtung der Kamera beibehalten (Versionen vergleichen: Drehungen bleiben sichtbar)
+  laden(url, behalten = false) {
     if (!renderer) return;
     meldung('Lade …');
     new GLTFLoader().load(url, gltf => {
-      if (modell) { szene.remove(modell); originale.clear(); }
+      const hatteModell = !!modell;
+      if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
+      kollisionMarkieren(modell);
       if (mass) { szene.remove(mass); mass = null; }
-      modusAnwenden(); einpassen(); meldung('');
-      let tri = 0; modell.traverse(o => { if (o.isMesh) { const g = o.geometry; tri += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
+      modusAnwenden(); einpassen(null, behalten && hatteModell); meldung('');
+      let tri = 0; modell.traverse(o => { if (o.isMesh && !o.userData.istKollision) { const g = o.geometry; tri += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
       sende('geladen', Math.round(tri));
     }, undefined, err => { meldung('Modell konnte nicht geladen werden.'); sende('fehler', String(err && err.message || err)); });
   },
-  leeren() { if (modell) { szene.remove(modell); modell = null; originale.clear(); } meldung(''); },
+  leeren() { if (modell) { szene.remove(modell); vergessen(modell); modell = null; } api.vergleichEntfernen(); meldung(''); },
+  // ---------- Versionen vergleichen ----------
+  // Lädt die Vergleichsversion. Die Kamera bleibt, wo sie ist – beide Seiten nutzen dieselbe Kamera und drehen sich darum immer gemeinsam.
+  vergleichLaden(url, nameA, nameB) {
+    if (!renderer) return;
+    vergleich.namen = [nameA || '', nameB || ''];
+    new GLTFLoader().load(url, gltf => {
+      if (vmodell) { szene.remove(vmodell); vergessen(vmodell); }
+      vmodell = gltf.scene; szene.add(vmodell);
+      kollisionMarkieren(vmodell); modusAnwenden(); vergleichAnzeigen();
+      if (!modell) einpassenVergleich();
+      let tri = 0; vmodell.traverse(o => { if (o.isMesh && !o.userData.istKollision) { const g = o.geometry; tri += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
+      sende('vergleichGeladen', Math.round(tri));
+    }, undefined, err => { sende('fehler', 'Vergleich: ' + String(err && err.message || err)); });
+  },
+  vergleichArt(art) { vergleich.art = ['nebeneinander', 'wischen'].includes(art) ? art : 'aus'; vergleichAnzeigen(); groesse(); },
+  vergleichTeilung(t) { vergleich.teil = Math.min(Math.max(+t || 0.5, 0.02), 0.98); vergleichAnzeigen(); },
+  vergleichEntfernen() { if (vmodell) { szene.remove(vmodell); vergessen(vmodell); vmodell = null; } vergleich.art = 'aus'; vergleichAnzeigen(); groesse(); },
+  vergleichInfo() { return { art: vergleich.art, teil: vergleich.teil, geladen: !!vmodell, namen: vergleich.namen }; },
+  kollisionZeigen(an) { kollisionSichtbar = !!an; kollisionAnwenden(); },
   modus(m) { modus = m; modusAnwenden(); },
   markieren(an) { markModus = !!an; if (an) waehlModus = false; if (renderer) renderer.domElement.style.cursor = (markModus || waehlModus) ? 'crosshair' : 'grab'; },
   // „Diese Fläche = …“: Klick meldet nur den Treffpunkt (Weltkoordinaten) an Python, setzt keine Markierung
@@ -111,6 +184,7 @@ const api = {
       host.appendChild(el); marken.push({ el, punkt: new THREE.Vector3(...m.punkt) });
     }); },
   kamera(pos, ziel) { if (!renderer) return; kamera.position.set(...pos); steuerung.target.set(...ziel); steuerung.update(); },
+  kameraInfo() { return { pos: kamera.position.toArray(), ziel: steuerung.target.toArray() }; },
   rts() { if (!modell) return; const t = steuerung.target.clone(); const d = kamera.position.distanceTo(t);
     kamera.position.set(t.x + d * 0.5, t.y + d * 0.75, t.z + d * 0.65); steuerung.update(); },
   masstab(an) { if (!renderer) return;
@@ -119,12 +193,126 @@ const api = {
     const g = new THREE.Group(); const mat = new THREE.MeshStandardMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.45 });
     const k = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 1.2, 4, 12), mat); k.position.y = 0.9; g.add(k);
     const kopf = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), mat); kopf.position.y = 1.67; g.add(kopf);
-    if (modell) { const b = new THREE.Box3().setFromObject(modell); g.position.set(b.max.x + 0.6, b.min.y, (b.min.z + b.max.z) / 2); }
+    if (modell) { const b = sichtBox(modell); g.position.set(b.max.x + 0.6, b.min.y, (b.min.z + b.max.z) / 2); }
     mass = g; szene.add(g); },
-  bild() { if (!renderer) return ''; renderer.render(szene, kamera); return renderer.domElement.toDataURL('image/png'); },
+  bild() { if (!renderer) return ''; zeichnen(); return renderer.domElement.toDataURL('image/png'); },
   webgl() { return !!renderer; },
+  // Ansichtswürfel / Ansichtsknöpfe: vorne | hinten | links | rechts | oben | unten | iso
+  ansicht(name) { if (!renderer || !modell) return; zuAnsicht(name); },
+  einpassen() { if (!renderer || !modell) return; einpassenAnimiert(); },
+  rechteTaste(m) { if (!renderer) return; steuerung.mouseButtons.RIGHT = m === 'verschieben' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE; },
+  kameraRichtung() { return renderer ? kamera.position.clone().sub(steuerung.target).normalize().toArray() : null; },
 };
 window.viewer = api;
+
+// ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------
+const RICHTUNG = { vorne: [0, 0, 1], hinten: [0, 0, -1], rechts: [1, 0, 0], links: [-1, 0, 0], oben: [0, 1e-4, 1e-3], unten: [0, -1, 1e-3], iso: [1, 0.8, 1] };
+RICHTUNG.oben = [0, 1, 0.001]; RICHTUNG.unten = [0, -1, 0.001];
+const FLAECHEN = [['Rechts', 'rechts'], ['Links', 'links'], ['Oben', 'oben'], ['Unten', 'unten'], ['Vorne', 'vorne'], ['Hinten', 'hinten']];  // Reihenfolge der Box-Seiten +x −x +y −y +z −z
+const wuerfelSzene = new THREE.Scene();
+const wuerfelKamera = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
+let wuerfelFlaechen = [], wuerfelHover = -1;
+const WUERFEL_PX = 112;
+function beschriftung(text, hell) {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  g.fillStyle = hell ? '#ff8a2a' : '#1d1740'; g.fillRect(0, 0, 128, 128);
+  g.strokeStyle = '#00f0ff'; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
+  g.fillStyle = hell ? '#140a02' : '#e9e6ff'; g.font = 'bold 27px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 66);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function achsenBeschriftung(t, farbe) {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  g.fillStyle = farbe; g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, 32, 34);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })); sp.scale.setScalar(0.42); return sp;
+}
+function wuerfelBauen() {
+  const mats = FLAECHEN.map(([t]) => new THREE.MeshBasicMaterial({ map: beschriftung(t, false) }));
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mats); wuerfelSzene.add(box);
+  wuerfelFlaechen = FLAECHEN.map(([t], i) => ({ name: FLAECHEN[i][1], mat: mats[i], normal: beschriftung(t, false), hell: beschriftung(t, true) }));
+  // Achsen X rot, Y grün, Z blau – ab der Ecke hinten-links-unten
+  const ecke = new THREE.Vector3(-0.5, -0.5, -0.5);
+  [[[1, 0, 0], 0xff4d4d, 'X'], [[0, 1, 0], 0x4dff88, 'Y'], [[0, 0, 1], 0x4d8dff, 'Z']].forEach(([d, farbe, name]) => {
+    const ende = ecke.clone().add(new THREE.Vector3(...d).multiplyScalar(1.45));
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([ecke, ende]), new THREE.LineBasicMaterial({ color: farbe, depthTest: false }));
+    l.renderOrder = 2; wuerfelSzene.add(l);
+    const sp = achsenBeschriftung(name, '#' + farbe.toString(16).padStart(6, '0')); sp.position.copy(ende.clone().add(new THREE.Vector3(...d).multiplyScalar(0.18))); wuerfelSzene.add(sp);
+  });
+}
+const wuerfelDiv = document.getElementById('wuerfel');
+function wuerfelTreffer(e) {
+  const r = wuerfelDiv.getBoundingClientRect();
+  const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  const st = new THREE.Raycaster(); st.setFromCamera(nd, wuerfelKamera);
+  const t = st.intersectObjects(wuerfelSzene.children.filter(o => o.isMesh), false);
+  return t.length ? Math.floor(t[0].faceIndex / 2) : -1;
+}
+function wuerfelHoverSetzen(i) {
+  if (i === wuerfelHover) return;
+  if (wuerfelHover >= 0) wuerfelFlaechen[wuerfelHover].mat.map = wuerfelFlaechen[wuerfelHover].normal;
+  if (i >= 0) wuerfelFlaechen[i].mat.map = wuerfelFlaechen[i].hell;
+  wuerfelHover = i; wuerfelFlaechen.forEach(f => f.mat.needsUpdate = true);
+  wuerfelDiv.style.cursor = i >= 0 ? 'pointer' : 'grab';
+}
+// sanfter Kamerawechsel (kurz, damit man sieht, was sich ändert)
+let flug = null;
+function zuAnsicht(name) {
+  const rd = RICHTUNG[name]; if (!rd) return;
+  const box = sichtBox(modell);
+  const mitte = box.getCenter(new THREE.Vector3()), gr = box.getSize(new THREE.Vector3());
+  const abstand = (gr.length() / 2 || 1) / Math.sin(THREE.MathUtils.degToRad(kamera.fov / 2)) * 1.05;
+  const dir = new THREE.Vector3(...rd).normalize();
+  fliegeZu(mitte, mitte.clone().addScaledVector(dir, abstand));
+  sende('ansichtGewaehlt', name);
+}
+function einpassenAnimiert() {
+  const box = sichtBox(modell);
+  const mitte = box.getCenter(new THREE.Vector3()), gr = box.getSize(new THREE.Vector3());
+  const abstand = (gr.length() / 2 || 1) / Math.sin(THREE.MathUtils.degToRad(kamera.fov / 2)) * 1.05;
+  const dir = kamera.position.clone().sub(steuerung.target).normalize();
+  fliegeZu(mitte, mitte.clone().addScaledVector(dir, abstand));
+  sende('ansichtGewaehlt', 'einpassen');
+}
+function fliegeZu(ziel, pos) {
+  const von = { pos: kamera.position.clone(), ziel: steuerung.target.clone() };
+  flug = { von, nach: { pos, ziel }, t0: performance.now(), dauer: 320 };
+}
+function flugSchritt() {
+  if (!flug) return;
+  const k = Math.min((performance.now() - flug.t0) / flug.dauer, 1), e = 1 - Math.pow(1 - k, 3);
+  // Richtung über Kugelbahn mischen, damit die Kamera nicht durchs Modell fährt
+  const vd = flug.von.pos.clone().sub(flug.von.ziel), nd = flug.nach.pos.clone().sub(flug.nach.ziel);
+  const dir = vd.clone().normalize().lerp(nd.clone().normalize(), e).normalize();
+  const dist = vd.length() + (nd.length() - vd.length()) * e;
+  steuerung.target.lerpVectors(flug.von.ziel, flug.nach.ziel, e);
+  kamera.position.copy(steuerung.target).addScaledVector(dir, dist);
+  if (k >= 1) flug = null;
+}
+if (renderer) {
+  wuerfelBauen();
+  let zieht = null;
+  wuerfelDiv.addEventListener('pointermove', e => {
+    if (zieht) {          // am Würfel ziehen dreht das Modell
+      const dx = e.clientX - zieht.x, dy = e.clientY - zieht.y; zieht.x = e.clientX; zieht.y = e.clientY; zieht.bewegt += Math.abs(dx) + Math.abs(dy);
+      const off = kamera.position.clone().sub(steuerung.target), sph = new THREE.Spherical().setFromVector3(off);
+      sph.theta -= dx * 0.012; sph.phi = Math.min(Math.max(sph.phi - dy * 0.012, 0.02), Math.PI - 0.02);
+      kamera.position.copy(steuerung.target).add(off.setFromSpherical(sph)); flug = null; return;
+    }
+    wuerfelHoverSetzen(wuerfelTreffer(e));
+  });
+  wuerfelDiv.addEventListener('pointerleave', () => { if (!zieht) wuerfelHoverSetzen(-1); });
+  wuerfelDiv.addEventListener('pointerdown', e => { zieht = { x: e.clientX, y: e.clientY, bewegt: 0 }; wuerfelDiv.setPointerCapture && e.pointerId !== undefined && wuerfelDiv.setPointerCapture(e.pointerId); e.stopPropagation(); });
+  wuerfelDiv.addEventListener('pointerup', e => {
+    const z = zieht; zieht = null;
+    if (!z || z.bewegt > 6 || !modell) return;
+    const i = wuerfelTreffer(e); if (i >= 0) zuAnsicht(wuerfelFlaechen[i].name);
+  });
+  wuerfelDiv.addEventListener('contextmenu', e => e.preventDefault());
+  wuerfelDiv.addEventListener('wheel', e => e.stopPropagation());
+  document.querySelectorAll('#ansichtsknoepfe button').forEach(b => b.addEventListener('click', () => {
+    if (!modell) return; b.dataset.a === 'einpassen' ? einpassenAnimiert() : zuAnsicht(b.dataset.a);
+  }));
+}
+document.addEventListener('contextmenu', e => e.preventDefault());
 
 // ---------- Klick = Markierung (nur wenn nicht gezogen) ----------
 let runter = null;
@@ -134,9 +322,12 @@ if (renderer) {
     if (!runter || !(markModus || waehlModus) || !modell || e.button !== 0) return;
     if (Math.hypot(e.clientX - runter[0], e.clientY - runter[1]) > 4) return;
     const r = renderer.domElement.getBoundingClientRect();
-    const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    const b = bereichA(r.width);                 // im Vergleich: nur die linke Seite (gezeigte Version) ist markierbar
+    const x = e.clientX - r.left;
+    if (x > b.breite) return;
+    const nd = new THREE.Vector2((x / b.breite) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     strahl.setFromCamera(nd, kamera);
-    const t = strahl.intersectObject(modell, true);
+    const t = strahl.intersectObject(modell, true).filter(h => !h.object.userData.istKollision);
     if (!t.length) return;
     if (waehlModus) { sende('flaecheGewaehlt', JSON.stringify({ punkt: t[0].point.toArray() })); return; }
     sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),
@@ -144,14 +335,70 @@ if (renderer) {
   });
 }
 
+// Vergleich: Breite des linken Ausschnitts (Kamera-Seitenverhältnis gilt für beide Hälften)
+function bereichA(w) { return { breite: vergleichAktiv() && vergleich.art === 'nebeneinander' ? w / 2 : w }; }
+function vergleichAktiv() { return vergleich.art !== 'aus' && !!vmodell && !!modell; }
+function vergleichAnzeigen() {
+  const a = document.getElementById('vgl_a'), b = document.getElementById('vgl_b'), l = document.getElementById('wisch');
+  const an = vergleichAktiv();
+  [a, b].forEach((el, i) => { el.style.display = an ? 'block' : 'none'; el.textContent = vergleich.namen[i]; });
+  l.style.display = an ? 'block' : 'none';
+  if (!an) return;
+  const x = vergleich.art === 'nebeneinander' ? 50 : vergleich.teil * 100;
+  l.style.left = x + '%'; l.className = vergleich.art;
+  b.style.left = 'calc(' + x + '% + 14px)';
+}
+function einpassenVergleich() { if (vmodell && !modell) { modell = vmodell; einpassen(); modell = null; } }
+function seitenverhaeltnis(w, h) {
+  const a = bereichA(w).breite / Math.max(h, 1);
+  if (Math.abs(kamera.aspect - a) > 1e-4) { kamera.aspect = a; kamera.updateProjectionMatrix(); }
+}
+// Ein Bild zeichnen: normal das ganze Feld, im Vergleich zwei Ausschnitte mit derselben Kamera
+function zeichnen() {
+  const w = window.innerWidth, h = window.innerHeight;
+  seitenverhaeltnis(w, h);
+  renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h); renderer.autoClear = true;
+  if (!vergleichAktiv()) {
+    if (vmodell) vmodell.visible = false;
+    renderer.render(szene, kamera);
+    return;
+  }
+  const neben = vergleich.art === 'nebeneinander';
+  const trenn = Math.round(neben ? w / 2 : w * vergleich.teil);
+  renderer.setScissorTest(true);
+  // links: die gezeigte Version
+  modell.visible = true; vmodell.visible = false;
+  if (neben) renderer.setViewport(0, 0, trenn, h);
+  renderer.setScissor(0, 0, trenn, h); renderer.render(szene, kamera);
+  // rechts: die Vergleichsversion (gleiche Kamera)
+  modell.visible = false; vmodell.visible = true;
+  if (neben) renderer.setViewport(trenn, 0, w - trenn, h);
+  renderer.setScissor(trenn, 0, w - trenn, h); renderer.render(szene, kamera);
+  modell.visible = true; vmodell.visible = false;
+  renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h);
+}
+
 function schleife() {
   requestAnimationFrame(schleife);
   if (!renderer) return;
-  steuerung.update(); renderer.render(szene, kamera);
+  flugSchritt();
+  steuerung.update();
   const w = window.innerWidth, h = window.innerHeight;
+  zeichnen();
+  // kleiner Ansichtswürfel oben rechts: dreht sich mit der Hauptkamera
+  const r = wuerfelDiv.getBoundingClientRect();
+  if (r.width > 0) {
+    wuerfelKamera.position.copy(kamera.position).sub(steuerung.target).normalize().multiplyScalar(3.6);
+    wuerfelKamera.up.copy(kamera.up); wuerfelKamera.lookAt(0, 0, 0);
+    renderer.setScissorTest(true); renderer.setViewport(r.left, h - r.bottom, r.width, r.height); renderer.setScissor(r.left, h - r.bottom, r.width, r.height);
+    renderer.autoClear = false; renderer.clearDepth(); renderer.render(wuerfelSzene, wuerfelKamera);
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h); renderer.autoClear = true;
+  }
+  const bw = bereichA(w).breite, grenze = vergleichAktiv() ? (vergleich.art === 'nebeneinander' ? bw : w * vergleich.teil) : w;
   [...marken, ...(zielMarke ? [zielMarke] : [])].forEach(m => { const p = m.punkt.clone().project(kamera);
-    const sichtbar = p.z < 1; m.el.style.display = sichtbar ? 'flex' : 'none';
-    m.el.style.left = ((p.x + 1) / 2 * w) + 'px'; m.el.style.top = ((1 - p.y) / 2 * h) + 'px'; });
+    const x = (p.x + 1) / 2 * bw;
+    const sichtbar = p.z < 1 && x <= grenze; m.el.style.display = sichtbar ? 'flex' : 'none';   // Markierungen gehören zur linken (gezeigten) Version
+    m.el.style.left = x + 'px'; m.el.style.top = ((1 - p.y) / 2 * h) + 'px'; });
 }
 
 vorbereitet().then(() => {

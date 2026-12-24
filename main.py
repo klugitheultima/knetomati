@@ -44,6 +44,17 @@ def main(argv=None) -> int:
     from PySide6.QtWidgets import QApplication
     app = QApplication([sys.argv[0]] + [a for a in argv if a != "--offscreen-test"])
     app.setApplicationName("Knet-O-MatI")
+    from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
+    QLocale.setDefault(QLocale(QLocale.German, QLocale.Germany))
+    _uebersetzer = []                   # Qt-eigene Texte (Rechtsklick-Menü, Dialoge) auf Deutsch
+    for _name in ("qtbase_de", "qt_de"):
+        _t = QTranslator(app)
+        if _t.load(_name, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+            app.installTranslator(_t)
+            _uebersetzer.append(_t)
+    app.setDesktopFileName("knetomati")   # passt zur Startmenü-Verknüpfung (knetomati.desktop)
+    from PySide6.QtGui import QIcon
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "daten" / "symbol" / "knetomati_256.png")))
     from app import theme
     app.setStyleSheet(theme.qss())
     from PySide6.QtGui import QColor, QPalette
@@ -51,14 +62,58 @@ def main(argv=None) -> int:
     pal.setColor(QPalette.ColorRole.Highlight, QColor(255, 138, 42, 90))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
     app.setPalette(pal)
+    einzel = None
+    if not test:                        # ein Knet-O-MatI je Werkstatt (Test-Instanzen mit eigener Werkstatt bleiben frei)
+        from app.einzelinstanz import Einzelinstanz
+        from core import pfade
+        einzel = Einzelinstanz(pfade.werkstatt())
+        if einzel.schon_offen():
+            print("Knet-O-MatI läuft schon – das Fenster wurde nach vorn geholt.")
+            return 0
+        alt = einzel.verwaist()
+        if alt:
+            from PySide6.QtWidgets import QMessageBox
+            frage = QMessageBox(QMessageBox.Question, "Knet-O-MatI",
+                                "Ein altes Knet-O-MatI läuft noch unsichtbar – beenden?",
+                                QMessageBox.Yes | QMessageBox.No)
+            frage.setInformativeText("Es reagiert nicht mehr und belegt vermutlich Rechenleistung. "
+                                     "„Ja“ beendet es und startet dann neu.")
+            frage.setDefaultButton(QMessageBox.Yes)
+            if frage.exec() == QMessageBox.Yes:
+                einzel.alten_beenden(alt)
+        einzel.starten()
     from app.hauptfenster import Hauptfenster
     fenster = Hauptfenster(autostart=not test)
+    if einzel is not None:
+        einzel.zeigen.connect(fenster.nach_vorn)
+        einzel.beenden.connect(fenster.close)
     if test:
         code = offscreen_test(fenster, app)
         fenster.close()
         return code
     fenster.show()
-    return app.exec()
+    # Hauptfenster zu = Programm zu. Sonst lief der Prozess unsichtbar weiter,
+    # wenn noch ein verstecktes Fenster oder ein Hintergrund-Thread lebte.
+    app.setQuitOnLastWindowClosed(True)
+    fenster.destroyed.connect(app.quit)
+    _alt_close = fenster.closeEvent
+
+    def _close(e):
+        _alt_close(e)
+        if e.isAccepted():
+            app.quit()
+    fenster.closeEvent = _close
+    code = app.exec()
+    try:                                # Reste aufräumen: Blender-Läufe, Sperrdatei, lokaler Server
+        from app.beenden import kinder_beenden
+        kinder_beenden(warten_s=2.0)
+        if einzel is not None:
+            einzel.freigeben()
+    except Exception:                   # noqa: BLE001
+        pass
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)   # haengende Nicht-Daemon-Threads duerfen das Beenden nicht blockieren
 
 
 if __name__ == "__main__":

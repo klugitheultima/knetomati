@@ -60,6 +60,16 @@ def _punkt(m: list[float], p) -> tuple[float, float, float]:
             m[2] * x + m[6] * y + m[10] * z + m[14])
 
 
+# Godot-Importsuffixe für reine Kollisions-/Hilfsknoten: zählen nicht als sichtbare Geometrie
+_NUR_KOLLISION = ("-colonly", "-convcolonly", "-noimp", "-occonly", "-navmesh",
+                  "_colonly", "_convcolonly", "_noimp", "_occonly", "_navmesh")
+
+
+def nur_kollision(name: str) -> bool:
+    """True für Knoten, die Godot nicht als Mesh importiert (z. B. „Tuer_Kollision-convcolonly“)."""
+    return (name or "").lower().endswith(_NUR_KOLLISION)
+
+
 def _dreiecke_prim(j: dict, prim: dict) -> int:
     modus = prim.get("mode", 4)
     if "indices" in prim:
@@ -71,6 +81,16 @@ def _dreiecke_prim(j: dict, prim: dict) -> int:
     if modus in (5, 6):
         return max(n - 2, 0)
     return 0  # Punkte/Linien
+
+
+def _schraeg(m: list[float]) -> bool:
+    """True, wenn die 3x3-Drehung der Matrix keine reine Achsvertauschung/Spiegelung ist (Box der Ecken ungenau)."""
+    for c in range(3):
+        spalte = [abs(m[c * 4 + r]) for r in range(3)]
+        groesste = max(spalte)
+        if sum(1 for v in spalte if v > 1e-6 * max(groesste, 1e-12)) > 1:
+            return True
+    return False
 
 
 def info(pfad) -> dict:
@@ -88,7 +108,7 @@ def info(pfad) -> dict:
             return
         n = nodes[i]
         m = _mul(eltern, _matrix(n))
-        if "mesh" in n:
+        if "mesh" in n and not nur_kollision(n.get("name", "")):
             instanzen.append((n["mesh"], m))
         for kind in n.get("children", []):
             gehe(kind, m, tiefe + 1)
@@ -105,6 +125,8 @@ def info(pfad) -> dict:
         instanzen = [(i, ident) for i in range(len(meshes))]
 
     dreiecke = vertices = 0
+    surfaces = 0   # Godot: je Mesh-Instanz und Material eine Surface (= glTF-Primitive)
+    binaer: list = []   # BIN-Chunk, nur bei schräg gedrehten Knoten gelesen
     mn = [math.inf] * 3
     mx = [-math.inf] * 3
     for mesh_i, m in instanzen:
@@ -112,12 +134,26 @@ def info(pfad) -> dict:
             continue
         for prim in meshes[mesh_i].get("primitives", []):
             dreiecke += _dreiecke_prim(j, prim)
+            surfaces += 1
             pos = prim.get("attributes", {}).get("POSITION")
             if pos is None:
                 continue
             acc = j["accessors"][pos]
             vertices += acc["count"]
-            if "min" in acc and "max" in acc:
+            if _schraeg(m) and "bufferView" in acc:
+                # gedrehter Knoten (z. B. Arm in Ruhepose): Box der Eckpunkte wäre zu groß -> echte Punkte
+                if not binaer:
+                    from core.dienste import glb_geometrie
+                    binaer.append(glb_geometrie._chunks(Path(pfad))[1])
+                import numpy as np
+                from core.dienste import glb_geometrie
+                q = glb_geometrie._accessor(j, binaer[0], pos)[:, :3].astype(np.float64)
+                if len(q):
+                    w = q @ np.array(m, dtype=np.float64).reshape(4, 4)[:3, :3] + np.array(m[12:15], dtype=np.float64)
+                    for a in range(3):
+                        mn[a] = min(mn[a], float(w[:, a].min()))
+                        mx[a] = max(mx[a], float(w[:, a].max()))
+            elif "min" in acc and "max" in acc:
                 lo, hi = acc["min"], acc["max"]
                 for ix in (0, 1):
                     for iy in (0, 1):
@@ -131,6 +167,7 @@ def info(pfad) -> dict:
     materialien = [m.get("name", f"Material_{i}") for i, m in enumerate(j.get("materials", []))]
     return {
         "dreiecke": dreiecke,
+        "surfaces": surfaces,
         "vertices": vertices,
         "materialien": materialien,
         "bbox_min": [round(v, 6) for v in mn],

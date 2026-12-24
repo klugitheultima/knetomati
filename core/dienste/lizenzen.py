@@ -10,7 +10,8 @@ from core.dienste import _datei as d
 
 DINO = "DINOv3/Meta (Erzeugung)"
 # Reihenfolge = Auswahl im Import-Dialog
-ARTEN = ["eigen", "CC0", "CC-BY", "CC-BY-SA", "CC-BY-NC", "CC-BY-ND", "CC-BY-NC-SA", "CC-BY-NC-ND", DINO, "unklar"]
+PROJEKT = "von Projekt geliefert"
+ARTEN = ["eigen", PROJEKT, "CC0", "CC-BY", "CC-BY-SA", "CC-BY-NC", "CC-BY-ND", "CC-BY-NC-SA", "CC-BY-NC-ND", DINO, "unklar"]
 
 _NAMENSNENNUNG = "Namensnennung nötig: Urheber, Quelle und Lizenz kommen in die CREDITS.md."
 _SA = "Abgeleitete Werke müssen unter derselben Lizenz weitergegeben werden."
@@ -19,6 +20,8 @@ _ND = "Keine Veränderung erlaubt – Kneten, Skalieren und Anpassen ist eine Ve
 
 _INFO = {
     "eigen": ("ok", "Eigenes Werk", "Eigenes Werk – keine Einschränkung."),
+    PROJEKT: ("hinweis", "Vom Projekt geliefert", "Vom Projekt geliefert (Referenz des Auftraggebers) – die Rechte liegen "
+              "beim Projekt, Nutzung nur für dieses Projekt."),
     "CC0": ("ok", "CC0 – frei", "CC0: frei nutzbar, keine Pflichten."),
     "CC-BY": ("hinweis", "CC-BY – Namensnennung", "CC-BY: " + _NAMENSNENNUNG),
     "CC-BY-SA": ("hinweis", "CC-BY-SA – Namensnennung + gleiche Lizenz",
@@ -37,7 +40,8 @@ _INFO = {
     "unklar": ("warnung", "Lizenz unklar", "Die Lizenz ist unklar – bitte klären, bevor das Modell in einem Spiel landet."),
 }
 _RANG = {"ok": 0, "hinweis": 1, "warnung": 2}
-_ALIAS = {"cc-by": "CC-BY", "cc0": "CC0", "eigen": "eigen", "unbekannt": "unklar", "unklar": "unklar", "": "unklar"}
+_ALIAS = {"cc-by": "CC-BY", "cc0": "CC0", "eigen": "eigen", "unbekannt": "unklar", "unklar": "unklar", "": "unklar",
+          "projekt": PROJEKT, "vom projekt geliefert": PROJEKT}
 
 
 def normal(art) -> str:

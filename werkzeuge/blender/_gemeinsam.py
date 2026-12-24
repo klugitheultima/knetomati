@@ -131,6 +131,11 @@ def achsenziele(masse: list[dict], ausdehnung, standard_einheit: str = "m") -> d
         return w, w
 
     lang, kurz = (0, 1) if ausdehnung[0] >= ausdehnung[1] else (1, 0)
+    arten = {m.get("was") for m in masse or [] if m.get("wert") is not None}
+    if "laenge" in arten and "tiefe" in arten and "breite" not in arten:
+        lang = 0          # Länge + Tiefe: Länge ist die Breitenachse (X), sonst kämen beide auf dieselbe Achse
+    elif "laenge" in arten and "breite" in arten and "tiefe" not in arten:
+        lang = 1
     for m in masse or []:
         was = m.get("was")
         if m.get("wert") is None:
@@ -204,6 +209,13 @@ def braucht_drehung(masse: list[dict], ausdehnung, schwelle: float = 1.15) -> bo
             # Grundriss „wert × wert2“ = Breite (X) × Tiefe, z. B. Mauer 8 x 2.1
             w = in_meter(m["wert"], m.get("einheit") or "m")
             t = in_meter(m["wert2"], m.get("einheit") or "m")
+    # Länge zusammen mit Tiefe (oder Breite): Länge liegt auf der jeweils anderen Bodenachse
+    lg = next((in_meter(m["wert"], m.get("einheit") or "m") for m in masse or [] if m.get("was") == "laenge" and m.get("wert")), None)
+    if lg:
+        if t and not w:
+            w = lg
+        elif w and not t:
+            t = lg
     if not w or not t:
         return False
     x, y = ausdehnung[0], ausdehnung[1]
@@ -336,7 +348,7 @@ def normalen_nach_kantenwinkel(objs=None, grad: float = 35.0) -> str:
         bpy.context.view_layer.objects.active = o
     if hasattr(bpy.ops.object, "shade_smooth_by_angle"):
         bpy.ops.object.shade_smooth_by_angle(angle=math.radians(grad), keep_sharp_edges=False)
-        return "shade_smooth_by_angle"
+        return "shade_smooth_by_angle" + gewichtete_normalen(objs)
     bpy.ops.object.shade_smooth()   # Notnagel für sehr alte Versionen
     for o in objs:
         if hasattr(o.data, "use_auto_smooth"):
@@ -345,7 +357,27 @@ def normalen_nach_kantenwinkel(objs=None, grad: float = 35.0) -> str:
     return "auto_smooth"
 
 
-def exportieren(pfad: str, oben: str = "+Y") -> None:
+def gewichtete_normalen(objs) -> str:
+    """Normalen nach Flächengröße gewichten: große, fast ebene Flächen werden gleichmäßig hell statt
+    fleckiger Farbverläufe über schiefe Dreiecke (wichtig nach starkem Reduzieren). Scharfe Kanten bleiben."""
+    import bpy
+    ok = 0
+    for o in objs:
+        try:
+            bpy.context.view_layer.objects.active = o
+            m = o.modifiers.new("knet_gewichtet", "WEIGHTED_NORMAL")
+            m.keep_sharp = True
+            m.mode = "FACE_AREA"
+            bpy.ops.object.modifier_apply(modifier=m.name)
+            ok += 1
+        except Exception:   # noqa: BLE001 – ohne Gewichtung bleibt die normale Glättung
+            pass
+    return " + gewichtete Normalen" if ok else ""
+
+
+def exportieren(pfad: str, oben: str = "+Y", extras: bool = False) -> None:
+    """Nur Netze exportieren. extras=True nimmt Custom Properties mit (z. B. Material-extras „knetomati“ einer
+    Version mit Materialplätzen, die sonst beim Reduzieren verloren gingen)."""
     import bpy
     bpy.ops.object.select_all(action="DESELECT")
     for o in netze():
@@ -357,6 +389,8 @@ def exportieren(pfad: str, oben: str = "+Y") -> None:
         kw["export_normals"] = True   # harte Kanten (aufgetrennte Normalen) mitnehmen
     if "export_vertex_color" in eigenschaften:
         kw["export_vertex_color"] = "ACTIVE"   # Vertexfarben (TRELLIS) immer mitnehmen
+    if extras and "export_extras" in eigenschaften:
+        kw["export_extras"] = True
     bpy.ops.export_scene.gltf(**kw)
 
 
