@@ -1300,6 +1300,8 @@ import bausteine_strecke; bausteine_strecke.registrieren(sys.modules[__name__]) 
 import bausteine_fahrzeug; bausteine_fahrzeug.registrieren(sys.modules[__name__])  # rad, leuchte, fuge, sticker_flaeche, kette (BG4)
 import bausteine_bau; bausteine_bau.registrieren(sys.modules[__name__])  # behaelter, mauerfeld (Bauwerke)
 import bausteine_gehaeuse; bausteine_gehaeuse.registrieren(sys.modules[__name__])  # schaltschrank (Gehäuse)
+import bausteine_kisten; bausteine_kisten.registrieren(sys.modules[__name__])  # kiste, palette, gitterbox, sackpalette
+import bausteine_bahn; bausteine_bahn.registrieren(sys.modules[__name__])  # radsatz, drehgestell, mittelpufferkupplung, untergestell (Bahn)
 
 if __name__ == "__main__":
     try:

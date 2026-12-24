@@ -47,7 +47,20 @@ const vergleich = { art: 'aus', teil: 0.5, namen: ['', ''] };   // art: aus | ne
 // sind für die Engine da, nicht zum Anschauen: ausblenden, sonst wirkt das Modell wie ein grober Klotz.
 const istKollision = o => /-(conv)?col(only)?$/i.test(o.name || '') || /_Kollision/i.test(o.name || '')
   || !!(o.userData && o.userData.knetomati && o.userData.knetomati.kollision_fuer);
+// Knoten mit KHR_node_visibility.visible = false (z. B. getrennt schaltbare Zerstört-Fassung) bleiben verborgen und
+// zählen wie Kollisionskörper nicht zu Hüllkasten, Dreiecken und Treffern; die Kollisions-Taste blendet sie nicht ein.
+const istAusgeblendet = o => {
+  const e = o.userData && o.userData.gltfExtensions && o.userData.gltfExtensions.KHR_node_visibility;
+  return !!(e && e.visible === false);
+};
+function ausgeblendeteMarkieren(obj) {
+  const liste = [];
+  obj.traverse(o => { if (istAusgeblendet(o)) liste.push(o); });
+  liste.forEach(k => { k.visible = false; k.traverse(o => { o.userData.istKollision = true; o.userData.ausgeblendet = true; }); });
+  return liste.length;
+}
 function kollisionMarkieren(obj) {
+  ausgeblendeteMarkieren(obj);
   const kollision = [];
   obj.traverse(o => { if (istKollision(o)) kollision.push(o); });
   kollision.forEach(k => k.traverse(o => {                    // auch Kinder eines Kollisionsknotens zählen dazu

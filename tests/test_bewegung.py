@@ -275,3 +275,46 @@ def test_clip_pruefen_untereinander(tmp_path):
     frei = gelenke.clip_pruefen(_zwei_klappen(tmp_path / "f.glb", kreuzen=False), "Klappen", schritte=8,
                                 untereinander=True)
     assert frei["frei"] and frei["untereinander"]["bilder_mit_schnitt"] == 0 and frei["untereinander"]["paare"] == []
+
+
+def test_clip_pruefen_untereinander_starr(tmp_path):
+    """Zwei Geschwister unter einem bewegten Elternteil stecken in Ruhe ineinander und bewegen sich gleich:
+    keine neue Berührung möglich -> „starr“, nicht als Schnitt gezählt. Ein zweites Teil fährt hindurch -> Schnitt."""
+    from core.dienste import gelenke
+    b = demo_glb._Bau()
+    meshes = [b.kasten((-0.5, 0, -0.5), (0.5, 0.2, 0.5)), b.kasten((-0.2, 0.2, -0.2), (0.2, 0.6, 0.2)),
+              b.kasten((-0.1, 0.5, -0.1), (0.3, 0.8, 0.1))]
+    nodes = [{"name": "Wagen", "mesh": 0, "children": [1, 2]},
+             {"name": "Ladung", "mesh": 1}, {"name": "Flecken", "mesh": 2},
+             {"name": "Ramme", "mesh": 1, "translation": [3, 0, 0]}]
+    t = b.daten("f", [0.0, 1.0], "SCALAR", 5126, True)
+    tw = b.daten("3f", [[0, 0, 0], [0, 0.3, 0]], "VEC3", 5126)
+    tr = b.daten("3f", [[3, 0, 0], [0, 0.4, 0]], "VEC3", 5126)
+    anim = [{"name": "Heben", "samplers": [{"input": t, "output": tw}, {"input": t, "output": tr}],
+             "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                          {"sampler": 1, "target": {"node": 3, "path": "translation"}}]}]
+    pfad = tmp_path / "s.glb"
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 3]}], "nodes": nodes, "meshes": meshes,
+                       "animations": anim})
+    u = gelenke.clip_pruefen(pfad, "Heben", schritte=8, untereinander=True)["untereinander"]
+    assert ["Flecken", "Ladung"] in u["starr"]
+    assert ["Flecken", "Ladung"] not in u["paare"]
+    assert any("Ramme" in p for p in u["paare"])
+
+
+def test_clip_pruefen_ohne_ausgeblendete_knoten(tmp_path):
+    """Ein per KHR_node_visibility ausgeblendeter Knoten (z. B. Zerstört-Fassung) wird nicht mitgemessen."""
+    from core.dienste import gelenke
+    b = demo_glb._Bau()
+    meshes = [b.kasten((-0.5, 0, -0.5), (0.5, 1, 0.5))]
+    nodes = [{"name": "Kasten", "mesh": 0},
+             {"name": "Kasten_zerstoert", "mesh": 0, "extensions": {"KHR_node_visibility": {"visible": False}}}]
+    t = b.daten("f", [0.0, 1.0], "SCALAR", 5126, True)
+    tw = b.daten("3f", [[0, 0, 0], [0.2, 0, 0]], "VEC3", 5126)
+    anim = [{"name": "Ruck", "samplers": [{"input": t, "output": tw}],
+             "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}]
+    pfad = tmp_path / "v.glb"
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 1]}], "nodes": nodes, "meshes": meshes,
+                       "animations": anim, "extensionsUsed": ["KHR_node_visibility"]})
+    r = gelenke.clip_pruefen(pfad, "Ruck", schritte=4)
+    assert r["bilder_mit_schnitt"] == 0

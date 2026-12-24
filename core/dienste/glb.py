@@ -70,6 +70,14 @@ def nur_kollision(name: str) -> bool:
     return (name or "").lower().endswith(_NUR_KOLLISION)
 
 
+def ausgeblendet(knoten: dict) -> bool:
+    """True für Knoten mit ``KHR_node_visibility.visible = false`` (z. B. eine getrennt schaltbare Zerstört-Fassung).
+    Laut Erweiterung gilt das auch für alle Kinder; solche Knoten zählen nicht zur sichtbaren Geometrie."""
+    ext = (knoten or {}).get("extensions") or {}
+    sicht = ext.get("KHR_node_visibility")
+    return isinstance(sicht, dict) and sicht.get("visible", True) is False
+
+
 def _dreiecke_prim(j: dict, prim: dict) -> int:
     modus = prim.get("mode", 4)
     if "indices" in prim:
@@ -107,6 +115,8 @@ def info(pfad) -> dict:
         if tiefe > 64 or i >= len(nodes):
             return
         n = nodes[i]
+        if ausgeblendet(n):
+            return
         m = _mul(eltern, _matrix(n))
         if "mesh" in n and not nur_kollision(n.get("name", "")):
             instanzen.append((n["mesh"], m))

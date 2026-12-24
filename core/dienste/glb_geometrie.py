@@ -60,7 +60,7 @@ def _welt(j: dict) -> list[tuple[int, np.ndarray]]:
     out: list[tuple[int, list[float]]] = []
 
     def gehe(i, eltern, tiefe=0):
-        if tiefe > 64 or i >= len(nodes):
+        if tiefe > 64 or i >= len(nodes) or glb_info.ausgeblendet(nodes[i]):
             return
         m = glb_info._mul(eltern, glb_info._matrix(nodes[i]))
         if "mesh" in nodes[i]:

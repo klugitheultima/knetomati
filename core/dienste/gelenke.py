@@ -236,7 +236,9 @@ def clips(j: dict) -> list[dict]:
 # Gemeinsame Messung: bewegte Teile gegen ruhende, ohne Paare, die sich schon in der Grundstellung berühren
 
 def _netz_knoten(j: dict) -> list[int]:
-    """Sichtbare Mesh-Knoten (ohne Kollisionskörper, auch nicht deren Kinder)."""
+    """Sichtbare Mesh-Knoten (ohne Kollisionskörper und ohne per KHR_node_visibility ausgeblendete Knoten, jeweils
+    auch nicht deren Kinder)."""
+    from core.dienste import glb as glb_info
     nodes = j.get("nodes", [])
     eltern = _eltern(nodes)
     out = []
@@ -245,7 +247,7 @@ def _netz_knoten(j: dict) -> list[int]:
             continue
         k, koll = i, False
         while True:
-            if ist_kollision(nodes[k].get("name", ""), nodes[k].get("extras")):
+            if ist_kollision(nodes[k].get("name", ""), nodes[k].get("extras")) or glb_info.ausgeblendet(nodes[k]):
                 koll = True
                 break
             if k not in eltern:
@@ -483,7 +485,8 @@ def clip_pruefen(glb_pfad, clip: str, schritte: int = 24, luft: float = 0.0, gre
     schnittpaare, punkt, teil, bewegt}], kleinster_abstand_m, schlechteste_zeit_s, bilder_mit_schnitt, frei,
     betroffen, bewegte_teile, verbunden}; mit ``untereinander`` dazu je Bild ``untereinander`` ({abstand_m, schnitt,
     paare: [[teil, teil], …]}) und gesamt ``untereinander`` ({bilder_mit_schnitt, kleinster_abstand_m,
-    schlechteste_zeit_s, paare, verbunden}); ``frei`` gilt dann für beides."""
+    schlechteste_zeit_s, paare, verbunden, starr}); ``frei`` gilt dann für beides. Paare, die sich in jedem Bild
+    gleich bewegen (``starr``, z. B. Geschwister unter einem bewegten Elternteil), werden nicht gegeneinander gemessen."""
     mod = _Modell(glb_pfad)
     j, nodes = mod.j, mod.nodes
     if j.get("skins"):
@@ -579,7 +582,16 @@ def _untereinander(mod: _Modell, stand: list, alle_b: list[int], grenze: float) 
     ruhe = mod.teile(alle_b)
     verbunden = {(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:]
                  if haengen(a, b) and fl.abstand(ruhe[a], ruhe[b], 0.0)["schnitt"]}
-    paare = [(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:] if (a, b) not in verbunden]
+    # Starr gekoppelt: beide Teile bewegen sich in jedem Bild gleich (z. B. Geschwister unter einem bewegten
+    # Elternteil) – zwischen ihnen kann keine neue Berührung entstehen, daher nicht messen
+    def starr(a: str, b: str) -> bool:
+        ks = knoten_von[a] + knoten_von[b]
+        return all(np.allclose(mats[k], mats[ks[0]], atol=1e-7) for _t, mats, _b in stand for k in ks[1:])
+
+    starr_paare = {(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:]
+                   if (a, b) not in verbunden and starr(a, b)}
+    paare = [(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:]
+             if (a, b) not in verbunden and (a, b) not in starr_paare]
     bilder, schlecht, alle_paare = [], (math.inf, None), set()
     for t, mats, _bewegt in stand:
         tris = mod.teile(alle_b, mats)
@@ -604,4 +616,5 @@ def _untereinander(mod: _Modell, stand: list, alle_b: list[int], grenze: float) 
             "kleinster_abstand_m": None if math.isinf(schlecht[0]) else schlecht[0],
             "schlechteste_zeit_s": None if schlecht[1] is None else round(schlecht[1], 4),
             "paare": [list(p) for p in sorted(alle_paare)],
-            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(verbunden)]}
+            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(verbunden)],
+            "starr": [list(p) for p in sorted(starr_paare)]}

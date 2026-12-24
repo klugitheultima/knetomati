@@ -111,3 +111,15 @@ def test_lieferung_schliesst_zurueckgegebenen_auftrag_ab(tmp_path):
     versionen.manifest_aendern(vp, status="abgenommen")
     lieferung.bereitstellen(pid, b, m, n)
     assert auftraege.lade(pid, a["id"])["status"] == "bereitgestellt"
+
+
+def test_lieferung_nimmt_detailstufen_mit(tmp_path):
+    pid, b, m, n, vp = _modell_mit_version(tmp_path, lizenz="eigen")
+    for name in ("modell_lod1.glb", "modell_jung.glb", "ki_vorlage_s42.glb"):
+        (vp / name).write_bytes((vp / "modell.glb").read_bytes())
+    versionen.manifest_aendern(vp, status="abgenommen")
+    ziel = lieferung.bereitstellen(pid, b, m, n)
+    assert (ziel / "modell_lod1.glb").is_file() and (ziel / "modell_jung.glb").is_file()
+    assert not (ziel / "ki_vorlage_s42.glb").exists()
+    summen = (ziel / "pruefsummen.sha256").read_text()
+    assert "modell_lod1.glb" in summen and "modell_jung.glb" in summen

@@ -21,7 +21,10 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
         shutil.rmtree(ziel)
     ziel.mkdir(parents=True)
     zeilen = []
-    for name in ("modell.glb", "manifest.json", "bericht.md"):
+    # Detailstufen und Varianten (modell_lod1.glb, modell_jung.glb …) gehören mit in die Lieferung,
+    # Arbeitsdateien wie KI-Rohformen nicht.
+    stufen = sorted(p.name for p in vd.glob("modell_*.glb") if p.is_file())
+    for name in ("modell.glb", *stufen, "manifest.json", "bericht.md"):
         if (vd / name).is_file():
             d.kopieren(vd / name, ziel / name)
             zeilen.append(f"{d.sha256_datei(ziel / name)}  {name}")
