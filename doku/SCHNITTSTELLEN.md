@@ -62,11 +62,17 @@ Schreiben immer atomar (tmp-Datei + `os.replace`).
 ### auftrag.json
 ```json
 {"id":"solarfeld","titel":"Solarfeld","projekt":"mein_spiel","bereich":"gebaeude","modell":"solarfeld",
- "status":"eingang|freigegeben|in_arbeit|abnahme|bereitgestellt|zurueck|verworfen",
+ "status":"eingang|freigegeben|in_arbeit|abnahme|bereitgestellt|zurueck|verworfen|zusammengefuehrt",
  "weg":"ki|skript|hand|fremd","absender":"timo|<session>","erstellt":"ISO","nacht":false,
  "masse":[{"was":"hoehe|laenge|breite|tiefe|grundriss","wert":8.0,"wert2":null,"einheit":"m|cm|mm","art":"genau|hoechstens|mindestens|bereich"}],
  "max_dreiecke":8000,"beschreibung":"…","anhaenge":["skizze.png"]}
 ```
+Status `zusammengefuehrt` (mit Feld `"zusammengefuehrt_in":"<id>"`): Der Auftrag lebt in einem neueren Auftrag desselben
+Modells weiter, z. B. wenn eine Abnahme zurückgenommen wird, während schon ein Folgeauftrag offen ist. Er zählt nicht als
+offen (`auftraege.OFFEN` = eingang, freigegeben, in_arbeit, zurueck, abnahme). Pro Modell ist höchstens ein offener
+Auftrag führend: `auftraege.fuehrender()` (der neueste offene). Verlaufseinträge mit `"hinweis":true` sind Notizen ohne
+Statuswechsel (`auftraege.hinweis_anhaengen()`); gleicher Status + gleicher Text innerhalb von 5 Minuten wird nicht doppelt
+eingetragen.
 `auftrag.md` wird aus dem JSON erzeugt (und umgekehrt: Wenn ein Mensch/KI nur eine .md mit Kopfzeilen ablegt, liest
 `auftraege.einlesen()` sie und erzeugt das JSON).
 

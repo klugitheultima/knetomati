@@ -22,7 +22,7 @@ def masse_des_modells(kontext) -> tuple[list[dict], str]:
     masse, auftrag = [], ""
     if kontext.projekt:
         for a in reversed(kern.wert("auftraege.liste", kontext.projekt, standard=[])):
-            if a.get("modell") == kontext.modell and a.get("status") not in ("verworfen", "bereitgestellt"):
+            if a.get("modell") == kontext.modell and a.get("status") not in ("verworfen", "bereitgestellt", "zusammengefuehrt"):
                 masse, auftrag = a.get("masse", []), a.get("id", "")
                 break
     if not masse and kontext.modell:

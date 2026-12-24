@@ -67,6 +67,8 @@ STATUS = {
     "fertig":    {"farbe": "#3fe6a4", "symbol": "✓", "text": "fertig"},
     "fehler":    {"farbe": "#ff4d6d", "symbol": "⚠", "text": "Fehler"},
     "aus":       {"farbe": "#9a91c4", "symbol": "○", "text": "verworfen"},
+    # Auftrag lebt in einem neueren Auftrag desselben Modells weiter (zählt nicht als offen, wartet auf niemanden)
+    "zusammen":  {"farbe": "#8fb3d9", "symbol": "⇢", "text": "zusammengeführt"},
 }
 # Ältere Schnittstelle (Projektbaum, Entscheiden): Status -> Farbe
 STATUS_FARBEN = {k: v["farbe"] for k, v in STATUS.items()}
@@ -299,7 +301,7 @@ def status_art(status: str) -> str:
         "in_arbeit": "arbeit", "arbeit": "arbeit", "laeuft": "arbeit", "wartend": "arbeit",
         "zurueck": "zurueck", "abnahme": "abnahme",
         "abgenommen": "fertig", "bereitgestellt": "fertig", "fertig": "fertig",
-        "fehler": "fehler", "verworfen": "aus", "abgebrochen": "aus",
+        "fehler": "fehler", "verworfen": "aus", "abgebrochen": "aus", "zusammengefuehrt": "zusammen",
     }.get(s, "neu")
 
 
@@ -310,6 +312,7 @@ def status_klasse(status: str) -> tuple[str, str]:
         "neu": "neu", "eingang": "neu", "freigegeben": "freigegeben", "in_arbeit": "in Arbeit", "arbeit": "in Arbeit",
         "abnahme": "Abnahme", "zurueck": "zurück", "abgenommen": "fertig", "bereitgestellt": "fertig", "fertig": "fertig",
         "uebernommen": "übernommen", "verworfen": "verworfen", "vorbereitet": "vorbereitet",
+        "zusammengefuehrt": "zusammengeführt",
     }
     return tabelle.get(s, s or "–"), STATUS[status_art(s)]["farbe"]
 

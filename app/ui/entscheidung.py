@@ -179,11 +179,24 @@ def _ohne_stelle(m: dict) -> str:
     return "(allgemein, ohne Stelle) " if ist_allgemein(m) else ""
 
 
+def _ohne_wiederholung(frei: str, teile: list[str]) -> str:
+    """Freie Anmerkung ohne das, was die Markierungen schon sagen. Nach „KI beauftragen“ steht der ganze Wunschtext
+    (Markierungen + Anmerkung) in der Anmerkung der Version; ein zweites Abschicken ergab sonst „X; X“."""
+    if not frei or not teile:
+        return frei
+    vorne = "; ".join(teile)
+    if frei == vorne or frei in teile:
+        return ""
+    if frei.startswith(vorne + ";"):
+        return frei[len(vorne) + 1:].strip()
+    return frei
+
+
 def wunsch_text(vd: Path | None, frei: str | None = None, marken: list | None = None) -> str:
     """„1) [Oberfläche & Farbe] Klinge matter; …“ – die Art steht nur davor, wenn sie angegeben ist (alte Markierungen: ohne)."""
     offen = [m for m in (marken if marken is not None else offene_markierungen(vd)) if not m.get("erledigt")]
     teile = [f"{m['nr']}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m['text']}" for m in offen]
-    frei = anmerkung(vd) if frei is None else frei.strip()
+    frei = _ohne_wiederholung(anmerkung(vd) if frei is None else frei.strip(), teile)
     if frei:
         teile.append(frei)
     return "; ".join(teile)
@@ -241,11 +254,24 @@ def anmerkungs_chip(anzahl: int) -> str:
     return "" if not anzahl else ("1 Anmerkung offen" if anzahl == 1 else f"{anzahl} Anmerkungen offen")
 
 
-def auftrag_zum_modell(k):
-    """Neuester nicht verworfener Auftrag zu diesem Modell."""
-    if not k.projekt:
+def auftrag_der_version(k) -> str | None:
+    """ID des Auftrags, der die gewählte Version gebaut hat (Manifest bzw. Verlauf), sonst None."""
+    if not k.projekt or k.version is None:
         return None
-    for a in reversed(kern.wert("auftraege.liste", k.projekt, standard=[])):
+    vd = k.version_dir()
+    man = kern.wert("versionen.manifest_lesen", vd, standard={}) if vd is not None else {}
+    return kern.wert("auftraege.auftrag_der_version", k.projekt, k.modell, k.version, man, standard=None)
+
+
+def auftrag_zum_modell(k):
+    """DER (führende) Auftrag zu diesem Modell: der neueste offene; ohne offenen der Auftrag der Version (zusammengeführte
+    werden bis zu dem verfolgt, in dem sie weiterleben), sonst der neueste nicht verworfene. Siehe auftraege.fuehrender."""
+    if not k.projekt or not k.modell:
+        return None
+    ok, a = kern.rufe("auftraege.fuehrender", k.projekt, k.bereich or None, k.modell, auftrag_der_version(k))
+    if ok:
+        return a
+    for a in reversed(kern.wert("auftraege.liste", k.projekt, standard=[])):   # älterer Kern
         if a.get("modell") == k.modell and a.get("status") != "verworfen":
             return a
     return None
@@ -354,7 +380,13 @@ def zuruecknehmen(k, bestaetigen, meld) -> bool:
         return False
     protokoll.log(f"Abnahme zurückgenommen {k.projekt}/{k.modell} v{k.version}")
     k.aktualisieren()
-    meld("Die Abnahme ist zurückgenommen – das Modell wartet wieder auf dein Urteil.", True)
+    neu = (w or {}).get("zusammengefuehrt_in") if isinstance(w, dict) else None
+    if neu:
+        t = (kern.wert("auftraege.lade", k.projekt, neu, standard={}) or {}).get("titel", neu)
+        meld(f"Die Abnahme ist zurückgenommen – v{k.version} wartet wieder auf dein Urteil. Wünsche dazu gehen in den "
+             f"Auftrag „{t}“; der frühere Auftrag ist dort zusammengeführt.", True)
+    else:
+        meld("Die Abnahme ist zurückgenommen – das Modell wartet wieder auf dein Urteil.", True)
     return True
 
 
@@ -401,6 +433,9 @@ def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
         if not ok_:                      # älterer Kern ohne „arten“: wenigstens den Text weitergeben
             kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "zurueck", (f"[{kurztext(arten)}] " if arten else "") + text)
         aid = a["id"]
+        # Andere Aufträge des Modells, die noch „wartet auf dich“ sagen, leben ab jetzt in diesem weiter
+        kern.rufe("auftraege.abnahmen_zusammenfuehren", k.projekt, k.bereich or None, k.modell, aid,
+                  f"Wünsche zu v{k.version} an die KI geschickt")
     else:
         mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={})
         ok, neu = kern.rufe("auftraege.anlegen", k.projekt, {
@@ -528,8 +563,17 @@ def neu_kneten(k, meld, text: str, arten=None) -> bool:
     ok = _neu_kneten(k, meld, text, arten)
     if ok:
         merke_weggeschickt(k)
+        _alte_abnahmen_zusammenfuehren(k)
         k.aktualisieren()
     return ok
+
+
+def _alte_abnahmen_zusammenfuehren(k):
+    """Nach dem Nachbessern: andere Aufträge des Modells, die noch auf „abnahme“ stehen, im führenden zusammenführen."""
+    a = auftrag_zum_modell(k)
+    if a:
+        kern.rufe("auftraege.abnahmen_zusammenfuehren", k.projekt, k.bereich or None, k.modell, a["id"],
+                  f"Nachbessern von v{k.version}")
 
 
 def _neu_kneten(k, meld, text: str, arten=None) -> bool:

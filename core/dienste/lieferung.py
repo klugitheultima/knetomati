@@ -39,8 +39,10 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "bereitgestellt"})
     for a in auftraege.liste(projekt_id):
         # Offene Aufträge des Modells mit abschließen – auch „zurueck“/„freigegeben“: Wer bereitstellt, ist fertig.
+        # Ausnahme: ein freigegebener Folgeauftrag, der erst NACH dieser Version angelegt wurde (z. B. „v3 mit …“) –
+        # den kann diese Version nicht erfüllen; er bleibt offen.
         if a.get("modell") == modell_id and a.get("bereich", bereich_id) in (bereich_id, "") \
-                and a.get("status") in OFFEN_BEI_LIEFERUNG:
+                and a.get("status") in OFFEN_BEI_LIEFERUNG and not _folgeauftrag(a, man):
             auftraege.status_setzen(projekt_id, a["id"], "bereitgestellt", f"Lieferung {ziel.name}")
     credits = projekte.projekt_pfad(projekt_id) / "CREDITS.md"
     lic = man.get("lizenz") or {}
@@ -64,18 +66,54 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
     return ziel
 
 
-def zuruecknehmen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> None:
-    """Macht eine Abnahme rückgängig: Version wieder „abnahme“, Lieferpaket weg, Auftrag wieder „abnahme“."""
+def _folgeauftrag(a: dict, man: dict) -> bool:
+    """Freigegebener Auftrag, der jünger ist als die Version (Erstellzeit)?"""
+    if a.get("status") != "freigegeben" or not man.get("erstellt"):
+        return False
+    return auftraege._alter(a)[0] > auftraege._alter({"erstellt": man["erstellt"]})[0]
+
+
+def _gelieferter_auftrag(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> dict | None:
+    """Der Auftrag, der mit dieser Lieferung abgeschlossen wurde: bevorzugt der, dessen Verlauf „Lieferung <modell>_v<n>“
+    nennt, sonst der zuletzt bereitgestellte des Modells."""
+    name = f"Lieferung {modell_id}_v{int(n)}"
+    bereit = [a for a in auftraege.des_modells(projekt_id, bereich_id, modell_id) if a.get("status") == "bereitgestellt"]
+    for a in reversed(bereit):
+        if (a.get("verlauf") or [{}])[-1].get("notiz") == name:
+            return a
+    return bereit[-1] if bereit else None
+
+
+def zuruecknehmen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> dict:
+    """Macht eine Abnahme rückgängig: Version wieder „abnahme“, Lieferpaket weg, Modell wieder „abnahme“.
+
+    Der mitgelieferte Auftrag geht wieder auf „abnahme“ – AUSSER es gibt für das Modell schon einen neueren offenen
+    Auftrag (z. B. einen Folgewunsch „v3 mit …“). Dann wird der alte nicht wiederbelebt, sondern in den neueren
+    zusammengeführt (Status „zusammengefuehrt“, Verlaufsnotiz in beiden), damit pro Modell nur EIN offener Auftrag
+    führend ist und nichts „wartet auf dich“ meldet, was im neueren Auftrag weitergeht.
+
+    Rückgabe {"auftrag": ID|None, "zusammengefuehrt_in": ID|None}."""
     vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
     versionen.manifest_aendern(vd, status="abnahme")
     ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
     if ziel.exists():
         shutil.rmtree(ziel)
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "abnahme"})
-    for a in reversed(auftraege.liste(projekt_id)):
-        if a.get("modell") == modell_id and a.get("status") == "bereitgestellt":
-            auftraege.status_setzen(projekt_id, a["id"], "abnahme", "Abnahme zurückgenommen")
-            break
+    a = _gelieferter_auftrag(projekt_id, bereich_id, modell_id, n)
+    if a is None:
+        return {"auftrag": None, "zusammengefuehrt_in": None}
+    neuere = [b for b in auftraege.des_modells(projekt_id, bereich_id, modell_id)
+              if b["id"] != a["id"] and b.get("status") in auftraege.OFFEN and auftraege._alter(b) > auftraege._alter(a)]
+    if not neuere:
+        auftraege.status_setzen(projekt_id, a["id"], "abnahme", "Abnahme zurückgenommen")
+        return {"auftrag": a["id"], "zusammengefuehrt_in": None}
+    b = neuere[-1]
+    auftraege.zusammenfuehren(
+        projekt_id, a["id"], b["id"],
+        f"Abnahme von v{int(n)} zurückgenommen – weiter in Auftrag {b.get('titel', b['id'])}",
+        f"Abnahme von v{int(n)} zurückgenommen: Der frühere Auftrag „{a.get('titel', a['id'])}“ ({a['id']}) "
+        f"ist hier zusammengeführt – v{int(n)} wartet wieder auf Timos Urteil, Wünsche dazu gehören in diesen Auftrag.")
+    return {"auftrag": a["id"], "zusammengefuehrt_in": b["id"]}
 
 
 def liste(projekt_id: str) -> list[dict]:

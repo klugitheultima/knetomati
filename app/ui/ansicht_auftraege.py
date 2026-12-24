@@ -32,7 +32,8 @@ SPALTEN = [
      "Fertig und abgenommen; liegt zum Abholen bereit bzw. bei Schnelltests: fertig gespeichert."),
 ]
 STATUS_NAME = {"eingang": "Eingang", "zurueck": "Bei der KI", "freigegeben": "Freigegeben", "in_arbeit": "In Arbeit",
-               "abnahme": "Wartet auf dich", "bereitgestellt": "Bereitgestellt", "verworfen": "Verworfen"}
+               "abnahme": "Wartet auf dich", "bereitgestellt": "Bereitgestellt", "verworfen": "Verworfen",
+               "zusammengefuehrt": "Zusammengeführt"}   # lebt in einem neueren Auftrag desselben Modells weiter (keine Spalte)
 # Wohin eine Karte von Hand gezogen werden darf (alles andere geht nur über die Knöpfe/das Programm).
 # „In Arbeit“ setzt nur das Programm; „Wartet auf dich“/„Bereitgestellt“ entstehen durch Kneten bzw. Abnehmen.
 ERLAUBT = {

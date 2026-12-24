@@ -84,7 +84,7 @@ def bild_klein(pfad, max_kante: int = 1024) -> bytes:
 
 def auftrag_freigeben(projekt: str, auftrag_id: str, einstellungen=None, anweisung=None) -> dict:
     a = auftraege.lade(projekt, auftrag_id)
-    if a["status"] in ("verworfen", "bereitgestellt"):
+    if a["status"] in ("verworfen", "bereitgestellt", "zusammengefuehrt"):
         raise ValueError(f"Auftrag im Status {a['status']} kann nicht freigegeben werden")
     if a.get("bereich") and a.get("modell") and (einstellungen is not None or anweisung is not None):
         try:
@@ -152,7 +152,8 @@ def version_bewerten(projekt: str, bereich: str, modell: str, version=None, auft
         version = vs[-1]
     vd = projekte.version_pfad(projekt, bereich, modell, version)
     if auftrag is None:
-        passend = [a for a in auftraege.liste(projekt) if a.get("modell") == modell and a["status"] != "verworfen"]
+        passend = [a for a in auftraege.liste(projekt) if a.get("modell") == modell
+                   and a["status"] not in ("verworfen", "zusammengefuehrt")]
         auftrag = passend[-1]["id"] if passend else None
     pl = versionen.pruefliste(projekt, auftrag, vd)
     try:

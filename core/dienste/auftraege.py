@@ -9,7 +9,13 @@ from pathlib import Path
 from core.dienste import _datei as d
 from core.dienste import projekte
 
-STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen")
+STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen", "zusammengefuehrt")
+# Offen = noch nicht abgeschlossen. Pro Modell soll höchstens EIN offener Auftrag führend sein (siehe ``fuehrender``).
+# „zusammengefuehrt“: Der Auftrag lebt in einem neueren Auftrag desselben Modells weiter (Feld „zusammengefuehrt_in“);
+# er zählt nicht mehr als offen und wartet auf niemanden.
+OFFEN = ("eingang", "freigegeben", "in_arbeit", "zurueck", "abnahme")
+# Gleicher Status + gleicher Text so kurz hintereinander = Doppelklick bzw. zweites Abschicken: kein zweiter Verlaufseintrag
+DOPPEL_SPERRE_S = 300
 WEGE = ("ki", "skript", "hand", "fremd")
 ARTEN = ("genau", "hoechstens", "mindestens", "bereich")
 # Was bei „Nachbessern“ geändert werden soll (Feld "arten" im Auftrag, im Verlauf und je Markierung)
@@ -85,7 +91,8 @@ def _md(a: dict) -> str:
          f"id: {a['id']}", f"projekt: {a.get('projekt', '')}", f"bereich: {a.get('bereich', '')}",
          f"modell: {a.get('modell', '')}", f"status: {a['status']}", f"weg: {a.get('weg', 'ki')}",
          f"absender: {a.get('absender', 'timo')}", f"erstellt: {a['erstellt']}",
-         f"nacht: {'ja' if a.get('nacht') else 'nein'}", "",
+         f"nacht: {'ja' if a.get('nacht') else 'nein'}",
+         *([f"zusammengefuehrt_in: {a['zusammengefuehrt_in']}"] if a.get("zusammengefuehrt_in") else []), "",
          "## Was", "", a.get("beschreibung", ""), "", "## Maße", ""]
     for m in a.get("masse", []):
         w = _zahl(m["wert"]) + (f"–{_zahl(m['wert2'])}" if m.get("wert2") is not None else "")
@@ -179,6 +186,8 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
         raise ValueError(f"Unbekannter Status: {status}")
     p = _finde(projekt_id, auftrag_id)
     a = d.json_lesen(p / "auftrag.json")
+    if _doppelt(a, status, notiz, arten):
+        return a
     a["status"] = status
     eintrag = {"zeit": d.jetzt(), "status": status, "notiz": notiz}
     if arten is not None:
@@ -190,6 +199,54 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
     a.setdefault("verlauf", []).append(eintrag)
     if notiz:
         a["notiz"] = notiz
+    return _speichern(p, a)
+
+
+def _teile_text(t: str) -> list[str]:
+    """Text in „; “-Abschnitte zerlegen, Wiederholungen weg (aus „X; X“ wird [X])."""
+    out: list[str] = []
+    for x in (t or "").split(";"):
+        x = " ".join(x.split())
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def _sekunden_her(iso: str) -> float | None:
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now(t.tzinfo) - t).total_seconds() if t.tzinfo else (datetime.now() - t).total_seconds()
+
+
+def _doppelt(a: dict, status: str, notiz: str, arten=None) -> bool:
+    """Ist das derselbe Eintrag wie der letzte im Verlauf (gleicher Status, gleicher Text – auch als „X; X“ –,
+    gleiche Arten) innerhalb von DOPPEL_SPERRE_S? Dann wäre ein neuer Eintrag ein Doppel."""
+    v = a.get("verlauf") or []
+    if not v or a.get("status") != status:
+        return False
+    e = v[-1]
+    if e.get("status") != status or e.get("hinweis") or _teile_text(e.get("notiz", "")) != _teile_text(notiz):
+        return False
+    if arten is not None and arten_normal(e.get("arten")) != arten_normal(arten):
+        return False
+    her = _sekunden_her(e.get("zeit", ""))
+    return her is not None and -5 <= her <= DOPPEL_SPERRE_S
+
+
+def hinweis_anhaengen(projekt_id: str, auftrag_id: str, notiz: str) -> dict:
+    """Verlaufseintrag OHNE Statuswechsel (``hinweis: true``, Status = aktueller Status). Das Feld „notiz“ des Auftrags
+    (z. B. Timos Wünsche) bleibt unverändert. Gleicher Hinweis kurz hintereinander wird nicht doppelt eingetragen."""
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    v = a.setdefault("verlauf", [])
+    if v and v[-1].get("hinweis") and v[-1].get("notiz") == notiz:
+        her = _sekunden_her(v[-1].get("zeit", ""))
+        if her is not None and her <= DOPPEL_SPERRE_S:
+            return a
+    v.append({"zeit": d.jetzt(), "status": a.get("status", ""), "notiz": notiz, "hinweis": True})
     return _speichern(p, a)
 
 
@@ -297,8 +354,6 @@ def einlesen(projekt_id: str) -> int:
 ANHANG_BILD = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 ANHANG_3D = {".glb", ".gltf"}
 ANHANG_TEXT = {".md", ".txt", ".json", ".toml", ".csv"}
-# Je früher in dieser Liste, desto eher gilt ein Auftrag als „der“ Auftrag eines Modells
-_AKTIV = ("in_arbeit", "freigegeben", "zurueck", "eingang", "abnahme", "bereitgestellt")
 
 
 def ordner(projekt_id: str, auftrag_id: str) -> Path:
@@ -337,13 +392,107 @@ def anhaenge(projekt_id: str, auftrag_id: str) -> list[dict]:
 
 
 def zum_modell(projekt_id: str, bereich_id: str, modell_id: str) -> dict | None:
-    """Der Auftrag, der zu einem Modell gehört: der laufende/offene zuerst, bei Gleichstand der neueste. Sonst None."""
-    passend = [a for a in liste(projekt_id) if a.get("bereich") == bereich_id and a.get("modell") == modell_id
-               and a.get("status") in _AKTIV]
-    if not passend:
+    """Der Auftrag, der zu einem Modell gehört (= ``fuehrender``): der neueste offene, sonst der neueste
+    bereitgestellte. Verworfene und zusammengeführte zählen nicht. Sonst None."""
+    return fuehrender(projekt_id, bereich_id, modell_id)
+
+
+# ---- Ein führender Auftrag pro Modell ---------------------------------------------------------------
+
+def _alter(a: dict):
+    """Sortierschlüssel „älter zuerst“: Erstellzeit, dann Ordner-/ID-Reihenfolge."""
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(a.get("erstellt") or "")
+        z = t.timestamp() if t.tzinfo else t.astimezone().timestamp()
+    except ValueError:
+        z = 0.0
+    return (z, a.get("id", ""))
+
+
+def des_modells(projekt_id: str, bereich_id: str | None, modell_id: str) -> list[dict]:
+    """Alle Aufträge eines Modells, älteste zuerst. Aufträge ohne Bereich zählen zu jedem Bereich."""
+    out = [a for a in liste(projekt_id) if a.get("modell") == modell_id
+           and (bereich_id is None or a.get("bereich", "") in (bereich_id, ""))]
+    out.sort(key=_alter)
+    return out
+
+
+def verfolgen(projekt_id: str, auftrag_id: str | None) -> dict | None:
+    """Lädt den Auftrag und folgt „zusammengefuehrt_in“ bis zum Auftrag, in dem er weiterlebt (None, wenn es ihn nicht gibt)."""
+    gesehen: set = set()
+    a = None
+    while auftrag_id and auftrag_id not in gesehen:
+        gesehen.add(auftrag_id)
+        try:
+            a = lade(projekt_id, auftrag_id)
+        except FileNotFoundError:
+            return a
+        if a.get("status") != "zusammengefuehrt":
+            return a
+        auftrag_id = a.get("zusammengefuehrt_in")
+    return a
+
+
+def auftrag_der_version(projekt_id: str, modell_id: str, n: int | None, manifest: dict | None = None) -> str | None:
+    """Welcher Auftrag hat Version ``n`` gebaut? Manifest-Feld „auftrag“, Eingabe „auftrag:<id>/…“ oder ein
+    Verlaufseintrag „Lieferung <modell>_v<n>“ bzw. „v<n> zur Abnahme bereit“. Sonst None."""
+    man = manifest or {}
+    if man.get("auftrag"):
+        return str(man["auftrag"])
+    for e in man.get("eingaben") or []:
+        if isinstance(e, str) and e.startswith("auftrag:"):
+            return e[len("auftrag:"):].split("/", 1)[0] or None
+    if n is None:
         return None
-    passend.sort(key=lambda a: (-_AKTIV.index(a.get("status")), a.get("erstellt", "")))
-    return passend[-1]
+    muster = re.compile(rf"(Lieferung {re.escape(modell_id)}_v{int(n)}\b|\bv{int(n)}\b.*zur Abnahme bereit)")
+    for a in reversed(des_modells(projekt_id, None, modell_id)):
+        if any(muster.search(e.get("notiz") or "") for e in a.get("verlauf") or []):
+            return a["id"]
+    return None
+
+
+def fuehrender(projekt_id: str, bereich_id: str | None, modell_id: str, auftrag_id: str | None = None) -> dict | None:
+    """DER Auftrag eines Modells: der neueste offene (Status in OFFEN). Gibt es keinen offenen, der Auftrag
+    ``auftrag_id`` (z. B. der, der die Version gebaut hat – zusammengeführte werden verfolgt), sonst der neueste
+    nicht verworfene/zusammengeführte. None, wenn es keinen gibt."""
+    alle = des_modells(projekt_id, bereich_id, modell_id)
+    offen = [a for a in alle if a.get("status") in OFFEN]
+    if offen:
+        return offen[-1]
+    if auftrag_id:
+        a = verfolgen(projekt_id, auftrag_id)
+        if a and a.get("status") not in ("verworfen", "zusammengefuehrt"):
+            return a
+    rest = [a for a in alle if a.get("status") not in ("verworfen", "zusammengefuehrt")]
+    return rest[-1] if rest else None
+
+
+def zusammenfuehren(projekt_id: str, alt_id: str, neu_id: str, notiz: str, hinweis_neu: str | None = None) -> dict:
+    """Auftrag ``alt_id`` lebt in ``neu_id`` weiter: Status „zusammengefuehrt“, Feld „zusammengefuehrt_in“, Verlaufsnotiz.
+    Der neue Auftrag bekommt einen Hinweis im Verlauf (Status bleibt). Gibt den alten Auftrag zurück."""
+    if alt_id == neu_id:
+        raise ValueError("Ein Auftrag kann nicht mit sich selbst zusammengeführt werden")
+    lade(projekt_id, neu_id)                    # gibt es das Ziel? sonst FileNotFoundError, bevor etwas geändert ist
+    a = status_setzen(projekt_id, alt_id, "zusammengefuehrt", notiz)
+    a = aendern(projekt_id, alt_id, zusammengefuehrt_in=neu_id)
+    hinweis_anhaengen(projekt_id, neu_id, hinweis_neu or f"Auftrag „{a.get('titel', alt_id)}“ ({alt_id}) ist hier zusammengeführt.")
+    return a
+
+
+def abnahmen_zusammenfuehren(projekt_id: str, bereich_id: str | None, modell_id: str, fuehrend_id: str, anlass: str) -> list[str]:
+    """Alle ANDEREN Aufträge des Modells, die noch auf „abnahme“ stehen, in ``fuehrend_id`` zusammenführen – sonst meldet
+    einer „wartet auf dich“, obwohl die Arbeit im führenden Auftrag weitergeht. Gibt ihre IDs zurück."""
+    try:
+        ziel = lade(projekt_id, fuehrend_id)
+    except FileNotFoundError:
+        return []
+    out = []
+    for a in des_modells(projekt_id, bereich_id, modell_id):
+        if a["id"] != fuehrend_id and a.get("status") == "abnahme":
+            zusammenfuehren(projekt_id, a["id"], fuehrend_id, f"{anlass} – weiter in Auftrag {ziel.get('titel', fuehrend_id)}")
+            out.append(a["id"])
+    return out
 
 
 # ---- Wer arbeitet gerade daran? (KI-Sitzungen, die per Skript bauen) ---------------------------------------
@@ -377,7 +526,7 @@ def bearbeitung_beenden(projekt_id: str, auftrag_id: str) -> dict:
     return _speichern(p, a)
 
 
-_FERTIG = ("abnahme", "bereitgestellt", "verworfen")
+_FERTIG = ("abnahme", "bereitgestellt", "verworfen", "zusammengefuehrt")
 
 
 def ki_bearbeitung(auftrag: dict | None, sperren: list[dict] | None = None) -> dict:
