@@ -21,13 +21,24 @@ from app.ui.anhaenge import AnhangGalerie, AnhangKacheln
 from app.ui import anhaenge as anhang_ui
 from app.ui.bildcanvas import BildCanvas
 from app.ui.bildleiste import ANSICHTEN, Bildleiste, pfade_aus
-from app.ui.dialoge import ImportDialog, ModellWahlDialog, UebergabeDialog
+from app.ui.dialoge import BildWarnDialog, ImportDialog, KiBauDialog, ModellWahlDialog, UebergabeDialog
 from app.ui.hovercard import karte
 from app.ui.jobanzeige import JobAnzeige
 from app.ui.panel_stil import Einklappbar
 
 BREITE_RECHTS = 316
 BILD = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+OFFEN = ("eingang", "zurueck")                      # Auftrag wartet noch auf die Freigabe
+
+
+def skript_rueckfrage(parent) -> bool:
+    """„Trotzdem aus Bild kneten …“ bei einem Skript-Auftrag: erst nachfragen (Standard: Nein)."""
+    from app.ui.entscheidung import frage
+    return frage(parent, "Trotzdem aus dem Bild kneten?",
+                 "Dieser Auftrag hat den Weg „Skript“: Eine KI-Sitzung soll ihn mit Blender bauen – nach Maßen, mit sauberen Teilen.\n\n"
+                 "Kneten macht aus einem einzigen Bild eine KI-Form. Das passt selten zu einem Skript-Auftrag, und aus "
+                 "Übersichtsbildern wird meist ein Klumpen.\n\nNormal ist: „🤖 Von KI bauen lassen“.",
+                 "Trotzdem kneten", "Abbrechen")
 
 
 class WerkstattAnsicht(QStackedWidget):
@@ -277,6 +288,8 @@ class _Werkbank(QWidget):
         self._frei_aktiv = False
         self._vor_frei: Path | None = None
         self._uebergabe_dialog = None
+        self._ki_bau_dialog = None
+        self._warn_dialog = None
         raster = QHBoxLayout(self)
         raster.setContentsMargins(0, 0, 0, 0)
         raster.setSpacing(10)
@@ -365,6 +378,20 @@ class _Werkbank(QWidget):
         self.ki_hinweis.layout().addWidget(self.ki_text, 1)
         self.ki_hinweis.hide()
         mitte.addWidget(self.ki_hinweis)
+        # Weg „Skript“: Hier wird nicht geknetet – eine KI-Sitzung baut. Ein Satz, was zu tun ist, und der Knopf dazu.
+        self.skript_leiste = rahmen("ki_hinweis", "h", 10, (14, 8, 10, 8))
+        self.skript_leiste.setObjectName("werkstatt_skript_leiste")
+        self.skript_leiste.layout().addWidget(label("🤖", "symbol_mittel"), 0, Qt.AlignTop)
+        self.skript_text = label("", "text", wort=True)
+        self.skript_text.setTextFormat(Qt.RichText)
+        self.skript_leiste.layout().addWidget(self.skript_text, 1)
+        self.b_skript_bauen = knopf("🤖 Von KI bauen lassen", "primaer", lambda: self.ki_bauen_lassen(),
+                                    ("Von KI bauen lassen", "Gibt den Auftrag frei und legt eine Übergabe-Notiz in die Zwischenablage. "
+                                     "Die fügst du in deine KI-Sitzung ein – sie baut das Modell mit Blender."))
+        self.b_skript_bauen.setObjectName("skript_bauen")
+        self.skript_leiste.layout().addWidget(self.b_skript_bauen, 0, Qt.AlignVCenter)
+        self.skript_leiste.hide()
+        mitte.addWidget(self.skript_leiste)
         # Vorschau eines Anhangs auf der Leinwand – noch nicht übernommen
         self.vorschau_leiste = rahmen("vorschau_leiste", "h", 10, (14, 8, 10, 8))
         self.vorschau_leiste.setObjectName("werkstatt_vorschau_leiste")
@@ -411,6 +438,21 @@ class _Werkbank(QWidget):
             bereit_knoepfe.addWidget(b_)
         self.bereit_leiste.hide()
         cs.insertWidget(2, self.bereit_leiste)
+        # Bildcheck: Übersicht/Collage statt eines einzelnen Objekts? Warnt nur, blockiert nie.
+        self.warn_leiste = rahmen("vorschau_leiste", "h", 10, (14, 8, 10, 8))
+        self.warn_leiste.setObjectName("werkstatt_bildwarnung")
+        self.warn_leiste.layout().addWidget(label("⚠", "symbol_mittel"), 0, Qt.AlignTop)
+        self.warn_text = label("", "text", wort=True)
+        self.warn_text.setTextFormat(Qt.RichText)
+        self.warn_leiste.layout().addWidget(self.warn_text, 1)
+        self.b_warn_zuschneiden = knopf("✂ Zuschneiden", "primaer", lambda: self.zuschneiden_oeffnen(),
+                                        ("Zuschneiden", "Öffnet das Zuschneiden-Werkzeug: Zieh einen Rahmen um ein einzelnes Objekt, "
+                                         "Enter schneidet zu. Das Original bleibt erhalten."))
+        self.b_warn_zuschneiden.setObjectName("bildwarnung_zuschneiden")
+        self.warn_leiste.layout().addWidget(self.b_warn_zuschneiden, 0, Qt.AlignVCenter)
+        self.warn_leiste.hide()
+        cs.insertWidget(3, self.warn_leiste)
+        self._warnung: dict | None = None           # Bildcheck des Bildes im Editor
         cs.addWidget(canvas_rahmen, 1)
         self.mitte_stapel = QStackedWidget()                          # 0: Leinwand · 1: Anhänge groß bzw. „Noch keine Version“
         self.mitte_stapel.addWidget(canvas_seite)
@@ -514,6 +556,14 @@ class _Werkbank(QWidget):
         self.gpu_text = label("GPU: Status wird gelesen …", wort=True)
         self.gpu.layout().addWidget(self.gpu_text)
         fl.addWidget(self.gpu)
+        self.b_ki_bauen = knopf("🤖 Von KI bauen lassen", "primaer", lambda: self.ki_bauen_lassen(),
+                                ("Von KI bauen lassen", "Weg „Skript“: Gibt den Auftrag frei und legt eine Übergabe-Notiz (Projekt, Auftrag, Pfad) "
+                                 "in die Zwischenablage. Füge sie in deine KI-Sitzung ein – sie baut das Modell mit Blender.", "",
+                                 "Hier wird nichts geknetet."))
+        eigenschaft(self.b_ki_bauen, gross="true")
+        self.b_ki_bauen.setObjectName("ki_bauen")
+        self.b_ki_bauen.hide()
+        fl.addWidget(self.b_ki_bauen)
         self.b_kneten = knopf("🖐 Jetzt kneten", "primaer", lambda: self._kneten_nach_diktat(self.b_kneten),
                               ("Jetzt kneten", "Die KI baut aus deinem Bild ein 3D-Modell – hier auf deinem Rechner, etwa 1–2 Minuten.", "",
                                "Die Grafikkarte gehört dabei ganz dem Kneten."))
@@ -524,6 +574,12 @@ class _Werkbank(QWidget):
         self.kneten_info.setObjectName("kneten_info")
         self.kneten_info.setTextFormat(Qt.RichText)
         fl.addWidget(self.kneten_info)
+        self.b_kneten_neben = knopf("Trotzdem aus Bild kneten …", klick=lambda: self._kneten_nach_diktat(self.b_kneten_neben),
+                                    tip=("Trotzdem aus Bild kneten", "Ein Skript-Auftrag soll eigentlich von einer KI-Sitzung gebaut werden. "
+                                         "Kneten macht aus einem Bild eine KI-Form – vorher kommt eine Rückfrage."))
+        self.b_kneten_neben.setObjectName("kneten_neben")
+        self.b_kneten_neben.hide()
+        fl.addWidget(self.b_kneten_neben)
         self.b_uebergabe = knopf("🤖 KI-Assistent beauftragen", klick=wache(self.beschr, self._uebergeben, lambda: self.b_uebergabe, leer_ok=True),
                                  tip=("KI-Assistent beauftragen", "Legt einen Auftrag an. Dein KI-Assistent (Claude Code / Codex) liest Wünsche und Markierungen, "
                                                                   "bearbeitet das Bild bei Bedarf und knetet dann. Du bekommst einen Satz zum Kopieren.",
@@ -728,7 +784,7 @@ class _Werkbank(QWidget):
         self.a_beschr.setFixedHeight(150)
         karte(self.a_beschr, "Beschreibung aus dem Auftrag", "Nur zum Lesen. Ändern geht unter „Aufträge“ → Bearbeiten.")
         k.layout().addWidget(self.a_beschr)
-        self.b_a_frei = knopf("▶ Freigeben", "primaer", self.auftrag_freigeben,
+        self.b_a_frei = knopf("▶ Freigeben", "primaer", lambda: self._freigeben_klick(),
                               ("Auftrag freigeben", "Gibt den Auftrag zum Kneten bzw. Bauen frei."))
         self.b_a_liste = knopf("📋 Zum Auftrag", klick=self._zum_auftrag,
                                tip=("Zum Auftrag", "Zeigt den Auftrag in der Auftragstafel."))
@@ -816,7 +872,7 @@ class _Werkbank(QWidget):
         self.leer_glb_zeile = zeile(self.b_leer_glb, self.b_leer_glb_nehmen, "|")
         l.addWidget(self.leer_glb_zeile)
         self.leer_s4 = schritt("④", "Auftrag freigeben", "")
-        self.b_leer_frei = knopf("▶ Auftrag freigeben", None, self.auftrag_freigeben)
+        self.b_leer_frei = knopf("▶ Auftrag freigeben", None, lambda: self._freigeben_klick())
         self.b_leer_frei.setObjectName("leer_freigeben")
         l.addWidget(self.b_leer_frei)
         return aussen
@@ -863,7 +919,8 @@ class _Werkbank(QWidget):
             w.setVisible(a is not None)
         darf = a is not None and a.get("status") in ("eingang", "zurueck")
         self.b_a_frei.setEnabled(darf)
-        self.b_a_frei.setVisible(darf)                    # schon freigegeben: kein grauer Knopf ohne Erklärung (Status steht darüber)
+        self.b_a_frei.setVisible(darf and not self._ist_skript())   # schon freigegeben: kein grauer Knopf (Status steht darüber);
+                                                                     # Skript: „Von KI bauen lassen“ steht oben und rechts
         self.b_a_entscheiden.setVisible(a is not None and a.get("status") == "abnahme")
         self.b_leer_frei.setEnabled(darf)
         # Anhänge links (kleine Liste) und groß in der Mitte (Galerie)
@@ -918,9 +975,9 @@ class _Werkbank(QWidget):
             w.setVisible(a is not None)
         if a is not None:
             if a.get("weg") == "skript":
-                self.leer_s4.setText("Weg „Skript“: Nach dem Freigeben baut dein KI-Assistent das Modell mit Blender "
-                                     "(sag ihm „Prüf den Auftrag …“). Das Programm startet das nicht selbst.")
-                self.b_leer_frei.setText("▶ Freigeben – bauen lassen")
+                self.leer_s4.setText("Weg „Skript“: Eine KI-Sitzung baut das Modell mit Blender. Der Knopf gibt frei und legt "
+                                     "die Übergabe-Notiz in die Zwischenablage. Das Programm knetet hier nichts.")
+                self.b_leer_frei.setText("🤖 Von KI bauen lassen")
             else:
                 self.leer_s4.setText("Freigegebene KI-Aufträge mit Bild knetet das Programm von selbst, sobald die Grafikkarte frei ist.")
                 self.b_leer_frei.setText("▶ Freigeben – kneten lassen")
@@ -953,9 +1010,15 @@ class _Werkbank(QWidget):
             nr = (f" · Bild {bilder.index(str(self._vorschau)) + 1} von {len(bilder)}"
                   if str(self._vorschau) in bilder and len(bilder) > 1 else "")
             weiter = "Anderes Bild: oben anklicken oder ← →. " if len(self.bildleiste.pfade()) > 1 else ""
-            self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b>{nr} – noch nicht übernommen.<br>"
-                                       f"<span style='font-size:13px'>{weiter}„Damit arbeiten“ oder ein Werkzeug "
-                                       "übernimmt es.</span>")
+            if self._ist_skript():                        # Skript: Anhänge sind Vorlagen für die KI – nichts zu übernehmen
+                self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b>{nr} – Vorlage für die KI-Sitzung.<br>"
+                                           f"<span style='font-size:13px'>{weiter}Übernehmen ist nicht nötig: Die KI sieht alle "
+                                           "Anhänge.</span>")
+            else:
+                self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b>{nr} – noch nicht übernommen.<br>"
+                                           f"<span style='font-size:13px'>{weiter}„Damit arbeiten“ oder ein Werkzeug "
+                                           "übernimmt es.</span>")
+        self.b_vorschau_nehmen.setVisible(not self._ist_skript())
         self.b_vorschau_alle.setVisible(len(anh) > 1)
         self.b_vorschau_alle.setText(f"🖼  Alle Anhänge ({len(anh)})")
         self.b_anhaenge.setVisible(bool(anh) and bild_da)
@@ -1004,6 +1067,17 @@ class _Werkbank(QWidget):
         # Bereit-Leiste: nur, wenn eine Eingabe im Editor steht (Vorschau hat ihre eigene Leiste)
         quelle = jetzt if (jetzt is not None and self._vorschau is None) else None
         baut = self._ki_baut()
+        skript = self._ist_skript()
+        # Bildcheck (Übersicht/Collage?) für das Bild im Editor – beim Weg „Skript“ erst, wenn doch geknetet werden soll
+        self._warnung = None
+        if jetzt is not None and seite == 0:
+            w = kern.wert("bildcheck.pruefen", str(jetzt), standard=None)
+            self._warnung = w if (w and w.get("warnen")) else None
+        warn = self._warnung is not None and not skript
+        if warn:
+            gruende = "Erkannt: " + " · ".join(g.get("kurz") or g["text"] for g in self._warnung["gruende"])
+            self.warn_text.setText(f"<b>{self._warnung['text']}</b><br><span style='font-size:13px'>{gruende}</span>")
+        self.warn_leiste.setVisible(warn)
         zeigen = seite == 0 and quelle is not None
         if quelle is not None:
             ansicht = info.get(quelle.name, {}).get("ansicht", "")
@@ -1017,10 +1091,21 @@ class _Werkbank(QWidget):
             ist_haupt = haupt is not None and quelle == haupt
             self.b_haupt.setVisible(not ist_haupt)
             a = self._auftrag
-            frei = a is not None and a.get("status") in ("eingang", "zurueck")
+            frei = a is not None and a.get("status") in OFFEN
             self.b_bereit_ki.setText("▶ Freigeben" if frei else "🤖 An die KI geben")
             self.b_bereit_ki.setVisible(a is None or frei)
-            if not ist_haupt:
+            if skript:
+                # Weg „Skript“: nichts von „jetzt kneten“ – die Bilder sind Vorlagen für die KI-Sitzung
+                eigenschaft(self.bereit_leiste, rolle="vorschau_leiste")
+                self.bereit_symbol.setText("🖼")
+                self.bereit_text.setText(f"<b>Im Editor: {quelle.name}</b> – Vorlage für die KI-Sitzung.<br>"
+                                         "<span style='font-size:13px'>Die KI sieht alle Bilder. Sag ihr mit „Ansicht“, was ein Bild "
+                                         "zeigt (vorn, seitlich …).</span>")
+                self.b_bereit_kneten.hide()
+                self.b_bereit_ki.hide()
+                self.b_haupt.hide()
+                zeigen = zeigen and mehrere
+            elif not ist_haupt:
                 eigenschaft(self.bereit_leiste, rolle="vorschau_leiste")
                 self.bereit_symbol.setText("🖼")
                 self.bereit_text.setText(f"<b>Im Editor: {quelle.name}</b>"
@@ -1030,7 +1115,7 @@ class _Werkbank(QWidget):
                 self.b_bereit_kneten.hide()
                 self.b_bereit_ki.hide()
             elif not self._versionen:
-                zeigen = zeigen and not baut             # „Wird gerade gebaut“ steht schon oben – keine zweite Aufforderung
+                zeigen = zeigen and not baut and not warn  # „Wird gebaut“ bzw. die Bildwarnung steht schon da – keine zweite Aufforderung
                 eigenschaft(self.bereit_leiste, rolle="bereit_leiste")
                 self.bereit_symbol.setText("✅")
                 wie = ("„Freigeben“: dein KI-Assistent baut es. „Jetzt kneten“: die KI knetet es hier aus dem Bild (1–3 Min.)."
@@ -1058,6 +1143,17 @@ class _Werkbank(QWidget):
         else:
             self.kneten_info.setText("Erst ein Bild hineinziehen oder links eins wählen.")
         self.b_kneten.setEnabled(haupt is not None or jetzt is not None)
+        self.b_kneten_neben.setEnabled(self.b_kneten.isEnabled())
+        a = self._auftrag
+        bauen = skript and a.get("status") in (*OFFEN, "freigegeben", "in_arbeit")
+        self.b_ki_bauen.setVisible(bauen)
+        self.b_ki_bauen.setText("🤖 Von KI bauen lassen" if (skript and a.get("status") in OFFEN) else "📋 Übergabe-Notiz kopieren")
+        self.b_kneten.setVisible(not skript)
+        self.b_kneten_neben.setVisible(skript)
+        self.b_uebergabe.setVisible(not skript)            # „KI-Assistent beauftragen“ ist beim Skript-Weg dasselbe wie oben
+        if skript:
+            self.kneten_info.setText("Diesen Auftrag baut eine KI-Sitzung mit Blender. Kneten aus dem Bild nur, wenn du es "
+                                     "wirklich willst.")
 
     def _uebernommen_map(self) -> dict[str, Path]:
         """Anhang-Pfad → Quelle im Modell, für alle schon übernommenen Anhänge.
@@ -1266,6 +1362,7 @@ class _Werkbank(QWidget):
                     f"{genauer} Das fertige Modell erscheint unter „Entscheiden“. Schauen und Bilder vorbereiten geht trotzdem.</span>")
         self.ki_text.setText(text)
         self.ki_hinweis.setVisible(bool(text))
+        self._skript_leiste_neu(bool(text))
 
     @staticmethod
     def _menue_fuellen(b, eintraege: list[dict], aktion, symbol: str):
@@ -1324,6 +1421,87 @@ class _Werkbank(QWidget):
                 k.meldung.emit(f"„{p.name}“ ist übernommen{schon} – als weitere Ansicht. Geknetet wird weiter ★ {haupt.name}.")
         protokoll.log(f"Anhang übernommen: {p.name} -> {ziel.name}")
         return ziel
+
+    # ---------- Weg „Skript“: von einer KI-Sitzung bauen lassen ----------
+    def _ist_skript(self) -> bool:
+        a = self._auftrag
+        return a is not None and a.get("weg") == "skript"
+
+    def _freigeben_klick(self):
+        """„Freigeben“ in Auftragskarte bzw. Leerzustand: beim Skript-Weg heißt das „Von KI bauen lassen“."""
+        return self.ki_bauen_lassen() if self._ist_skript() else self.auftrag_freigeben()
+
+    def uebergabe_notiz(self) -> str:
+        """Der Text für die KI-Sitzung: Projekt, Auftrag-ID, Pfad und der Satz „Prüf den Auftrag … und bau ihn mit Blender“."""
+        k, a = self.kontext, self._auftrag
+        if a is None:
+            return ""
+        name = k.projekt_name()
+        ordner = kern.wert("auftraege.ordner", k.projekt, a["id"], standard="")
+        return "\n".join([
+            f"Prüf den Auftrag {a['id']} im Projekt {name} und bau ihn mit Blender.",
+            "",
+            f"Projekt: {name} ({k.projekt})",
+            f"Auftrag: {a['id']} – {a.get('titel', a['id'])}",
+            f"Pfad: {ordner}",
+            f"Modell: {a.get('bereich', '')}/{a.get('modell', '')}",
+            "Weg: Skript (Blender) – nicht aus dem Bild kneten. Die Anhänge sind Vorlagen.",
+            "Melde dich mit auftrag_bearbeitung an, solange du baust (dann zeigt die Werkstatt „Wird gebaut“).",
+        ])
+
+    def ki_bauen_lassen(self) -> bool:
+        """Hauptaktion beim Weg „Skript“: Auftrag freigeben und die Übergabe-Notiz in die Zwischenablage legen."""
+        k, a = self.kontext, self._auftrag
+        if a is None or not self._ist_skript():
+            return False
+        if self._speicher_timer.isActive():               # Wünsche und Markierungen nicht verlieren
+            self._speicher_timer.stop()
+            self._speichere_alles()
+        frisch = a.get("status") in OFFEN
+        if frisch:
+            ok, w = kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "freigegeben",
+                              "in der Werkstatt freigegeben – eine KI-Sitzung baut (Weg Skript)")
+            if not ok:
+                k.meldung.emit(str(w))
+                return False
+        notiz = self.uebergabe_notiz()
+        QGuiApplication.clipboard().setText(notiz)
+        k.meldung.emit(("Freigegeben. " if frisch else "") + "Die Übergabe-Notiz ist in der Zwischenablage – "
+                       "füge sie in deine KI-Sitzung ein (Strg+V).")
+        protokoll.log(f"Von KI bauen lassen: {k.projekt}/{a['id']}")
+        k.aktualisieren()
+        self._ki_bau_dialog = KiBauDialog(self.window(), notiz, frisch)
+        self._ki_bau_dialog.open()                         # nicht blockierend
+        return True
+
+    def _skript_leiste_neu(self, baut: bool):
+        """Kopf der Werkstatt beim Weg „Skript“: in einem Satz, was zu tun ist."""
+        a = self._auftrag
+        st = a.get("status") if a else ""
+        if not self._ist_skript() or baut or st not in (*OFFEN, "freigegeben"):
+            self.skript_leiste.hide()
+            return
+        if st in OFFEN:
+            self.skript_text.setText("<b>Diesen Auftrag baut eine KI mit Blender – hier wird nichts geknetet.</b><br>"
+                                     "<span style='font-size:13px'>Klick „Von KI bauen lassen“: Der Auftrag wird freigegeben und eine "
+                                     "Übergabe-Notiz kommt in die Zwischenablage. Die fügst du in deine KI-Sitzung ein.</span>")
+            self.b_skript_bauen.setText("🤖 Von KI bauen lassen")
+        else:
+            self.skript_text.setText("<b>Freigegeben – wartet auf deine KI-Sitzung.</b><br>"
+                                     "<span style='font-size:13px'>Gib ihr die Übergabe-Notiz (Strg+V). Sobald sie anfängt, steht hier "
+                                     "„Wird gerade gebaut“.</span>")
+            self.b_skript_bauen.setText("📋 Notiz kopieren")
+        self.skript_leiste.show()
+
+    def zuschneiden_oeffnen(self):
+        """Aus der Bildwarnung: direkt ins Zuschneiden-Werkzeug (eine Anhang-Vorschau wird dafür übernommen)."""
+        self._galerie_gewollt = False
+        if self.mitte_stapel.currentIndex() != 0:
+            self._mitte_zeigen()
+        if self._modus_name != "zuschneiden":
+            self._werkzeug_klick("zuschneiden")
+        self.canvas.setFocus()
+        return self._modus_name == "zuschneiden"
 
     def auftrag_freigeben(self):
         k, a = self.kontext, self._auftrag
@@ -1829,8 +2007,11 @@ class _Werkbank(QWidget):
         """Läuft noch ein Diktat in „Was soll entstehen?“, erst übertragen, dann kneten (Wunsch ist freiwillig)."""
         nach_diktat(self.beschr, self._kneten, knopf_, leer_ok=True)
 
-    def _kneten(self):
+    def _kneten(self, skript_ok: bool = False, bild_ok: bool = False):
+        """Kneten. Vorher: beim Weg „Skript“ nachfragen, dann der Bildcheck (warnt bei Übersichten, blockiert nicht)."""
         k = self.kontext
+        if self._ist_skript() and not skript_ok and not skript_rueckfrage(self.window()):
+            return
         if not self._vor_aktion():
             return
         haupt = self._hauptbild()
@@ -1845,6 +2026,11 @@ class _Werkbank(QWidget):
             bild = self._speichern() or bild
         if bild is None:
             return
+        if not bild_ok:
+            pruefung = kern.wert("bildcheck.pruefen", str(bild), standard=None)
+            if pruefung and pruefung.get("warnen"):
+                self._bild_warnen(pruefung)
+                return
         # Anweisung am Modell merken
         kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell,
                   {"beschreibung": self.beschr.toPlainText(), "anweisung": self.beschr.toPlainText(), "eingabe": bild.name})
@@ -1857,6 +2043,30 @@ class _Werkbank(QWidget):
         k.meldung.emit(meldung)
         if ok:
             k.schnell_modelle.add((k.projekt, k.modell))
+
+    def _bild_warnen(self, pruefung: dict):
+        """Bildcheck schlägt an: fragen (nicht blockierend) – Zuschneiden, von der KI bauen lassen oder trotzdem kneten."""
+        a = self._auftrag
+        if self._ist_skript():
+            mit_ki, ki_text = True, "🤖 Von KI bauen lassen"
+        else:
+            mit_ki, ki_text = (a is None or a.get("status") in OFFEN), "🤖 An die KI geben"
+        d = BildWarnDialog(self.window(), pruefung, mit_ki=mit_ki, ki_text=ki_text)
+        self._warn_dialog = d
+
+        def fertig(_=0):
+            if d.wahl == d.ZUSCHNEIDEN:
+                self.zuschneiden_oeffnen()
+            elif d.wahl == d.KI:
+                if self._ist_skript():
+                    self.ki_bauen_lassen()
+                else:
+                    self._bereit_ki()
+            elif d.wahl == d.KNETEN:
+                self._kneten(skript_ok=True, bild_ok=True)
+        d.finished.connect(fertig)
+        d.open()
+        return d
 
     def _uebergeben(self):
         """Vorbereiten abgeschlossen: Auftrag „Eingang“ für den KI-Assistenten anlegen (keine automatische Abholung)."""

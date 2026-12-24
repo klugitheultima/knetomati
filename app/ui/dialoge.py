@@ -521,3 +521,67 @@ class UebergabeDialog(_Dialog):
     def _kopieren(self):
         QGuiApplication.clipboard().setText(self.satz)
         self.b_kopieren.setText("✓ Kopiert")
+
+
+class KiBauDialog(_Dialog):
+    """Weg „Skript“: Auftrag ist freigegeben, die Übergabe-Notiz liegt schon in der Zwischenablage – was passiert jetzt?"""
+
+    def __init__(self, parent, notiz: str, frisch_freigegeben: bool = True):
+        super().__init__(parent, "🤖 Von KI bauen lassen", breite=600)
+        self.notiz = notiz
+        kopf = ("Der Auftrag ist freigegeben. " if frisch_freigegeben else "") + \
+            "Die Übergabe-Notiz liegt in der Zwischenablage."
+        self.l.addWidget(label(kopf, "h3", wort=True))
+        self.feld_notiz = QPlainTextEdit(notiz)
+        self.feld_notiz.setObjectName("ki_bau_notiz")
+        self.feld_notiz.setReadOnly(True)
+        self.feld_notiz.setFixedHeight(130)
+        self.l.addWidget(self.feld_notiz)
+        self.l.addWidget(label("So geht es weiter:", "abschnitt"))
+        self.text_weiter = label(
+            "①  Wechsle zu deiner KI-Sitzung (Claude Code oder Codex) und füge die Notiz ein (Strg+V).<br>"
+            "②  Die KI baut das Modell mit Blender. Sobald sie anfängt, zeigt die Werkstatt „Wird gerade gebaut“.<br>"
+            "③  Die fertige Version erscheint unter „Entscheiden“. Dort nimmst du sie ab – sonst musst du nichts tun.<br>"
+            "<span style='font-size:13px'>Das Programm knetet hier nichts: Ein Skript-Auftrag wird gebaut, nicht aus dem Bild geknetet.</span>",
+            "text", wort=True)
+        self.text_weiter.setTextFormat(Qt.RichText)
+        self.l.addWidget(self.text_weiter)
+        self.b_kopieren = knopf("📋 Noch mal kopieren", klick=self._kopieren)
+        self.l.addSpacing(6)
+        self.l.addWidget(zeile("|", self.b_kopieren, knopf("Verstanden", "primaer", self.accept)))
+
+    def _kopieren(self):
+        QGuiApplication.clipboard().setText(self.notiz)
+        self.b_kopieren.setText("✓ Kopiert")
+
+
+class BildWarnDialog(_Dialog):
+    """Vor dem Kneten: Das Bild sieht nicht nach einem einzelnen Objekt aus. Blockiert nicht – „Trotzdem kneten“ geht."""
+
+    ZUSCHNEIDEN, KI, KNETEN, ABBRECHEN = "zuschneiden", "ki", "kneten", "abbrechen"
+
+    def __init__(self, parent, pruefung: dict, mit_ki: bool = False, ki_text: str = "🤖 Von KI bauen lassen"):
+        super().__init__(parent, "⚠ Bild prüfen", breite=700)
+        self.wahl = self.ABBRECHEN
+        self.text = label(f"<b>{pruefung.get('text', '')}</b>", "text", wort=True)
+        self.text.setTextFormat(Qt.RichText)
+        self.text.setObjectName("bildwarn_text")
+        self.l.addWidget(self.text)
+        gruende = "".join(f"• {g['text']}<br>" for g in pruefung.get("gruende", []))
+        self.gruende = label(f"<b>{pruefung.get('datei', '')}</b><br>{gruende}", "dim", wort=True)
+        self.gruende.setTextFormat(Qt.RichText)
+        self.l.addWidget(self.gruende)
+        self.l.addWidget(label("Gute Eingabe: ein Objekt, ganz im Bild, ruhiger Hintergrund, keine Schrift.", "klein", wort=True))
+        self.b_zuschneiden = knopf("✂ Zuschneiden", "primaer", lambda: self._fertig(self.ZUSCHNEIDEN),
+                                   ("Zuschneiden", "Öffnet das Zuschneiden-Werkzeug: Zieh einen Rahmen um ein einzelnes Objekt."))
+        self.b_ki = knopf(ki_text, klick=lambda: self._fertig(self.KI))
+        self.b_ki.setVisible(mit_ki)
+        self.b_trotzdem = knopf("Trotzdem kneten", klick=lambda: self._fertig(self.KNETEN),
+                                tip=("Trotzdem kneten", "Knetet das Bild so, wie es ist. Bei Übersichten kommt meist ein unbrauchbarer Klumpen heraus."))
+        self.l.addSpacing(6)
+        self.l.addWidget(zeile("|", self.b_ki, self.b_zuschneiden))
+        self.l.addWidget(zeile(knopf("Abbrechen", klick=self.reject), "|", self.b_trotzdem))
+
+    def _fertig(self, wahl: str):
+        self.wahl = wahl
+        self.accept()

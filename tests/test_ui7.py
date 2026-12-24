@@ -137,7 +137,7 @@ def test_galerie_kachel_klick_zeigt_bild_im_editor(fenster, ws):
 
 
 def test_klick_in_eingaben_wechselt_und_zeigt_hauptbild(fenster, ws):
-    p, b, m, aid, ad = _drei(ws)
+    p, b, m, aid, ad = _drei(ws, weg="ki")                     # UI10: beim Weg „Skript“ gibt es kein „geknetet wird …“ mehr
     wb = _werkbank(fenster, p, aid)
     md = wb.kontext.modell_dir()
     wb.anhang_arbeiten(str(ad / "ansicht_vorn.png"))
@@ -275,12 +275,14 @@ def test_skript_mit_laufender_ki_arbeit(fenster, ws):
     p, b, m, aid, ad = _demo(ws, bilder=("foto.png",), glb=False, weg="skript")
     wb = _werkbank(fenster, p, aid)
     wb.vorschau_uebernehmen()
-    assert wb.bereit_leiste.isVisibleTo(wb) and not wb.ki_hinweis.isVisibleTo(wb)
+    # UI10: Skript-Auftrag – oben steht, was zu tun ist („Von KI bauen lassen“), keine grüne „Jetzt kneten“-Leiste
+    assert wb.skript_leiste.isVisibleTo(wb) and not wb.ki_hinweis.isVisibleTo(wb) and not wb.bereit_leiste.isVisibleTo(wb)
     auftraege.bearbeitung_setzen(p, aid, "Demo-Sitzung", bis=60)
     wb.kontext.aktualisieren()
     assert warte(lambda: wb.ki_hinweis.isVisibleTo(wb), 2)
     assert "Wird gerade gebaut – du musst nichts tun." in wb.ki_text.text()
     assert not wb.bereit_leiste.isVisibleTo(wb)                                                 # keine zweite Aufforderung
+    assert not wb.skript_leiste.isVisibleTo(wb)
     auftraege.bearbeitung_beenden(p, aid)
     wach = pfade.werkstatt() / "wach"
     wach.mkdir(parents=True, exist_ok=True)
@@ -296,8 +298,8 @@ def test_leer_ohne_bild_aber_mit_ki_arbeit(fenster, ws):
     wb = _werkbank(fenster, p, aid)
     assert wb.mitte_stapel.currentIndex() == 1
     assert wb.leer_titel.text() == "Wird gerade gebaut – du musst nichts tun."
-    assert not wb.bildleiste.isVisibleTo(wb) and not wb.b_kneten.isEnabled()
-    assert "Erst ein Bild" in wb.kneten_info.text()
+    assert not wb.bildleiste.isVisibleTo(wb) and not wb.b_kneten.isEnabled() and not wb.b_kneten_neben.isEnabled()
+    assert "KI-Sitzung mit Blender" in wb.kneten_info.text()                  # UI10: Skript – gebaut, nicht geknetet
 
 
 def test_entscheiden_knopf_bei_wartet_auf_dich(fenster, ws):

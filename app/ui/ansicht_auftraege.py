@@ -42,7 +42,10 @@ ERLAUBT = {
     "abnahme": ("zurueck",),            # = nachbessern lassen
     "bereitgestellt": ("abnahme",),     # = Abnahme zurücknehmen
 }
-WEG_TEXT = {"ki": "KI", "skript": "Skript", "hand": "Hand", "fremd": "Fremd"}
+WEG_TEXT = {"ki": "KI knetet", "skript": "🤖 KI baut", "hand": "Hand", "fremd": "Fremd"}
+# Weg „Skript“: Eine KI-Sitzung baut das Modell mit Blender – nicht aus dem Bild kneten
+SKRIPT_TIPP = ("Weg „Skript“: Diesen Auftrag baut eine KI-Sitzung mit Blender – nicht aus dem Bild kneten. "
+               "Doppelklick öffnet ihn in der Werkstatt, dort „🤖 Von KI bauen lassen“.")
 
 
 MD_CSS = """
@@ -54,7 +57,7 @@ code { color: #ffb066; font-family: "DejaVu Sans Mono"; }
 td { padding: 3px 14px 3px 0; }
 """
 
-WEG_LANG = {"ki": "KI (TRELLIS.2)", "skript": "Skript (Blender)", "hand": "von Hand", "fremd": "Fremd/Bestand"}
+WEG_LANG = {"ki": "KI (TRELLIS.2)", "skript": "🤖 KI baut (Blender-Skript)", "hand": "von Hand", "fremd": "Fremd/Bestand"}
 MASS_NAME = {"hoehe": "Höhe", "breite": "Breite", "tiefe": "Tiefe", "laenge": "Länge", "grundriss": "Grundriss"}
 BILD_ENDUNGEN = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
@@ -629,6 +632,9 @@ class AuftraegeAnsicht(QWidget):
         meta = QHBoxLayout()
         meta.setSpacing(6)
         m = label(WEG_TEXT.get(a.get("weg", ""), a.get("weg", "")), "etikett", art=a.get("weg", ""))
+        m.setObjectName("karte_weg")
+        if a.get("weg") == "skript":
+            m.setToolTip(SKRIPT_TIPP)
         meta.addWidget(m)
         absender = label(a.get("absender", ""), "klein")
         absender.setToolTip(f"Absender: {a.get('absender', '')}")
@@ -639,6 +645,10 @@ class AuftraegeAnsicht(QWidget):
             meta.addWidget(label("🌙 Nacht", "klein"))
         meta.addStretch(1)
         v.addLayout(meta)
+        if a.get("weg") == "skript" and st in ("eingang", "zurueck"):
+            tun = label("Nicht kneten – Doppelklick, dann „Von KI bauen lassen“", "klein", wort=True)
+            tun.setObjectName("karte_skript_hinweis")
+            v.addWidget(tun)
         if n is not None:
             hinweis = label(f"🧊 v{n} ansehen", "klein")
             hinweis.setToolTip("Doppelklick auf die Karte öffnet das Ergebnis")
@@ -655,6 +665,8 @@ class AuftraegeAnsicht(QWidget):
                     break
         for w in f.findChildren(QWidget):
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)      # Maus-Ereignisse gehören der Karte
+        if a.get("weg") == "skript":
+            f.setToolTip(SKRIPT_TIPP)                                   # Kinder lassen die Maus durch: Tipp an der Karte
         f.geklickt.connect(lambda a=a: self._waehle(a))
         f.doppelt.connect(lambda a=a: self._oeffnen(a))
         f.menue.connect(lambda pos, a=a: self._menue(a, pos))
