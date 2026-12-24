@@ -472,12 +472,18 @@ def _weltmatrizen(nodes, eltern, trs) -> dict[int, np.ndarray]:
     return out
 
 
-def clip_pruefen(glb_pfad, clip: str, schritte: int = 24, luft: float = 0.0, grenze: float = 0.3) -> dict:
+def clip_pruefen(glb_pfad, clip: str, schritte: int = 24, luft: float = 0.0, grenze: float = 0.3,
+                 untereinander: bool = False) -> dict:
     """Spielt einen Clip in ``schritte`` Bildern ab und misst je Bild die bewegten gegen die ruhenden Teile.
 
-    Paare, die sich schon in der Grundstellung schneiden, zählen nicht (Gelenkverbindung). Bewegte Teile werden nicht
-    gegeneinander gemessen. Rückgabe: {clip, dauer_s, bilder: [{zeit_s, abstand_m, schnitt, schnittpaare, punkt,
-    teil, bewegt}], kleinster_abstand_m, schlechteste_zeit_s, bilder_mit_schnitt, frei, betroffen, bewegte_teile, verbunden}."""
+    Paare, die sich schon in der Grundstellung schneiden, zählen nicht (Gelenkverbindung). Bewegte Teile werden nur
+    mit ``untereinander=True`` auch gegeneinander gemessen (z. B. Klappteile, die alle zugleich laufen); dabei zählt
+    ein Paar nur dann als Gelenkverbindung, wenn ein Teil am anderen hängt (Eltern/Kind im Knotenbaum) und beide sich
+    schon in der Grundstellung schneiden. Rückgabe: {clip, dauer_s, bilder: [{zeit_s, abstand_m, schnitt,
+    schnittpaare, punkt, teil, bewegt}], kleinster_abstand_m, schlechteste_zeit_s, bilder_mit_schnitt, frei,
+    betroffen, bewegte_teile, verbunden}; mit ``untereinander`` dazu je Bild ``untereinander`` ({abstand_m, schnitt,
+    paare: [[teil, teil], …]}) und gesamt ``untereinander`` ({bilder_mit_schnitt, kleinster_abstand_m,
+    schlechteste_zeit_s, paare, verbunden}); ``frei`` gilt dann für beides."""
     mod = _Modell(glb_pfad)
     j, nodes = mod.j, mod.nodes
     if j.get("skins"):
@@ -532,9 +538,70 @@ def clip_pruefen(glb_pfad, clip: str, schritte: int = 24, luft: float = 0.0, gre
         betroffen = _betroffen(mod.teile(bewegt, mats), mod.teile(ruhend, mats), ausnahmen, grenze, luft)
     mit_schnitt = sum(1 for z in bilder if z["schnitt"])
     kleinster = None if math.isinf(schlecht[0]) else schlecht[0]
-    return {"clip": clip, "dauer_s": round(dauer, 4), "bilder": bilder, "kleinster_abstand_m": kleinster,
-            "schlechteste_zeit_s": None if schlecht[1] is None else round(schlecht[1][0], 4),
-            "bilder_mit_schnitt": mit_schnitt, "luft_m": luft, "grenze_m": grenze,
-            "frei": mit_schnitt == 0 and (kleinster is None or kleinster >= luft), "betroffen": betroffen,
-            "bewegte_teile": sorted(mod.teile(alle_b)) if alle_b else [],
-            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)]}
+    frei = mit_schnitt == 0 and (kleinster is None or kleinster >= luft)
+    out = {"clip": clip, "dauer_s": round(dauer, 4), "bilder": bilder, "kleinster_abstand_m": kleinster,
+           "schlechteste_zeit_s": None if schlecht[1] is None else round(schlecht[1][0], 4),
+           "bilder_mit_schnitt": mit_schnitt, "luft_m": luft, "grenze_m": grenze,
+           "frei": frei, "betroffen": betroffen,
+           "bewegte_teile": sorted(mod.teile(alle_b)) if alle_b else [],
+           "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)]}
+    if untereinander:
+        u = _untereinander(mod, stand, alle_b, grenze)
+        for z, zu in zip(bilder, u["bilder"]):
+            z["untereinander"] = zu
+        del u["bilder"]
+        out["untereinander"] = u
+        out["frei"] = frei and u["bilder_mit_schnitt"] == 0 and (u["kleinster_abstand_m"] is None
+                                                                 or u["kleinster_abstand_m"] >= luft)
+    return out
+
+
+def _vorfahren(nodes, eltern, i) -> set[int]:
+    out = set()
+    while i in eltern and len(out) < 64:
+        i = eltern[i]
+        out.add(i)
+    return out
+
+
+def _untereinander(mod: _Modell, stand: list, alle_b: list[int], grenze: float) -> dict:
+    """Bewegte Teile paarweise je Bild messen (Hüllquader zuerst, dann Dreiecke)."""
+    name = {i: _teil_name(mod.nodes, i) for i in alle_b}
+    knoten_von: dict[str, list[int]] = {}
+    for i in alle_b:
+        knoten_von.setdefault(name[i], []).append(i)
+    teile = sorted(knoten_von)
+    vorfahren = {i: _vorfahren(mod.nodes, mod.eltern, i) for i in alle_b}
+
+    def haengen(a: str, b: str) -> bool:
+        return any(x in vorfahren[y] or y in vorfahren[x] for x in knoten_von[a] for y in knoten_von[b])
+
+    ruhe = mod.teile(alle_b)
+    verbunden = {(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:]
+                 if haengen(a, b) and fl.abstand(ruhe[a], ruhe[b], 0.0)["schnitt"]}
+    paare = [(a, b) for ai, a in enumerate(teile) for b in teile[ai + 1:] if (a, b) not in verbunden]
+    bilder, schlecht, alle_paare = [], (math.inf, None), set()
+    for t, mats, _bewegt in stand:
+        tris = mod.teile(alle_b, mats)
+        box = {k: (v.reshape(-1, 3).min(0), v.reshape(-1, 3).max(0)) for k, v in tris.items()}
+        best, schnitt, sp = math.inf, False, []
+        for a, b in paare:
+            (alo, ahi), (blo, bhi) = box[a], box[b]
+            if np.any(alo - grenze > bhi) or np.any(blo - grenze > ahi):
+                continue
+            r = fl.abstand(tris[a], tris[b], grenze)
+            if r["schnitt"]:
+                schnitt = True
+                sp.append([a, b])
+                alle_paare.add((a, b))
+                best = 0.0
+            elif r["abstand_m"] is not None:
+                best = min(best, r["abstand_m"])
+        bilder.append({"abstand_m": None if math.isinf(best) else best, "schnitt": schnitt, "paare": sp})
+        if best < schlecht[0]:
+            schlecht = (best, t)
+    return {"bilder": bilder, "bilder_mit_schnitt": sum(1 for z in bilder if z["schnitt"]),
+            "kleinster_abstand_m": None if math.isinf(schlecht[0]) else schlecht[0],
+            "schlechteste_zeit_s": None if schlecht[1] is None else round(schlecht[1], 4),
+            "paare": [list(p) for p in sorted(alle_paare)],
+            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(verbunden)]}

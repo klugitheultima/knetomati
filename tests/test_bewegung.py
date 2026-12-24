@@ -239,3 +239,39 @@ def test_geskinnte_figur_wird_gezeigt(tmp_path):
         f.close()
         f.deleteLater()
         warte(sek=0.2)
+
+
+def _zwei_klappen(pfad, kreuzen: bool):
+    """Zwei Klappen (A, B), beide im Clip bewegt, dazu Kind „A_Kind“, das in Ruhe in A steckt (Gelenkverbindung)."""
+    b = demo_glb._Bau()
+    meshes = [b.kasten((-0.5, 0, -0.05), (0.5, 1, 0.05)), b.kasten((-0.1, 0.9, -0.08), (0.1, 1.2, 0.08))]
+    nodes = [{"name": "A", "mesh": 0, "translation": [-1.5, 0, 0], "children": [2]},
+             {"name": "B", "mesh": 0, "translation": [1.5, 0, 0]},
+             {"name": "A_Kind", "mesh": 1}]
+    t = b.daten("f", [0.0, 1.0], "SCALAR", 5126, True)
+    ziel_a = [1.5, 0, 0] if kreuzen else [-1.5, 0, 0.5]
+    ta = b.daten("3f", [[-1.5, 0, 0], ziel_a], "VEC3", 5126)
+    tb = b.daten("3f", [[1.5, 0, 0], [1.5, 0.1, 0]], "VEC3", 5126)
+    anim = [{"name": "Klappen", "samplers": [{"input": t, "output": ta}, {"input": t, "output": tb}],
+             "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                          {"sampler": 1, "target": {"node": 1, "path": "translation"}}]}]
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 1]}], "nodes": nodes, "meshes": meshes, "animations": anim})
+    return pfad
+
+
+def test_clip_pruefen_untereinander(tmp_path):
+    from core.dienste import gelenke
+    glb = _zwei_klappen(tmp_path / "k.glb", kreuzen=True)
+    # ohne Option: bewegte Teile werden nicht gegeneinander gemessen, es gibt kein ruhendes Teil -> frei
+    alt = gelenke.clip_pruefen(glb, "Klappen", schritte=8)
+    assert alt["frei"] and "untereinander" not in alt
+    r = gelenke.clip_pruefen(glb, "Klappen", schritte=8, untereinander=True)
+    u = r["untereinander"]
+    assert not r["frei"] and u["bilder_mit_schnitt"] >= 1 and ["A", "B"] in u["paare"]
+    assert ["A_Kind", "B"] in u["paare"]                         # Kind läuft mit A durch B
+    assert u["verbunden"] == [{"teil": "A", "mit": "A_Kind"}]     # steckt in Ruhe in A: nicht gewertet
+    assert not r["bilder"][0]["untereinander"]["schnitt"] and r["bilder"][-1]["untereinander"]["schnitt"]
+    assert u["kleinster_abstand_m"] == 0.0 and 0.5 < u["schlechteste_zeit_s"] <= 1
+    frei = gelenke.clip_pruefen(_zwei_klappen(tmp_path / "f.glb", kreuzen=False), "Klappen", schritte=8,
+                                untereinander=True)
+    assert frei["frei"] and frei["untereinander"]["bilder_mit_schnitt"] == 0 and frei["untereinander"]["paare"] == []
