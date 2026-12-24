@@ -528,6 +528,10 @@ class Ansicht3D(QWidget):
         """Kollisionsboxen aus beilagen/zustaende.json als gelbes Drahtgitter (lokale Modellmeter); leer = aus."""
         self._js(f"viewer.kollisionsBoxen && viewer.kollisionsBoxen({json.dumps(list(boxen or []))})")
 
+    def grundriss_linien(self, linien: list | None):
+        """Grundriss-Overlay: Linienzüge aus grundriss.overlay_linien (Modellmeter) über das Modell zeichnen; leer = aus."""
+        self._js(f"viewer.grundrissLinien && viewer.grundrissLinien({json.dumps(list(linien or []))})")
+
     def bruch_farbig(self, an: bool):
         """Bruchstücke (extras.bruchstueck) je Stück in einer eigenen Farbe absetzen."""
         self._js(f"viewer.bruchFarbig && viewer.bruchFarbig({'true' if an else 'false'})")

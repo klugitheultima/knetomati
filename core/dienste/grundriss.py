@@ -751,6 +751,31 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
 _CACHE: dict = {}
 
 
+def _pruefen_version(vd: Path) -> dict:
+    """``pruefen`` für die Beilage einer Version, zwischengespeichert je (GLB, Beilage, Änderungszeit)."""
+    gp, mp = vd / "beilagen" / DATEI, vd / "modell.glb"
+    sg, sm = gp.stat(), mp.stat()
+    schluessel = (str(vd.resolve()), sg.st_mtime_ns, sg.st_size, sm.st_mtime_ns, sm.st_size)
+    if schluessel not in _CACHE:
+        if len(_CACHE) > 16:
+            _CACHE.clear()
+        _CACHE[schluessel] = pruefen(mp, gp)
+    return _CACHE[schluessel]
+
+
+def overlay_der_version(version_dir) -> dict | None:
+    """Overlay für den Prüfstand: ``{linien: overlay_linien(…), ok, fehler: Zahl roter Linienzüge}`` aus
+    ``beilagen/grundriss.json`` der Version, Fehler der Prüfung rot. None, wenn die Version keine Beilage hat."""
+    vd = Path(version_dir)
+    gp = vd / "beilagen" / DATEI
+    if not gp.is_file():
+        return None
+    daten = lesen(gp)
+    erg = _pruefen_version(vd) if (vd / "modell.glb").is_file() else None
+    linien = overlay_linien(daten, erg if erg and erg.get("geschosse") else None)
+    return {"linien": linien, "ok": (erg or {}).get("ok"), "fehler": sum(1 for x in linien if x.get("ok") is False)}
+
+
 def pruefpunkte(version_dir) -> list[dict]:
     """Einträge für ``versionen.pruefliste`` – leer, wenn die Version keine ``beilagen/grundriss.json`` hat.
     Ergebnis wird je (GLB, Beilage, Änderungszeit) zwischengespeichert, weil die Prüfliste oft neu gezeichnet wird."""
@@ -761,13 +786,7 @@ def pruefpunkte(version_dir) -> list[dict]:
     if not mp.is_file():
         return [_p("Grundriss", False, "beilagen/grundriss.json vorhanden, aber modell.glb fehlt")]
     try:
-        sg, sm = gp.stat(), mp.stat()
-        schluessel = (str(vd.resolve()), sg.st_mtime_ns, sg.st_size, sm.st_mtime_ns, sm.st_size)
-        if schluessel not in _CACHE:
-            if len(_CACHE) > 16:
-                _CACHE.clear()
-            _CACHE[schluessel] = pruefen(mp, gp)["punkte"]
-        return [dict(p) for p in _CACHE[schluessel]]
+        return [dict(p) for p in _pruefen_version(vd)["punkte"]]
     except json.JSONDecodeError as e:
         return [_p("Grundriss: Format", False, f"beilagen/grundriss.json ist kein gültiges JSON: {e}")]
     except Exception as e:  # noqa: BLE001

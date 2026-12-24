@@ -553,3 +553,62 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         f.close()
         f.deleteLater()
         warte(sek=0.2)
+
+
+def test_grundriss_overlay_im_pruefstand(tmp_path):
+    """Schalter „Grundriss zeigen“ nur mit beilagen/grundriss.json; die Linienzüge liegen über dem Modell, Fehler der
+    Grundriss-Prüfung (Kiste in der Tür) sind rot; ohne Prüfstand bzw. ausgeschaltet keine Linien."""
+    from tests.test_gui import warte
+    from tests.test_grundriss import haus, plan
+    from core.dienste import grundriss
+
+    def fabrik(p):
+        haus(p, kiste_in_tuer=True)
+        grundriss.schreiben(p.parent, plan())
+        return p
+    assert grundriss.overlay_der_version(tmp_path) is None                   # ohne Beilage: kein Overlay
+    f, vd = _fenster(tmp_path, fabrik, "Haus")
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps = s.ansicht, s.pruefstand
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15)
+        s.pruefstand_starten()
+        assert ps.grundriss_zeile.isVisibleTo(ps) and not ps.s_grundriss.isChecked()
+        ps.s_grundriss.setChecked(True)
+        info = lambda: _js(a3, "JSON.stringify(viewer.grundrissInfo())")      # noqa: E731
+        assert warte(lambda: info()["linien"] == 7, 8)                       # 4 Wände, Tür, Fenster, Raum
+        i = info()
+        assert i["arten"] == {"wand": 4, "oeffnung": 2, "raum": 1} and i["rot"] >= 1
+        assert "rot" in ps.grundriss_info.text()
+        rot = [x for x in grundriss.overlay_der_version(vd)["linien"] if x["ok"] is False]
+        assert any(x["art"] == "oeffnung" and x["name"] == "tuer" for x in rot)
+        assert all(x["farbe"] == grundriss.FARBEN["fehler"] for x in rot)
+        ps.s_grundriss.setChecked(False)
+        assert warte(lambda: info()["linien"] == 0, 3)
+        ps.s_grundriss.setChecked(True)
+        assert warte(lambda: info()["linien"] == 7, 3)
+        s.schublade.schliessen()                                              # Prüfstand zu: Linien weg
+        assert warte(lambda: info()["linien"] == 0, 3) and not ps.s_grundriss.isChecked()
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)
+
+
+def test_grundriss_schalter_nur_mit_beilage(tmp_path):
+    from tests.test_gui import warte
+    f, vd = _fenster(tmp_path, demo_glb.pruefstand)
+    try:
+        s = f.seiten["ansicht"]
+        s.pruefstand_starten()
+        assert not s.pruefstand.grundriss_zeile.isVisibleTo(s.pruefstand)
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)

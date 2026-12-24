@@ -142,6 +142,18 @@ class PruefstandPanel(QWidget):
         self.overlay_liste.setSpacing(6)
         self.a_ansicht.add(self.overlay_liste)
         l.addWidget(self.a_ansicht)
+        # Overlay „Grundriss zeigen“: nur, wenn die Version beilagen/grundriss.json hat (core/dienste/grundriss.py)
+        self.grundriss_zeile = rahmen("leer", "v", 4, (0, 0, 0, 0))
+        self.s_grundriss = Schalter("Grundriss zeigen")
+        self.s_grundriss.toggled.connect(lambda _an: self._grundriss_zeigen())
+        karte(self.s_grundriss, "Grundriss zeigen", "Zeichnet Wände, Öffnungen, Räume und Treppen aus "
+              "beilagen/grundriss.json als Linien über das Modell. Was die Grundriss-Prüfung bemängelt, ist rot.")
+        self.grundriss_zeile.layout().addWidget(self.s_grundriss)
+        self.grundriss_info = label("", "klein", wort=True)
+        self.grundriss_zeile.layout().addWidget(self.grundriss_info)
+        self.overlay_hinzu(self.grundriss_zeile)
+        self.grundriss_zeile.hide()
+        self._grundriss: dict | None = None
 
         # 1 Schadenszustände
         self.a_schaden = Abschnitt("", "Schadenszustände", "Klick auf einen Zustand blendet ihn im 3D ein. Objekte, die diesen "
@@ -224,6 +236,10 @@ class PruefstandPanel(QWidget):
         self.b_hier.setChecked(False)
         self.neu_box.hide()
         self.zustand = self.grund()
+        self.s_grundriss.blockSignals(True)
+        self.s_grundriss.setChecked(False)
+        self.s_grundriss.blockSignals(False)
+        self.ansicht.grundriss_linien([])
 
     def laden(self, glb, anwenden=True):
         from pathlib import Path
@@ -236,6 +252,13 @@ class PruefstandPanel(QWidget):
             if self.zustand not in self.namen():
                 self.zustand = self.grund()
             self._aufbauen()
+            self._grundriss = None
+            hat = self._grundriss_pfad() is not None
+            self.grundriss_zeile.setVisible(hat)
+            if not hat and self.s_grundriss.isChecked():
+                self.s_grundriss.blockSignals(True)
+                self.s_grundriss.setChecked(False)
+                self.s_grundriss.blockSignals(False)
         if self.aktiv and anwenden:
             self._an_viewer()
 
@@ -247,6 +270,33 @@ class PruefstandPanel(QWidget):
         self.ansicht.schaden_setzen(self.zustand, self._plan(self.zustand))
         self.ansicht.bruch_farbig(self.s_bruch.isChecked())
         self._boxen_zeigen()
+        self._grundriss_zeigen()
+
+    # ---------- Overlay: Grundriss ----------
+    def _grundriss_pfad(self):
+        if self.glb is None:
+            return None
+        p = self.glb.parent / "beilagen" / "grundriss.json"
+        return p if p.is_file() else None
+
+    def _grundriss_zeigen(self):
+        """Linien der Grundriss-Beilage über das Modell (Fehler der Prüfung rot) bzw. wieder ausblenden."""
+        if not (self.aktiv and self.s_grundriss.isChecked() and self._grundriss_pfad() is not None):
+            self.ansicht.grundriss_linien([])
+            if self._grundriss_pfad() is not None:
+                self.grundriss_info.setText("")
+            return
+        if self._grundriss is None:
+            ok, d = kern.rufe("grundriss.overlay_der_version", self.glb.parent)
+            self._grundriss = d if ok and d else {"linien": [], "fehler_text": str(d) if not ok else "keine Beilage"}
+        g = self._grundriss
+        self.ansicht.grundriss_linien(g.get("linien") or [])
+        if g.get("fehler_text"):
+            self.grundriss_info.setText(f"⚠ Grundriss nicht lesbar: {g['fehler_text']}")
+        else:
+            n, rot = len(g.get("linien") or []), int(g.get("fehler") or 0)
+            self.grundriss_info.setText(f"{n} Linienzüge" + (f" · {rot} rot (laut Prüfung fehlerhaft)" if rot else
+                                                             " · Prüfung ohne Fehler"))
 
     def _modell_geladen(self, _tri):
         if self.aktiv:

@@ -149,6 +149,9 @@ markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, pu
 # Viewer (app/ansicht3d/web): pruefstand.js schadenSetzen(z, plan) · ego.js egoStart/egoStopp/egoSetzen(pos, ziel)/
 #   egoInfo – Ego-Kamera 1,7 m, WASD/Pfeile 1,5 m/s (Umschalt ×3), Esc zurück; Python: Ansicht3D.ego(an), ego_setzen
 # Prüfstand-Overlays: PruefstandPanel.overlay_hinzu(widget) (Abschnitt „Ansicht und Overlays“, z. B. Grundriss)
+#   „Grundriss zeigen“ (nur mit beilagen/grundriss.json): grundriss.overlay_der_version(vd) -> {linien, ok, fehler}
+#   (overlay_linien mit Prüfergebnis, Fehler rot) → Ansicht3D.grundriss_linien(linien) → viewer.grundrissLinien
+#   (LineLoops über dem Modell, ohne Tiefentest), viewer.grundrissInfo() -> {linien, rot, arten}
 # gelenke.py: lesen(glb, aus_clips=True) – auch Sockel mit extras yaw_/pitch_min_deg/max_deg und Teile, die nur in
 #   Clips bewegt werden (Achse und Bereich aus den Clips, grenzen_quelle "clip")
 # zustaende.py: ermitteln(glb) -> {zustaende, gelenke, haupt, clips, clip_ende} (Ruhe + markante Stellung je Clip bzw.

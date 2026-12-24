@@ -41,6 +41,7 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
   let boxen = null;            // THREE.Group mit den Kollisionsboxen (Kind des Modells)
   let sonder = [];             // Knoten mit Zuständen über extras/Knotennamen
   let planSichtbar = [];
+  let grundriss = null;        // THREE.Group mit den Linienzügen der Grundriss-Beilage (Kind des Modells)
   const bruchMats = BRUCH_FARBEN.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.05,
     emissive: c, emissiveIntensity: 0.18 }));
 
@@ -138,13 +139,47 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
       return boxen.children.length;
     },
     bruchFarbig(an) { bruchFarbig = !!an; neuFaerben && neuFaerben(); return bruchFarbig; },
+    // Grundriss-Overlay (core/dienste/grundriss.overlay_linien): [{punkte: [[x,y,z]…], farbe, geschlossen, ok, art}]
+    // in Modellmetern, über das Modell gezeichnet (ohne Tiefentest); leer/null blendet aus
+    grundrissLinien(liste) {
+      const m = holeModell();
+      if (grundriss) {
+        grundriss.parent && grundriss.parent.remove(grundriss);
+        grundriss.traverse(o => { o.geometry && o.geometry.dispose(); o.material && o.material.dispose(); });
+        grundriss = null;
+      }
+      if (!m || !liste || !liste.length) return 0;
+      grundriss = new THREE.Group(); grundriss.name = 'pruefstand_grundriss';
+      liste.forEach(e => {
+        const pkte = (e.punkte || []).map(p => new THREE.Vector3(+p[0] || 0, +p[1] || 0, +p[2] || 0));
+        if (pkte.length < 2) return;
+        const fehler = e.ok === false;
+        const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(e.farbe || '#ffffff'), transparent: true,
+          opacity: fehler ? 1.0 : 0.9, depthTest: false, fog: false });
+        const geo = new THREE.BufferGeometry().setFromPoints(pkte);
+        const l = e.geschlossen === false ? new THREE.Line(geo, mat) : new THREE.LineLoop(geo, mat);
+        l.renderOrder = fehler ? 19 : 18; l.userData.istKollision = true;
+        l.userData.grundriss = { art: e.art, ok: e.ok, name: e.name };
+        grundriss.add(l);
+      });
+      grundriss.userData.istKollision = true;
+      m.add(grundriss);
+      return grundriss.children.length;
+    },
+    grundrissInfo() {
+      if (!grundriss || !grundriss.parent) return { linien: 0, rot: 0, arten: {} };
+      const arten = {}; let rot = 0;
+      grundriss.children.forEach(l => { const g = l.userData.grundriss || {}; arten[g.art] = (arten[g.art] || 0) + 1;
+        if (g.ok === false) rot++; });
+      return { linien: grundriss.children.length, rot, arten };
+    },
   };
 
   return {
     api,
     // ruhe: Pfade aus zustaende.ruhe_verbergen (Regelsatz des Projekts) – gehen vor der eigenen Erkennung
     geladen(modell, ruhe) {
-      boxen = null; aktuell = 'intakt'; planSichtbar = []; gruppen = sammeln(modell);
+      boxen = null; grundriss = null; aktuell = 'intakt'; planSichtbar = []; gruppen = sammeln(modell);
       sonder = [];
       if (modell && ruhe && ruhe.length) {
         ruhe.forEach(p => { const o = findeKnoten(modell, p); if (o) { sonder.push([o, 'regel']); zeigen(o, false); } });
