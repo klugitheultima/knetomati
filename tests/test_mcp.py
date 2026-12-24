@@ -32,7 +32,8 @@ def test_initialize_und_liste():
                      "bild_bearbeitet_ablegen", "markierung_erledigt", "version_bewerten", "feedback_liste", "feedback_holen", "feedback_status",
                      "baugruppen_wissen", "baugruppe_bauen", "freilauf_pruefen", "gelenke_lesen", "bewegung_pruefen",
                      "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle",
-                     "wach_halten", "wach_freigeben", "nachtbetrieb_status", "auftrag_bearbeitung"}
+                     "wach_halten", "wach_freigeben", "nachtbetrieb_status", "auftrag_bearbeitung",
+                     "schaden_erzeugen", "zustaende_pruefen"}
     assert not any("abnehm" in n for n in namen)
     assert "error" in rpc("quatsch")
 

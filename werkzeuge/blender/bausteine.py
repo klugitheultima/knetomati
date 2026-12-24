@@ -1250,6 +1250,7 @@ def main():
         with open(roh, encoding="utf-8") as fh:
             roh = fh.read()
     parameter = json.loads(roh) if roh else {}
+    schaden_param = parameter.pop("schaden", None)   # optional {seed, operationen}: verformte Fassung (schaden.py)
     glb = a[2]
     oben = a[3] if len(a) > 3 else "+Y"
     if oben not in ("+Y", "+Z"):
@@ -1259,7 +1260,12 @@ def main():
     richtung_d = {k: aus(v, oben) for k, v in richtung.items()}
     extras = {"baustein": art, "parameter": p, "anker": anker_d, "anker_richtung": richtung_d}
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    if schaden_param:
+        extras["schaden"] = schaden_param
     o = netz_zu_objekt(netz, extras)
+    if schaden_param:
+        import schaden as sch
+        info = dict(info, schaden=sch.objekt_verformen(o, schaden_param, oben))
     objs = [o]
     if kol is not None and kol.verts:
         objs.append(netz_zu_objekt(kol, dict(extras, kollision=True)))

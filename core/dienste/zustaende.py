@@ -160,22 +160,84 @@ def _abstand(a: np.ndarray, b: np.ndarray) -> float:
 _CACHE: dict = {}
 
 
-def ermitteln(glb_pfad) -> dict:
+def ermitteln(glb_pfad, mit_schaden: bool = False) -> dict:
     """Zustände einer GLB.
 
     Rückgabe: {zustaende: [{id, name, art: ruhe|clip|gelenke, clip?, zeit?, stelle?, gelenke?, abspielen?, zusatz?,
     abweichung, tip}], gelenke: [{name, knoten, art, achse, punkt}] (für die Ansicht), haupt: id|None, quelle:
-    auto|datei|keine}. Ohne Clips und Gelenke enthält die Liste nur „Ruhe“ (die Ansicht blendet die Auswahl dann aus)."""
+    auto|datei|keine, schaden: [...]}. Ohne Clips und Gelenke enthält die Liste nur „Ruhe“ (die Ansicht blendet die
+    Auswahl dann aus).
+
+    ``schaden`` sind die Sichtbarkeitszustände (Schadenszustände platt, zerbrochen …, siehe ``schaden_zustaende``) –
+    eine eigene Art neben Clip und Gelenk. Mit ``mit_schaden=True`` stehen sie zusätzlich hinten in ``zustaende``
+    (Art „schaden“: Knoten in ``zeigen`` einblenden, in ``verbergen`` ausblenden; „Ruhe“ = intakt). Dazu kommen die
+    Zustände nach vorhandenen Kennzeichen (Art „sichtbarkeit“, siehe ``kennzeichen_zustaende``)."""
     p = Path(glb_pfad)
     st = p.stat()
-    key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    key = (str(p.resolve()), st.st_size, st.st_mtime_ns, json.dumps(_kennzeichen_regeln(p), sort_keys=True))
     if key in _CACHE:
-        return json.loads(_CACHE[key])
-    erg = _ermitteln(p)
-    if len(_CACHE) > 64:
-        _CACHE.clear()
-    _CACHE[key] = json.dumps(erg)
+        erg = json.loads(_CACHE[key])
+    else:
+        erg = _ermitteln(p)
+        erg["schaden"] = schaden_zustaende(p) + kennzeichen_zustaende(p)
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        _CACHE[key] = json.dumps(erg)
+    if mit_schaden and erg.get("schaden"):
+        erg["zustaende"] = erg["zustaende"] + erg["schaden"]
     return erg
+
+
+def schaden_zustaende(glb_pfad) -> list[dict]:
+    """Sichtbarkeitszustände (Schadenszustände) einer GLB als Chips – Art „schaden“:
+
+    ``{"id": "schaden:platt", "name": "Platt", "art": "schaden", "zustand": "platt", "knoten": "Body_platt",
+    "basis": "Body", "zeigen": ["Body_platt"], "verbergen": ["Body", "Body_zerbrochen", …], "zerstoert": false,
+    "bruchstuecke": [], "abspielen": null, "abweichung": 0.0, "tip": "…"}``
+
+    Ruhe/intakt ist der Basisknoten (die übrigen Zustandsknoten sind in der Datei per KHR_node_visibility
+    ausgeblendet). Leer, wenn das Modell keine Schadenszustände hat. Details: core/dienste/schaden.py ``chips``."""
+    from core.dienste import schaden
+    try:
+        return schaden.chips(glb_pfad)
+    except Exception:  # noqa: BLE001 – Zustände sind eine Hilfe, kein Muss
+        return []
+
+
+def _kennzeichen_regeln(glb_pfad) -> list[dict]:
+    from core.dienste import kennzeichen
+    try:
+        return kennzeichen.regeln(glb_pfad)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def kennzeichen_zustaende(glb_pfad) -> list[dict]:
+    """Zustände nach Kennzeichen, die ein Modell selbst mitbringt (extras-Schlüssel bzw. Knotennamen
+    nach dem Regelsatz des Projekts ``[konventionen.zustaende]`` in projekt.toml) – Art „sichtbarkeit“:
+
+    ``{"id": "kennzeichen:schaden:zerstoert", "name": "Zerstört", "art": "sichtbarkeit", "gruppe": "schaden",
+    "zustand": "zerstoert", "knoten": ["Zerstoert"], "zeigen": ["Zerstoert"], "verbergen": ["Weiche/Gleis", …],
+    "netz_verbergen": [], "sichtbar": [Indizes], "dreiecke": 2109, "masse": […], "tip": "…"}``
+
+    Anzeigen: alles einblenden, dann die Unterbäume in ``verbergen`` (und nur die Netze in ``netz_verbergen``)
+    ausblenden. „Ruhe“ ist der Grundzustand: ``kennzeichen.zustaende(glb)["standard"]["verbergen"]`` – diese Knoten
+    muss die Ansicht auch in Ruhe ausblenden, weil Betrachter die Konvention nicht kennen. Regeln und Einstellungen:
+    core/dienste/kennzeichen.py."""
+    from core.dienste import kennzeichen
+    return kennzeichen.chips(glb_pfad)
+
+
+def ruhe_verbergen(glb_pfad) -> list[str]:
+    """Knotenpfade, die in der Ruhe-Stellung ausgeblendet sein müssen (Kennzeichen-Knoten wie Wrack, Gerüst,
+    Betriebsfahne). Leer, wenn das Modell keine Kennzeichen hat."""
+    from core.dienste import kennzeichen
+    try:
+        if not kennzeichen.hat_kennzeichen(glb_pfad):
+            return []
+        return kennzeichen.zustaende(glb_pfad, messen=False)["standard"]["verbergen"]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _ruhe_eintrag(zusatz: str = "", abspielen: str | None = None) -> dict:
@@ -446,7 +508,8 @@ def pose_von(zustand: dict | None) -> dict | None:
     """Was eine Markierung von ihrem Zustand speichert (None = Ruhe, dann kein Feld ``pose``)."""
     if not zustand or zustand.get("art") == "ruhe":
         return None
-    p = {k: zustand[k] for k in ("id", "name", "art", "clip", "zeit", "stelle", "gelenke") if zustand.get(k) is not None}
+    p = {k: zustand[k] for k in ("id", "name", "art", "clip", "zeit", "stelle", "gelenke", "zustand", "knoten")
+         if zustand.get(k) is not None}
     return p
 
 
@@ -477,6 +540,14 @@ def posiertes_glb(glb_pfad, zustand: dict, ziel) -> Path:
                 n["translation"], n["rotation"], n["scale"] = trs[ni]
     elif zustand.get("art") == "gelenke":
         _gelenke_setzen(glb_pfad, j, zustand.get("gelenke") or {})
+    elif zustand.get("art") == "sichtbarkeit" or str(zustand.get("id", "")).startswith("kennzeichen:"):
+        from core.dienste import kennzeichen
+        rl = kennzeichen.regeln(glb_pfad)              # Regelsatz des Projekts, zu dem die Datei gehört
+        j = kennzeichen.nur_sichtbar(j, kennzeichen.sichtbar_fuer(j, zustand["id"], rl), rl)
+    elif zustand.get("art") == "schaden":
+        # nur den Zustandsknoten behalten (Blender kennt KHR_node_visibility nicht und zeigte sonst alles)
+        from werkzeuge.blender import _glb_bau as gb
+        j = gb.nur_unterbaum(j, gb.suchen(j, zustand["knoten"]))
     j.pop("animations", None)
     _glb_schreiben(ziel, j, bin_)
     return ziel
@@ -597,5 +668,6 @@ def gleich(a: dict | None, b: dict | None) -> bool:
         (b.get("clip"), b.get("stelle"), json.dumps(b.get("gelenke"), sort_keys=True)) and a.get("art") == b.get("art")
 
 
-__all__ = ["ermitteln", "hauptzustand", "finden", "pose_von", "posiertes_glb", "cache_bild", "vorschau_bilder",
-           "hat_zustaende", "partizip", "slug", "bild_name", "gleich", "RUHE_ID"]
+__all__ = ["ermitteln", "schaden_zustaende", "kennzeichen_zustaende", "ruhe_verbergen", "hauptzustand", "finden",
+           "pose_von", "posiertes_glb", "cache_bild", "vorschau_bilder", "hat_zustaende", "partizip", "slug", "bild_name",
+           "gleich", "RUHE_ID"]

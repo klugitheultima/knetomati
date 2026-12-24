@@ -15,6 +15,31 @@ def _linear(hexfarbe: str):
     return (*c, 1.0)
 
 
+def _kennzeichen_verborgen(objs, glb: str) -> list:
+    """Objekte, die nach dem Regelsatz des Projekts (core/dienste/kennzeichen.py) nur in einem eigenen Zustand
+    sichtbar sind (die glTF-extras stehen nach dem Import als Eigenschaften am Objekt), samt Kindern."""
+    import re
+    import bpy
+    try:
+        sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))
+        from core.dienste import kennzeichen
+        regeln = kennzeichen.regeln(glb)
+    except Exception:  # noqa: BLE001
+        return []
+    if not regeln:
+        return []
+    weg = set()
+    for o in bpy.context.scene.objects:
+        knoten = {"name": re.sub(r"\.\d{3}$", "", o.name), "extras": {k: o[k] for k in o.keys() if not k.startswith("_")}}
+        try:
+            if kennzeichen.verborgen(knoten, regeln):
+                weg.add(o)
+                weg.update(o.children_recursive)
+        except Exception:  # noqa: BLE001
+            continue
+    return [o for o in objs if o in weg]
+
+
 def main():
     import bpy
     import mathutils
@@ -29,12 +54,21 @@ def main():
     for o in kollision:
         o.hide_render = True
     objs = [o for o in objs if o not in kollision] or objs
+    # Zustandsknoten nach Kennzeichen (Wrack, Gerüst, Betriebsfahne …) gehören nicht ins Ruhebild
+    verborgen = _kennzeichen_verborgen(objs, glb)
+    for o in verborgen:
+        o.hide_render = True
+    objs = [o for o in objs if o not in verborgen] or objs
     mn, mx = g.bbox(objs)
     mn, mx = mathutils.Vector(mn), mathutils.Vector(mx)
     ctr = (mn + mx) / 2
     r = max((mx - mn).length, 1e-6)
     sc = bpy.context.scene
     sc.render.engine = "BLENDER_EEVEE"
+    if os.environ.get("KNETOMATI_VORSCHAU_ENGINE", "").lower() == "cycles":   # ohne GPU (z. B. wenn sie belegt ist)
+        sc.render.engine = "CYCLES"
+        sc.cycles.device = "CPU"
+        sc.cycles.samples = int(os.environ.get("KNETOMATI_VORSCHAU_SAMPLES", "32"))
     sc.render.resolution_x = sc.render.resolution_y = px
     # Dunkler Violett-Grau-Verlauf (um #15121f), passend zur dunklen Oberfläche
     sc.view_settings.view_transform = "Standard"

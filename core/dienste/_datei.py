@@ -97,6 +97,8 @@ def _toml_wert(v) -> str:
         return repr(v)
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(_toml_wert(x) for x in v) + "]"
+    if isinstance(v, dict):                     # Inline-Tabelle (z. B. konventionen.zustaende mit Regeln)
+        return "{ " + ", ".join(f"{_toml_schluessel(k)} = {_toml_wert(x)}" for k, x in v.items() if x is not None) + " }"
     s = str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     return f'"{s}"'
 

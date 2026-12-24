@@ -662,7 +662,8 @@ def main():
                                                                    "max": [round(x, 4) for x in bmax]}})
 
 
-try:
-    main()
-except Exception as e:
-    g.fehler_beenden(e)
+if __name__ == "__main__":   # Blender (--python) startet als __main__; schaden.py importiert die Lochfüll-Hilfen
+    try:
+        main()
+    except Exception as e:
+        g.fehler_beenden(e)

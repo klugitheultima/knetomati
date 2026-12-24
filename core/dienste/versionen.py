@@ -252,6 +252,20 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
         else:
             out.append({"punkt": "Teile", "ok": False, "text": "modell.glb fehlt"})
 
+    # Schadenszustände (intakt/platt/zerbrochen … als Knoten, beilagen/zustaende.json): nur wenn das Modell welche hat
+    try:
+        from core.dienste import schaden
+        out += schaden.pruefpunkte(vd, budget)
+    except Exception as e:  # noqa: BLE001
+        out.append({"punkt": "Zustände", "ok": False, "text": f"Schadenszustände nicht prüfbar: {e}"})
+    # Zustände nach vorhandenen Kennzeichen (extras damage_only/build_only/phase_*/state_only, Knoten „Destroyed“ …):
+    # Budget und Hülle je sichtbarem Zustand; je Zustand eigenes Budget über auftrag.max_dreiecke_zustaende
+    try:
+        from core.dienste import kennzeichen
+        out += kennzeichen.pruefpunkte(vd, budget, (auftrag or {}).get("max_dreiecke_zustaende"))
+    except Exception as e:  # noqa: BLE001
+        out.append({"punkt": "Zustände", "ok": False, "text": f"Kennzeichen-Zustände nicht prüfbar: {e}"})
+
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen
     try:

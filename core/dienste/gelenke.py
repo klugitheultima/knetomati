@@ -235,7 +235,7 @@ def clips(j: dict) -> list[dict]:
 # ---------------------------------------------------------------------------------------------------------------------
 # Gemeinsame Messung: bewegte Teile gegen ruhende, ohne Paare, die sich schon in der Grundstellung berühren
 
-def _netz_knoten(j: dict) -> list[int]:
+def _netz_knoten(j: dict, regeln: list[dict] | None = None) -> list[int]:
     """Sichtbare Mesh-Knoten (ohne Kollisionskörper und ohne per KHR_node_visibility ausgeblendete Knoten, jeweils
     auch nicht deren Kinder)."""
     from core.dienste import glb as glb_info
@@ -247,7 +247,7 @@ def _netz_knoten(j: dict) -> list[int]:
             continue
         k, koll = i, False
         while True:
-            if ist_kollision(nodes[k].get("name", ""), nodes[k].get("extras")) or glb_info.ausgeblendet(nodes[k]):
+            if ist_kollision(nodes[k].get("name", ""), nodes[k].get("extras")) or glb_info.ausgeblendet(nodes[k], regeln):
                 koll = True
                 break
             if k not in eltern:
@@ -283,7 +283,8 @@ class _Modell:
         pf = fl._pfade(self.j)
         self.pfad_von = {i: p for p, i in pf.items()}
         self.pfade = pf
-        self.netze = [i for i in _netz_knoten(self.j)]
+        from core.dienste import kennzeichen
+        self.netze = [i for i in _netz_knoten(self.j, kennzeichen.regeln(self.pfad))]
         self.ruhe = {i: fl.dreiecke(self.pfad, [self.pfad_von[i]], unterbaum=False) for i in self.netze}
         self.netze = [i for i in self.netze if len(self.ruhe[i])]
 

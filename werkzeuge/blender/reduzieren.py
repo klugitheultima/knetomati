@@ -105,15 +105,16 @@ def bereichs_gewichte(punkte_datei: np.ndarray, bereiche: list[dict]) -> np.ndar
     return w
 
 
-def _gewichte_setzen(o, bereiche, oben) -> dict:
-    """Vertexgruppe GRUPPE aus Bereichsgewichten (mit einem vorhandenen Grenzschutz: jeweils das Kleinere)."""
+def _gewichte_setzen(o, bereiche, oben, gewicht_fn=None) -> dict:
+    """Vertexgruppe GRUPPE aus Bereichsgewichten bzw. gewicht_fn (mit einem vorhandenen Grenzschutz: jeweils das
+    Kleinere)."""
     me = o.data
     nv = len(me.vertices)
     co = np.zeros(nv * 3)
     me.vertices.foreach_get("co", co)
     co = co.reshape(-1, 3)
     datei = np.stack([co[:, 0], co[:, 2], -co[:, 1]], axis=1) if oben == "+Y" else co
-    w = bereichs_gewichte(datei, bereiche)
+    w = bereichs_gewichte(datei, bereiche) if gewicht_fn is None else np.clip(np.asarray(gewicht_fn(datei, o), float), 0, 1)
     vg = o.vertex_groups.get(GRUPPE)
     if vg is not None:   # Grenzschutz: Grenzpunkte haben 0
         alt = np.ones(nv)
@@ -129,19 +130,17 @@ def _gewichte_setzen(o, bereiche, oben) -> dict:
     return {"objekt": o.name, "punkte_gewichtet": int((w < 1).sum()), "punkte": nv}
 
 
-def main():
-    import bpy
-    a = g.argumente()
-    ein, aus, ziel = a[0], a[1], int(a[2])
-    oben = a[3] if len(a) > 3 else "+Y"
-    schutz_an = (a[4] if len(a) > 4 and a[4] else "an") != "aus"
-    bereiche = json.loads(a[5]) if len(a) > 5 and a[5] else []
-    objs = g.szene_leeren_und_laden(ein, oben)
-    g.transformationen_anwenden(objs)
-    vorher = g.dreiecke(objs)
-    ausd_vorher = g.ausdehnung(objs)
-    # Aufgetrennte Eckpunkte (glTF-Nähte) verschweißen, sonst kann Decimate kaum Kanten zusammenfassen
+def objekte_reduzieren(objs, ziel: int, schutz_an: bool = True, bereiche=None, oben: str = "+Y",
+                       gewicht_fn=None) -> dict:
+    """Netze (Transformationen schon angewandt) gemeinsam auf höchstens ``ziel`` Dreiecke bringen: Nähte verschweißen,
+    Grenzschutz, Bereichsgewichte, Decimate in Runden. Auch für andere Werkzeuge (z. B. schaden.py: Budget je
+    Zustand). gewicht_fn(punkte_datei n×3, objekt) -> Gewicht je Punkt 0…1 (wie Bereichsgewichte, z. B. unveränderte Teile
+    schonen). Rückgabe {dreiecke_vorher, dreiecke, runden, grenzschutz, grenzschutz_aufgegeben, hinweise,
+    bereichsgewichte}."""
     import bmesh
+    import bpy
+    vorher = g.dreiecke(objs)
+    # Aufgetrennte Eckpunkte (glTF-Nähte) verschweißen, sonst kann Decimate kaum Kanten zusammenfassen
     for o in objs:
         bm = bmesh.new()
         bm.from_mesh(o.data)
@@ -155,6 +154,8 @@ def main():
             schutz.append({"objekt": o.name, **grenzen_schuetzen(o, int(ziel * anteil))})
     hinweise = [f"{s['objekt']}: {s['hinweis']}" for s in schutz if s.get("hinweis")]
     gewichtet = [_gewichte_setzen(o, bereiche, oben) for o in objs] if bereiche and vorher > ziel else []
+    if gewicht_fn is not None and vorher > ziel:
+        gewichtet += [_gewichte_setzen(o, None, oben, gewicht_fn) for o in objs]
     runden = 0
     aufgegeben = False
     while g.dreiecke(objs) > ziel and runden < 6:
@@ -180,7 +181,25 @@ def main():
         vg = o.vertex_groups.get(GRUPPE)
         if vg is not None:
             o.vertex_groups.remove(vg)
-    nachher = g.dreiecke(objs)
+    return {"dreiecke_vorher": vorher, "dreiecke": g.dreiecke(objs), "runden": runden, "grenzschutz": schutz,
+            "grenzschutz_aufgegeben": aufgegeben, "hinweise": hinweise, "bereichsgewichte": gewichtet}
+
+
+def main():
+    import bpy
+    a = g.argumente()
+    ein, aus, ziel = a[0], a[1], int(a[2])
+    oben = a[3] if len(a) > 3 else "+Y"
+    schutz_an = (a[4] if len(a) > 4 and a[4] else "an") != "aus"
+    bereiche = json.loads(a[5]) if len(a) > 5 and a[5] else []
+    objs = g.szene_leeren_und_laden(ein, oben)
+    g.transformationen_anwenden(objs)
+    vorher = g.dreiecke(objs)
+    ausd_vorher = g.ausdehnung(objs)
+    r = objekte_reduzieren(objs, ziel, schutz_an, bereiche, oben)
+    schutz, hinweise, gewichtet, runden, aufgegeben = (r["grenzschutz"], r["hinweise"], r["bereichsgewichte"],
+                                                       r["runden"], r["grenzschutz_aufgegeben"])
+    nachher = r["dreiecke"]
     glaetten = g.normalen_nach_kantenwinkel(objs, WINKEL_HART)
     g.exportieren(aus, oben, extras=True)   # Material-extras (Platz, umfärbbar) bleiben erhalten
     ausd = g.ausdehnung(objs)

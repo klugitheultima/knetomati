@@ -202,6 +202,56 @@ TOOLS = [
 ]
 
 
+# --- Schadenszustände (SC1): eigener Block, damit Zusammenführungen mit anderen Werkzeug-Änderungen leicht bleiben ---
+_SCHADEN_SPEC = {"type": "object", "description": "Schadens-Spezifikation (planung/technik/schaden.md): {zustaende: "
+                 "[{name: beschaedigt|eingedrueckt|umgeknickt|platt|zerbrochen, seed, operationen: [{art: stauchen|"
+                 "umknicken|eindruecken|zerbrechen, …}]}], basis (Basisknoten), budget {lod0, lod1, lod2} je Zustand, "
+                 "bruchkante {art: auto|vertexfarbe|material|keine, farbe, material}, zerstoert_zustand, uebergaenge}"}
+TOOLS += [
+    ("schaden_erzeugen", "Schadenszustände (platt, eingedrückt, umgeknickt, zerbrochen, beschädigt) als neue Version "
+     "bauen: nimmt modell.glb und modell_lod*.glb der Quellversion, hängt je Zustand einen ausgeblendeten Knoten "
+     "<basis>_<zustand> an (Bruchstücke als Kinder), schreibt beilagen/zustaende.json und Vorschaubilder je Zustand. "
+     "Läuft in Blender (keine GPU außer für die Vorschau). Danach zustaende_pruefen bzw. version_bewerten.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "spec": _SCHADEN_SPEC,
+              "quell_version": {"type": "integer", "description": "Standard: neueste"}},
+             ["projekt", "bereich", "modell", "spec"]), False),
+    ("zustaende_pruefen", "Schadenszustände einer Version prüfen (Format: Knoten/extras/Sichtbarkeit, Ursprung, Budget je "
+     "Zustand und Stufe, Unterkante, Bruchstücke am Boden ohne Durchdringung, Wachsen gegenüber intakt, zustaende.json), "
+     "dazu Zustände nach Kennzeichen im Modell (extras damage_only/build_only/phase_*/state_only, Knoten Damage/Destroyed) "
+     "mit Dreiecken und Hülle je Zustand. "
+     "beilage_schreiben=true schreibt beilagen/zustaende.json neu. Sonst nur lesen.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer", "description": "Standard: neueste"},
+              "budget": {"type": "object", "description": "{lod0: n, lod1: n} – überschreibt das Budget aus dem Manifest"},
+              "beilage_schreiben": {"type": "boolean"}}, ["projekt", "bereich", "modell"]), False),
+]
+
+
+def _schaden(name: str, a: dict) -> dict:
+    from core.dienste import projekte, schaden
+    if name == "schaden_erzeugen":
+        return _text(schaden.erzeugen(a["projekt"], a["bereich"], a["modell"], a["spec"], a.get("quell_version")))
+    vs = projekte.versionen_liste(projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"]))
+    n = a.get("version", vs[-1] if vs else None)
+    if n is None:
+        raise ValueError("Das Modell hat noch keine Version")
+    vd = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n)
+    if a.get("beilage_schreiben"):
+        schaden.beilage_schreiben(vd)
+    from core.dienste import kennzeichen
+    kz = {}                                            # Zustände nach Kennzeichen im Modell (damage_only, Destroyed …)
+    for stufe, f in schaden.lod_dateien(vd).items():
+        if kennzeichen.hat_kennzeichen(f):
+            d = kennzeichen.zustaende(f)
+            kz[stufe] = {"hinweise": d["hinweise"], "zustaende": [
+                {k: z.get(k) for k in ("id", "name", "dreiecke", "masse", "verbergen")} for z in [d["standard"]] + d["zustaende"]]}
+    erg = {"version": n, "zustaende": schaden.lesen(vd / "modell.glb"), **schaden.version_pruefen(vd, a.get("budget"))}
+    if kz:
+        erg["kennzeichen"] = kz
+        erg["kennzeichen_pruefung"] = kennzeichen.pruefpunkte(vd, (a.get("budget") or {}).get("lod0"))
+    return _text(erg)
+# --- Ende Schadenszustände ---------------------------------------------------------------------------------------------
+
+
 def tools() -> list[dict]:
     return [{"name": n, "description": h, "inputSchema": s, "annotations": {"readOnlyHint": ro}}
             for n, h, s, ro in TOOLS]
@@ -358,6 +408,8 @@ def call_tool(name: str, args: dict) -> dict:
             if name == "wach_freigeben":
                 return _text({"wer": a["wer"], "freigegeben": nachtbetrieb.wach_freigeben(a["wer"])})
             return _text(nachtbetrieb.status())
+        if name in ("schaden_erzeugen", "zustaende_pruefen"):   # SC1
+            return _schaden(name, a)
         return _fehler(f"Unbekanntes Werkzeug: {name}")
     except KeyError as e:
         return _fehler(f"Pflichtangabe fehlt: {e.args[0]}")

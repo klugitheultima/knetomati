@@ -53,14 +53,14 @@ def _accessor(j: dict, bin_: bytes, i: int) -> np.ndarray:
     return arr
 
 
-def _welt(j: dict) -> list[tuple[int, np.ndarray]]:
+def _welt(j: dict, regeln: list[dict] | None = None) -> list[tuple[int, np.ndarray]]:
     """(Mesh-Index, 4x4-Matrix) je Knoten mit Mesh, Szene von der Wurzel her."""
     nodes = j.get("nodes", [])
     ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
     out: list[tuple[int, list[float]]] = []
 
     def gehe(i, eltern, tiefe=0):
-        if tiefe > 64 or i >= len(nodes) or glb_info.ausgeblendet(nodes[i]):
+        if tiefe > 64 or i >= len(nodes) or glb_info.ausgeblendet(nodes[i], regeln):
             return
         m = glb_info._mul(eltern, glb_info._matrix(nodes[i]))
         if "mesh" in nodes[i]:
@@ -86,7 +86,8 @@ def dreiecke_mit_farben(pfad) -> tuple[np.ndarray, np.ndarray | None]:
     j, bin_ = _chunks(Path(pfad))
     tris, cols = [], []
     hat_farbe = True
-    for mi, M in _welt(j):
+    from core.dienste import kennzeichen
+    for mi, M in _welt(j, kennzeichen.regeln(pfad)):
         for prim in j["meshes"][mi].get("primitives", []):
             if prim.get("mode", 4) != 4:
                 continue

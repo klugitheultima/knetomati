@@ -70,12 +70,17 @@ def nur_kollision(name: str) -> bool:
     return (name or "").lower().endswith(_NUR_KOLLISION)
 
 
-def ausgeblendet(knoten: dict) -> bool:
-    """True für Knoten mit ``KHR_node_visibility.visible = false`` (z. B. eine getrennt schaltbare Zerstört-Fassung).
-    Laut Erweiterung gilt das auch für alle Kinder; solche Knoten zählen nicht zur sichtbaren Geometrie."""
+def ausgeblendet(knoten: dict, regeln: list[dict] | None = None) -> bool:
+    """True für Knoten mit ``KHR_node_visibility.visible = false`` (z. B. eine getrennt schaltbare Zerstört-Fassung)
+    und – mit ``regeln`` (Regelsatz des Projekts, ``kennzeichen.regeln(pfad)``) – für Knoten, die nach einer
+    Projektkonvention nur in einem eigenen Zustand sichtbar sind (siehe core/dienste/kennzeichen.py).
+    Das gilt auch für alle Kinder; solche Knoten zählen nicht zur sichtbaren Geometrie."""
     ext = (knoten or {}).get("extensions") or {}
     sicht = ext.get("KHR_node_visibility")
-    return isinstance(sicht, dict) and sicht.get("visible", True) is False
+    if isinstance(sicht, dict) and sicht.get("visible", True) is False:
+        return True
+    from core.dienste import kennzeichen
+    return kennzeichen.verborgen(knoten, regeln)
 
 
 def _dreiecke_prim(j: dict, prim: dict) -> int:
@@ -101,11 +106,16 @@ def _schraeg(m: list[float]) -> bool:
     return False
 
 
-def info(pfad) -> dict:
-    """{dreiecke, vertices, materialien, bbox_min, bbox_max, masse} aus GLB-JSON und Accessoren."""
+def info(pfad, sichtbar: set[int] | None = None) -> dict:
+    """{dreiecke, vertices, materialien, bbox_min, bbox_max, masse} aus GLB-JSON und Accessoren.
+
+    ``sichtbar``: Knotenindizes, die gezählt werden (z. B. ein Zustand aus kennzeichen.zustaende); None = alle nicht
+    ausgeblendeten Knoten (Grundzustand)."""
     j = _json_chunk(Path(pfad))
     meshes = j.get("meshes", [])
     nodes = j.get("nodes", [])
+    from core.dienste import kennzeichen
+    regeln = kennzeichen.regeln(pfad) if sichtbar is None else None
 
     # Instanzen: (mesh, Matrix) über die Szene
     instanzen: list[tuple[int, list[float]]] = []
@@ -115,10 +125,10 @@ def info(pfad) -> dict:
         if tiefe > 64 or i >= len(nodes):
             return
         n = nodes[i]
-        if ausgeblendet(n):
+        if sichtbar is None and ausgeblendet(n, regeln):
             return
         m = _mul(eltern, _matrix(n))
-        if "mesh" in n and not nur_kollision(n.get("name", "")):
+        if "mesh" in n and not nur_kollision(n.get("name", "")) and (sichtbar is None or i in sichtbar):
             instanzen.append((n["mesh"], m))
         for kind in n.get("children", []):
             gehe(kind, m, tiefe + 1)
@@ -131,7 +141,7 @@ def info(pfad) -> dict:
             wurzeln = [i for i in range(len(nodes)) if i not in kinder]
         for w in wurzeln:
             gehe(w, ident)
-    if not instanzen:
+    if not instanzen and sichtbar is None:
         instanzen = [(i, ident) for i in range(len(meshes))]
 
     dreiecke = vertices = 0

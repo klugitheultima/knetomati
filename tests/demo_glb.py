@@ -159,3 +159,62 @@ def klappwand(pfad: Path, extras_zustaende: list | None = None) -> Path:
         szene["extras"] = {"zustaende": extras_zustaende}
     b.schreiben(pfad, {"scene": 0, "scenes": [szene], "nodes": nodes, "meshes": meshes, "animations": anim})
     return Path(pfad)
+
+
+def schadenskiste(pfad: Path, fehler: str | None = None) -> Path:
+    """Kiste mit Schadenszuständen nach dem Format (planung/technik/schadenszustaende_format.md): Basis „Kiste“
+    (1 × 1 × 1 m, intakt), „Kiste_platt“ (0,3 m hoch), „Kiste_zerbrochen“ mit zwei Bruchstücken am Boden und ein alter
+    Endzustand „Kiste_zerstoert“ (gilt als „eingedrueckt“). Für lod1 einfach dieselbe Datei noch einmal schreiben.
+    fehler (für Prüf-Tests): sichtbar | schwebt | durchdringt | ursprung | extras | budget"""
+    b = _Bau()
+    kiste = b.kasten((-0.5, 0, -0.5), (0.5, 1, 0.5))
+    platt = b.kasten((-0.55, 0, -0.55), (0.55, 0.3, 0.55))
+    stueck = b.kasten((-0.25, -0.25, -0.25), (0.25, 0.25, 0.25))   # Ursprung im Schwerpunkt
+    alt = b.kasten((-0.5, 0, -0.5), (0.5, 0.4, 0.5))
+    unsichtbar = {"KHR_node_visibility": {"visible": False}}
+    y1 = 0.25 + (0.2 if fehler == "schwebt" else 0.0)
+    x2 = 0.1 if fehler == "durchdringt" else 0.8
+    nodes = [
+        {"name": "Kiste", "mesh": 0, "extras": {"zustand": "intakt", "knetomati": {"teil": "Kiste"}}},
+        {"name": "Kiste_platt", "mesh": 1, "extras": {"zustand": "platt" if fehler != "extras" else "flach"},
+         **({} if fehler == "sichtbar" else {"extensions": unsichtbar}),
+         **({"translation": [0.1, 0, 0]} if fehler == "ursprung" else {})},
+        {"name": "Kiste_zerbrochen", "children": [3, 4], "extras": {"zustand": "zerbrochen"}, "extensions": unsichtbar},
+        {"name": "Bruch_01", "mesh": 2, "translation": [-0.4, y1, 0], "extras": {"bruchstueck": True, "masse_anteil": 0.5}},
+        {"name": "Bruch_02", "mesh": 2, "translation": [x2, 0.25, 0], "rotation": _quat((0, 1, 0), 30),
+         "extras": {"bruchstueck": True, "masse_anteil": 0.5}},
+        {"name": "Kiste_zerstoert", "mesh": 3, "extras": {"zerstoert": True, "zustand": "eingedrueckt"},
+         "extensions": unsichtbar},
+    ]
+    meshes = [kiste, platt, stueck, alt]
+    if fehler == "budget":
+        meshes[1] = {"primitives": kiste["primitives"] * 3}
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 1, 2, 5]}], "nodes": nodes, "meshes": meshes,
+                       "extensionsUsed": ["KHR_node_visibility"]})
+    return Path(pfad)
+
+
+def kennzeichenmodell(pfad: Path, art: str = "extras") -> Path:
+    """Modell mit Zuständen nach fremden Kennzeichen statt KHR_node_visibility (je Kasten 12 Dreiecke).
+    art="extras": Anlage mit Bauphasen (``phase_id`` …), Gerüst (``build_only``), Betriebsteil (``state_only``) und
+    Wrack (``damage_only`` mit ``replaces``). art="namen": Knoten „Body“, „Damage“ (kommt dazu), „Destroyed“ (ersetzt)."""
+    b = _Bau()
+    k = [b.kasten((-1, 0, -1), (1, 1, 1)), b.kasten((-1, 1, -1), (1, 2, 1)), b.kasten((-2, 0, -2), (2, 3, 2)),
+         b.kasten((-0.2, 2, -0.2), (0.2, 2.5, 0.2)), b.kasten((-1.5, 0, -1.5), (1.5, 0.5, 1.5))]
+    if art == "namen":
+        nodes = [{"name": "Body", "mesh": 0, "children": [1]}, {"name": "Turm", "mesh": 1},
+                 {"name": "Damage", "mesh": 3}, {"name": "Destroyed", "mesh": 4}]
+        b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 2, 3]}], "nodes": nodes, "meshes": k})
+        return Path(pfad)
+    nodes = [
+        {"name": "Phase_Unten", "children": [1], "extras": {"phase_id": "unten", "phase_name": "Sockel", "phase_start": 0.0}},
+        {"name": "Sockel", "mesh": 0},
+        {"name": "Phase_Oben", "children": [3, 4], "extras": {"phase_id": "oben", "phase_name": "Aufbau", "phase_start": 0.5}},
+        {"name": "Aufbau", "mesh": 1},
+        {"name": "Betrieb", "mesh": 3, "extras": {"state_only": True, "state": "laden"}},
+        {"name": "Geruest", "mesh": 2, "extras": {"build_only": True}},
+        {"name": "Zerstoert", "mesh": 4, "extras": {"damage_only": True, "replaces": "Phase_Unten,Phase_Oben,Geruest"}},
+        {"name": "Marker", "translation": [3, 0, 0]},
+    ]
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 2, 5, 6, 7]}], "nodes": nodes, "meshes": k})
+    return Path(pfad)
