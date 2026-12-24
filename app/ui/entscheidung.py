@@ -85,8 +85,24 @@ def versionen_uebersicht(kontext, mit_verworfen=False) -> list[dict]:
     return out
 
 
+def ist_weggeschickt(kontext, v: dict) -> bool:
+    """Wurde diese Version schon per „Nachbessern“ weggeschickt (neu kneten / Farben / KI)? Dann wartet sie nicht mehr."""
+    return (kontext.projekt, v["bereich"], v["modell"], v["version"]) in getattr(kontext, "weggeschickt", ())
+
+
+def merke_weggeschickt(k):
+    """Merkt die Version von ``k`` als weggeschickt (nur für diese Sitzung; eine neue Version wartet wieder)."""
+    w = getattr(k, "weggeschickt", None)
+    if w is not None and k.version is not None:
+        w.add((k.projekt, k.bereich, k.modell, int(k.version)))
+
+
+def wartet(kontext, v: dict) -> bool:
+    return v["status"] in WARTET and v.get("modell_status") != "verworfen" and not ist_weggeschickt(kontext, v)
+
+
 def wartende_versionen(kontext) -> list[dict]:
-    return [v for v in versionen_uebersicht(kontext) if v["status"] in WARTET]
+    return [v for v in versionen_uebersicht(kontext) if wartet(kontext, v)]
 
 
 def nachbar(liste: list[dict], bereich: str, modell: str, schritt: int = 1) -> dict | None:
@@ -104,8 +120,9 @@ def nachbar(liste: list[dict], bereich: str, modell: str, schritt: int = 1) -> d
 def fortschritt(kontext) -> tuple[int, int]:
     """(entschieden, gesamt): abgenommen, zurückgegeben oder verworfen zählt als entschieden."""
     alle = versionen_uebersicht(kontext, mit_verworfen=True)
-    fertig = sum(1 for v in alle if v["modell_status"] == "verworfen" or v["status"] in ENTSCHIEDEN)
-    wartend = sum(1 for v in alle if v["modell_status"] != "verworfen" and v["status"] in WARTET)
+    fertig = sum(1 for v in alle if v["modell_status"] == "verworfen" or v["status"] in ENTSCHIEDEN
+                 or (v["status"] in WARTET and ist_weggeschickt(kontext, v)))
+    wartend = sum(1 for v in alle if wartet(kontext, v))
     return fertig, fertig + wartend
 
 
@@ -209,6 +226,70 @@ def auftrag_zum_modell(k):
     return None
 
 
+def ki_absender(a: dict | None) -> str:
+    """Absender des Auftrags, wenn ihn eine KI-Sitzung (nicht Timo selbst) geschickt hat – sonst ""."""
+    if not a:
+        return ""
+    absender = str(a.get("absender") or "").strip()
+    return absender if absender and absender.lower() != "timo" else ""
+
+
+def lieferung_dir(k) -> Path | None:
+    """Ordner der Lieferung dieser Version: <Projekt>/lieferungen/<modell>_vN (auch wenn er noch nicht existiert)."""
+    pd = kern.projekt_dir(k.projekt) if k.projekt else None
+    if pd is None or not k.modell or k.version is None:
+        return None
+    return pd / "lieferungen" / f"{k.modell}_v{int(k.version)}"
+
+
+def uebergabe_notiz(k) -> str:
+    """Text für die Zwischenablage nach dem Bereitstellen: Pfad, Version, Kennzahlen, kurze Änderungsliste, Auftrag."""
+    from app.ui.aenderung_chips import kurztext
+    from app.ui.versionsvergleich import _masse_text, _tausend, kennzahlen, unterschiede
+    vd, ziel = k.version_dir(), lieferung_dir(k)
+    man = kern.wert("versionen.manifest_lesen", vd, standard={}) if vd is not None else {}
+    mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) or {}
+    name = mj.get("name") or k.modell
+    zeilen = [f"Lieferung {ziel.name if ziel else f'{k.modell}_v{k.version}'} – {name} (Version v{k.version}), "
+              f"Projekt {k.projekt_name() or k.projekt}"]
+    if ziel is not None:
+        zeilen.append(f"Pfad: {ziel}")
+        zeilen.append(f"Datei: {ziel / 'modell.glb'} (Prüfsummen in pruefsummen.sha256)")
+    kz = kennzahlen(vd) if vd is not None and vd.is_dir() else {}
+    teile = []
+    if kz.get("dreiecke") is not None:
+        teile.append(f"{_tausend(kz['dreiecke'])} Dreiecke")
+    if kz.get("masse") and len(kz["masse"]) == 3:
+        teile.append("Maße " + _masse_text(kz["masse"]))
+    if kz.get("teile"):
+        teile.append(f"{kz['teile']} Teile" + (f" (+{kz['kollision']} Kollision)" if kz.get("kollision") else ""))
+    if kz.get("materialien"):
+        teile.append("Materialien: " + ", ".join(str(x) for x in kz["materialien"]))
+    if teile:
+        zeilen.append("Kennzahlen: " + " · ".join(teile))
+    aenderungen = []
+    md = k.modell_dir()
+    nummern = [n for n in kern.wert("projekte.versionen_liste", md, standard=[]) if n < int(k.version)] if md else []
+    vorige = man.get("basis_version") or (nummern[-1] if nummern else None)
+    if vorige:
+        alt = kern.wert("versionen.manifest_lesen", md / "versionen" / f"v{int(vorige)}", standard={})
+        if man.get("nachbessern_arten"):
+            aenderungen.append(f"nachgebessert: {kurztext(man['nachbessern_arten'])}")
+        wunsch = (alt.get("anmerkung") or "").strip()
+        if wunsch:
+            aenderungen.append(f"Wunsch zu v{int(vorige)}: {wunsch}")
+        aenderungen += [f"gegenüber v{int(vorige)}: {t}" for t in unterschiede(man, alt)]
+    else:
+        aenderungen.append("erste Version")
+    zeilen.append("Änderungen:")
+    zeilen += [f"- {t}" for t in aenderungen] or ["- keine messbaren Änderungen"]
+    a = auftrag_zum_modell(k)
+    if a:
+        zeilen.append(f"Auftrag: {a.get('id')}" + (f" (von {a.get('absender')})" if a.get("absender") else ""))
+    zeilen.append("Abholen: MCP-Werkzeug „lieferungen“ oder direkt aus dem Ordner oben.")
+    return "\n".join(zeilen)
+
+
 # ---------------------------------------------------------------------------------------------- Entscheidungen
 def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "") -> bool:
     """„Passt so“: fragt bei offenen Wünschen nach, setzt abgenommen und stellt bereit."""
@@ -305,6 +386,7 @@ def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
             return False
         aid = neu["id"]
     protokoll.log(f"Nachbessern per KI: {k.projekt}/{aid}")
+    merke_weggeschickt(k)
     k.aktualisieren()
     meld(f"Zurückgegeben. Sag deiner KI-Session: „Prüf den Auftrag {aid} im Projekt {k.projekt_name()}“.", True)
     return True
@@ -367,9 +449,9 @@ def nur_farben_neu(k, meld, text: str, rumpf: dict | None = None) -> bool:
     k.aktualisieren()
     if rumpf:
         meld(f"Die Form bleibt – die Farben des KI-Rumpfs (v{rumpf['version']}) werden neu zugeordnet, danach wird die Baugruppe "
-             "mit denselben Teilen neu gebaut. Die neue Version erscheint hier, sobald sie fertig ist.", True)
+             "mit denselben Teilen neu gebaut. Die neue Version erscheint unter „Wartet auf dich“, sobald sie fertig ist.", True)
     else:
-        meld("Die Form bleibt – nur die Farben werden neu zugeordnet. Die neue Version erscheint hier, sobald sie fertig ist.", True)
+        meld("Die Form bleibt – nur die Farben werden neu zugeordnet. Die neue Version erscheint unter „Wartet auf dich“, sobald sie fertig ist.", True)
     return True
 
 
@@ -417,6 +499,15 @@ def knet_werte(k, man: dict) -> dict:
 
 
 def neu_kneten(k, meld, text: str, arten=None) -> bool:
+    """Wie ``_neu_kneten`` (siehe dort); bei Erfolg wartet die Version nicht mehr auf Timo (merke_weggeschickt)."""
+    ok = _neu_kneten(k, meld, text, arten)
+    if ok:
+        merke_weggeschickt(k)
+        k.aktualisieren()
+    return ok
+
+
+def _neu_kneten(k, meld, text: str, arten=None) -> bool:
     """„Nachbessern → neu kneten“, abhängig von der Version, auf der nachgebessert wird.
 
     Normale Version: neuer Knetlauf (Eingabebild der Version, neuer Seed, Auflösung/Budget der Version);
@@ -455,8 +546,8 @@ def neu_kneten(k, meld, text: str, arten=None) -> bool:
                  "material_optionen": mz.get("optionen") or None}
         ok, m = kneten.einreihen(k, bild, werte["aufloesung"], werte["max_dreiecke"], 1, text, seed=seed, extra=extra)
         meld(m + (f" Nur der KI-Rumpf wird neu geknetet (wie v{rumpf['version']}: Seed {seed}, Stufe {werte['aufloesung']}); "
-                  "danach baut das Programm die Baugruppe mit denselben Teilen neu. Die neue Version erscheint hier, "
-                  "sobald sie fertig ist." if ok else ""), ok)
+                  "danach baut das Programm die Baugruppe mit denselben Teilen neu. Die neue Version erscheint unter "
+                  "„Wartet auf dich“, sobald sie fertig ist." if ok else ""), ok)
         return ok
     bild = quellbild(k.modell_dir(), man)
     if bild is None:
@@ -465,7 +556,7 @@ def neu_kneten(k, meld, text: str, arten=None) -> bool:
     werte = knet_werte(k, man)
     seed = neuer_seed(k.modell_dir())
     ok, m = kneten.einreihen(k, bild, werte["aufloesung"], werte["max_dreiecke"], 1, text, seed=seed, extra=basis)
-    meld(m + (f" (neuer Zufallswert {seed}.) Die neue Version erscheint hier, sobald sie fertig ist." if ok else ""), ok)
+    meld(m + (f" (neuer Zufallswert {seed}.) Die neue Version erscheint unter „Wartet auf dich“, sobald sie fertig ist." if ok else ""), ok)
     return ok
 
 

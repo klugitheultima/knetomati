@@ -536,7 +536,7 @@ class AbnahmeAnsicht(QWidget):
         self._kacheln, self._fertig_kacheln = [], []
         self.titel.setText(f"Entscheiden – {k.projekt_name()}" if k.projekt else "Entscheiden")
         alle = versionen_uebersicht(k, mit_verworfen=True)
-        self._wartend = [v for v in alle if v["status"] in WARTET and v["modell_status"] != "verworfen"]
+        self._wartend = [v for v in alle if entscheidung.wartet(k, v)]
         self._fertige = [v for v in alle if v["status"] in ENTSCHIEDEN or v["modell_status"] == "verworfen"][:24]
         nummer, gesamt = fortschritt(k)
         self.fortschritt_text.setText(f"{nummer} von {gesamt} entschieden" if gesamt else "nichts zu entscheiden")
@@ -739,14 +739,15 @@ class AbnahmeAnsicht(QWidget):
 
     def _neu_kneten(self):
         v, z = self._ziel()
+        folge = self._folge(v) if v else None
         if v is not None and entscheidung.neu_kneten(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten()):
-            self._nach_entscheidung(v, "Neu geknetet", self._folge(v))
+            self._nach_entscheidung(v, "Nachbessern geschickt", folge)
 
     def _ki(self):
         v, z = self._ziel()
         folge = self._folge(v) if v else None
         if v is not None and entscheidung.ki_beauftragen(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten()):
-            self._nach_entscheidung(v, "Zurückgegeben", folge)
+            self._nach_entscheidung(v, "Nachbessern geschickt", folge)
 
     def beginnen(self):
         """„Mit dem ersten beginnen“: das erste wartende Modell rechts zeigen (kein Sprung in die 3D-Ansicht)."""

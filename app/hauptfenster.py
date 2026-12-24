@@ -614,8 +614,11 @@ class Hauptfenster(QMainWindow):
         self.kontext.job_ereignis.emit(e)
         if job["status"] in ("fertig", "fehler", "abgebrochen") and vorher != job["status"]:
             self._job_start.pop(job["id"], None)
-            self.kontext.aktualisieren()
             d = job.get("daten", {})
+            if job["status"] != "fertig" and d.get("basis_version") is not None:
+                # Nachbessern ist schiefgegangen: die alte Version wartet wieder auf Timo
+                self.kontext.weggeschickt.discard((d.get("projekt"), d.get("bereich"), d.get("modell"), int(d["basis_version"])))
+            self.kontext.aktualisieren()
             if job["status"] == "fertig" and job["art"] == "kneten":
                 self._meldung(f"Fertig: {job_titel(job)}", art="ok")
                 key = (d.get("projekt"), d.get("modell"))

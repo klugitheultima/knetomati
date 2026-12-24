@@ -184,7 +184,7 @@ class Ansicht3DSeite(QWidget):
         self._ausstehend: dict[str, dict] = {}    # job_id -> Nachbearbeitung (neue Version fertigstellen)
         self._neu_punkt = None                    # (punkt, kamera) der noch unbenannten Markierung
         self._marken: list[dict] = []
-        self._letzter_ordner: Path | None = None  # zuletzt gespeichert (für „Ordner öffnen“)
+        self._letzter_ordner: Path | None = None  # zuletzt gespeichert (Startordner für „Speichern unter“)
         self._anm_vd: Path | None = None
         self._eingabe_pfad: Path | None = None   # gerade groß gezeigtes Eingabebild (None = 3D-Modell)
         self._geladen_fuer: tuple | None = None  # (Bereich, Modell) des zuletzt geladenen Modells – gleiches Modell: Kamera behalten
@@ -540,12 +540,25 @@ class Ansicht3DSeite(QWidget):
         bf = QVBoxLayout(self.box_fertig)
         bf.setContentsMargins(0, 0, 0, 0)
         bf.setSpacing(6)
+        # Statuskarte „Bereitgestellt als …“ – bei KI-Aufträgen ist das schon die Übergabe, Speichern ist dann nur noch ein Extra
+        self.liefer_karte = banner("", "ok")
+        self.liefer_karte.setObjectName("liefer_karte")
+        self.liefer_karte.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bf.addWidget(self.liefer_karte)
         self.fertig_text = label("", "dim", wort=True)
         bf.addWidget(self.fertig_text)
         self.b_speichern = GrosserKnopf("💾  Modell speichern unter …", "Kopiert die GLB-Datei dorthin, wo du sie brauchst.", "primaer", self._speichern_unter)
         bf.addWidget(self.b_speichern)
+        self.b_notiz = AktionsKnopf("📋", "Übergabe-Notiz kopieren",
+                                    "Pfad, Version, Kennzahlen und Änderungen in die Zwischenablage – zum Einfügen in die KI-Sitzung.",
+                                    self._notiz_kopieren)
+        bf.addWidget(self.b_notiz)
         self.b_ordner = AktionsKnopf("📂", "Ordner öffnen", "Zeigt die fertige Datei im Dateimanager.", self._ordner_oeffnen)
         bf.addWidget(self.b_ordner)
+        self.b_speichern_neben = AktionsKnopf("💾", "Zusätzlich woanders speichern …",
+                                              "Nicht nötig: die KI holt das Modell aus den Lieferungen. Nur falls du eine eigene Kopie willst.",
+                                              self._speichern_unter)
+        bf.addWidget(self.b_speichern_neben)
         self.b_zuruecknehmen = AktionsKnopf("↩", "Abnahme zurücknehmen", "Doch noch nicht fertig? Dann ist es wieder offen.", self._zuruecknehmen)
         bf.addWidget(self.b_zuruecknehmen)
         self.box_fertig.hide()
@@ -1157,12 +1170,25 @@ class Ansicht3DSeite(QWidget):
         elif fertig:
             self._banner("✓ Abgenommen – fertig", "ok")
             pr = kern.wert("projekte.lade", k.projekt, standard={}).get("projekt", {})
-            ziel = kern.projekt_dir(k.projekt) / "lieferungen" / f"{k.modell}_v{k.version}" if kern.projekt_dir(k.projekt) else None
-            if pr.get("spielordner"):
+            ziel = entscheidung.lieferung_dir(k)
+            bereit = ziel is not None and ziel.is_dir()
+            ki = entscheidung.ki_absender(entscheidung.auftrag_zum_modell(k)) if bereit else ""
+            if bereit:
+                self.liefer_karte.setText(f"✓ Bereitgestellt als {ziel.name} – liegt in den Lieferungen des Projekts."
+                                          + (f" Die anfragende KI ({ki}) kann es dort abholen." if ki else ""))
+            self.liefer_karte.setVisible(bereit)
+            self.b_notiz.setVisible(bereit)
+            if ki:
+                self.fertig_text.setText("Du musst nichts selbst speichern – die KI holt das Modell aus den Lieferungen. "
+                                         "Mit der Übergabe-Notiz weiß sie gleich, was drin ist.")
+            elif pr.get("spielordner"):
                 self.fertig_text.setText("Das Paket liegt zum Abholen bereit – deine Spiel-Session holt es dort ab. Du kannst es auch selbst speichern:")
             else:
                 self.fertig_text.setText("Dieses Projekt hat keinen Spielordner. Speichere das Modell dorthin, wo du es brauchst:")
-            self.b_ordner.setze_text(erklaerung="Zeigt die Datei im Dateimanager" + (f" ({ziel.name})." if ziel else "."))
+            self.b_speichern.setVisible(not ki)
+            self.b_speichern_neben.setVisible(bool(ki))
+            self.b_ordner.setze_text(erklaerung=(f"Öffnet den Lieferungsordner {ziel.name} im Dateimanager." if bereit
+                                                 else "Zeigt die Datei im Dateimanager."))
         elif st == "zurueck":
             self._banner("↩ Zurückgegeben – wartet auf Nachbesserung", "warn")
             self.box_offen.setVisible(True)
@@ -1227,7 +1253,7 @@ class Ansicht3DSeite(QWidget):
             self._wl_waehle(v)
 
     def _nach_entscheidung(self, wort: str, folge: dict | None):
-        """Nach Passt so / Verwerfen: automatisch zum nächsten wartenden Modell, oder „Alles entschieden“."""
+        """Nach Passt so / Verwerfen / Nachbessern: automatisch zum nächsten wartenden Modell, oder „Alles entschieden“."""
         k = self.kontext
         if folge is not None:
             text = f"{wort} ✓ – weiter mit {folge['name']}"
@@ -1294,8 +1320,10 @@ class Ansicht3DSeite(QWidget):
         m.exec(self.b_nachbessern.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
 
     def _ki_beauftragen(self):
-        """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang)."""
-        entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten())
+        """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang) – danach weiter wie bei „Passt so“."""
+        folge = self._folge()
+        if entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten()):
+            self._nach_entscheidung("Nachbessern geschickt", folge)
 
     # ---------- nach der Abnahme ----------
     def _speichern_unter(self):
@@ -1328,15 +1356,20 @@ class Ansicht3DSeite(QWidget):
         return True
 
     def _ordner_oeffnen(self):
+        """Öffnet den Lieferungsordner (<Projekt>/lieferungen/<modell>_vN); ohne Lieferung den Versionsordner."""
         k = self.kontext
-        ziel = self._letzter_ordner
-        if ziel is None:
-            pd = kern.projekt_dir(k.projekt)
-            ziel = (pd / "lieferungen" / f"{k.modell}_v{k.version}") if pd else None
+        ziel = entscheidung.lieferung_dir(k)
         if ziel is None or not ziel.is_dir():
             ziel = k.version_dir()
         if ziel is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(ziel)))
+
+    def _notiz_kopieren(self):
+        from PySide6.QtGui import QGuiApplication
+        text = entscheidung.uebergabe_notiz(self.kontext)
+        QGuiApplication.clipboard().setText(text)
+        protokoll.log("Übergabe-Notiz kopiert: " + text.split("\n")[0])
+        self._meld("Übergabe-Notiz kopiert – füg sie in die KI-Sitzung ein.")
 
     # ---------- Wünsche ----------
     def _anm_laden(self, vd):
@@ -1496,7 +1529,10 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Neu kneten ----------
     def _neu_kneten(self):
-        entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten())
+        """Neu kneten / nur Farben / Teile an die KI – danach weiter zum nächsten wartenden Modell wie bei „Passt so“."""
+        folge = self._folge()
+        if entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten()):
+            self._nach_entscheidung("Nachbessern geschickt", folge)
 
     # ---------- Anpassen ----------
     def _regler(self, wert):

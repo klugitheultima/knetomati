@@ -390,6 +390,55 @@ def test_nachbessern_per_ki_und_verwerfen(fenster, ws, monkeypatch):
     assert projekte.modell_lade(pid, b, m)["status"] == "abnahme"
 
 
+def test_bereitgestellt_ki_auftrag_statuskarte_und_notiz(fenster, ws, monkeypatch):
+    """KI-Auftrag: nach dem Abnehmen klare Statuskarte, Übergabe-Notiz, Speichern nur als Nebenknopf, Ordner = Lieferung."""
+    from PySide6.QtGui import QDesktopServices, QGuiApplication
+    from core.dienste import auftraege, projekte, versionen
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    auftraege.anlegen(pid, {"titel": "Axt", "bereich": b, "modell": m, "weg": "ki", "absender": "claude", "beschreibung": "eine Axt"})
+    # zweite Version mit Nachbesserung, damit die Notiz Änderungen zeigt
+    versionen.manifest_aendern(vd, anmerkung="Griff dünner")
+    n2, vd2 = projekte.neue_version(pid, b, m)
+    glb_wuerfel(vd2 / "modell.glb")
+    versionen.manifest_schreiben(vd2, {"modell": m, "version": n2, "quelle": "ki", "dreiecke": 12, "masse_m": [2, 1, 1],
+                                       "materialien": ["Holz"], "parameter": {}, "lizenz": {"art": "eigen", "hinweise": []},
+                                       "status": "abnahme", "basis_version": n, "nachbessern_arten": ["form"]})
+    fenster.kontext.aktualisieren()
+    fenster.kontext.waehle(b, m, n2)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    warte(sek=0.2)
+    s._abnehmen()
+    warte(sek=0.2)
+    ziel = projekte.projekt_pfad(pid) / "lieferungen" / f"{m}_v{n2}"
+    assert ziel.is_dir() and s.box_fertig.isVisibleTo(s)
+    assert s.liefer_karte.isVisibleTo(s)
+    assert s.liefer_karte.text() == (f"✓ Bereitgestellt als {m}_v{n2} – liegt in den Lieferungen des Projekts. "
+                                     "Die anfragende KI (claude) kann es dort abholen.")
+    assert not s.b_speichern.isVisibleTo(s) and s.b_speichern_neben.isVisibleTo(s) and s.b_notiz.isVisibleTo(s)
+    assert "nichts selbst speichern" in s.fertig_text.text()
+    _klick(s.b_notiz)
+    notiz = QGuiApplication.clipboard().text()
+    assert f"Pfad: {ziel}" in notiz and f"Version v{n2}" in notiz and "12 Dreiecke" in notiz and "Holz" in notiz
+    assert "Wunsch zu v1: Griff dünner" in notiz and "Maße" in notiz and "(von claude)" in notiz
+    geoeffnet = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: geoeffnet.append(url.toLocalFile()) or True))
+    _klick(s.b_ordner)
+    assert geoeffnet == [str(ziel)]
+
+
+def test_bereitgestellt_eigener_auftrag_speichern_bleibt_hauptknopf(fenster, ws):
+    from core.dienste import auftraege
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    auftraege.anlegen(pid, {"titel": "Axt", "bereich": b, "modell": m, "weg": "ki", "absender": "timo", "beschreibung": "eine Axt"})
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    s._abnehmen()
+    warte(sek=0.2)
+    assert s.liefer_karte.isVisibleTo(s) and "anfragende KI" not in s.liefer_karte.text()
+    assert s.b_speichern.isVisibleTo(s) and not s.b_speichern_neben.isVisibleTo(s)
+
+
 def test_speichern_unter_kopiert_glb(fenster, ws, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
     pid, b, m, n, vd = _auswahl(fenster, ws)
@@ -741,17 +790,129 @@ def test_3d_nach_abnehmen_geht_es_weiter(fenster, ws, monkeypatch):
     assert fenster.aktuelle_ansicht() == "abnahme"
 
 
-def test_3d_nachbessern_bleibt_stehen(fenster, ws):
+def _mit_quellbild(fenster, b, m):
+    """Gibt dem Modell ein Eingabebild, damit „neu kneten“ etwas einreihen kann."""
+    md = entscheidung_ziel(fenster, b, m).modell_dir()
+    (md / "quellen").mkdir(exist_ok=True)
+    png(md / "quellen" / "bild.png")
+
+
+def entscheidung_ziel(fenster, b, m, n=1):
+    from app.ui import entscheidung
+    return entscheidung.zu_ziel(fenster.kontext, b, m, n)
+
+
+def test_3d_nachbessern_ki_geht_weiter(fenster, ws):
+    """Nachbessern (KI) springt wie „Passt so“ zum nächsten wartenden Modell, mit Toast „Nachbessern geschickt – weiter mit …“."""
+    from app.ui import entscheidung
     pid, b, m, n, vd = _auswahl(fenster, ws)
     m2, n2, vd2 = _zweites_modell(ws, pid, b)
     fenster.kontext.aktualisieren()
+    o = entscheidung.wartende_versionen(fenster.kontext)
+    fenster.kontext.waehle(o[0]["bereich"], o[0]["modell"], o[0]["version"])
     fenster.zeige("ansicht")
     s = fenster.seiten["ansicht"]
-    aktuell = fenster.kontext.modell
+    warte(sek=0.2)
+    meldungen = []
+    fenster.kontext.meldung.connect(meldungen.append)
     s.anmerkung.setPlainText("Griff dünner")
     s._ki_beauftragen()
     warte(sek=0.3)
-    assert fenster.kontext.modell == aktuell and s.wl_hinweis is None
+    assert fenster.kontext.modell == o[1]["modell"]
+    text = f"Nachbessern geschickt ✓ – weiter mit {o[1]['name']}"
+    assert s.wl_hinweis.text() == text and text in meldungen
+    assert any("Prüf den Auftrag" in t for t in meldungen)        # der KI-Hinweis geht nicht verloren
+    assert [v["modell"] for v in entscheidung.wartende_versionen(fenster.kontext)] == [o[1]["modell"]]
+
+
+def test_3d_nachbessern_neu_kneten_geht_weiter_und_kommt_nicht_sofort_wieder(fenster, ws, monkeypatch):
+    """Neu kneten: das alte Modell bleibt „abnahme“, taucht aber nicht als Nächstes wieder auf – erst die neue Version wartet."""
+    from app.ui import entscheidung
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    m2, n2, vd2 = _zweites_modell(ws, pid, b)
+    m3, n3, vd3 = _zweites_modell(ws, pid, b, "dritt")
+    fenster.kontext.aktualisieren()
+    o = entscheidung.wartende_versionen(fenster.kontext)
+    assert len(o) == 3
+    erstes = o[0]
+    _mit_quellbild(fenster, erstes["bereich"], erstes["modell"])
+    # die Fake-Warteschlange soll erst später liefern: Job merken statt laufen lassen
+    eingereiht = []
+    monkeypatch.setattr(fenster.kontext.warteschlange, "einreihen", lambda art, daten: eingereiht.append((art, daten)) or "job-x")
+    fenster.kontext.waehle(erstes["bereich"], erstes["modell"], erstes["version"])
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    warte(sek=0.2)
+    s.anmerkung.setPlainText("Klinge länger")
+    s._neu_kneten()
+    warte(sek=0.3)
+    assert eingereiht and eingereiht[0][0] == "kneten"
+    assert fenster.kontext.modell == o[1]["modell"]
+    assert s.wl_hinweis.text() == f"Nachbessern geschickt ✓ – weiter mit {o[1]['name']}"
+    assert erstes["modell"] not in [v["modell"] for v in entscheidung.wartende_versionen(fenster.kontext)]
+    assert fenster.nav["abnahme"].zahl == 2
+    monkeypatch.setattr(s, "_bestaetigen", lambda *a, **kw: True)
+    _klick(s.b_ok)                                          # Passt so: weiter zum dritten, nicht zurück zum ersten
+    warte(sek=0.3)
+    assert fenster.kontext.modell == o[2]["modell"]
+    _klick(s.b_ok)                                          # letztes: alles entschieden (das erste knetet ja noch)
+    warte(sek=0.3)
+    assert s.wl_hinweis.text() == "Alles entschieden 🎉" and not entscheidung.wartende_versionen(fenster.kontext)
+    # Job schlägt fehl: die alte Version wartet wieder
+    d = eingereiht[0][1]
+    fenster._job_ereignis({"job": {"id": "job-x", "art": "kneten", "status": "fehler", "meldung": "kaputt", "daten": d}})
+    assert [v["modell"] for v in entscheidung.wartende_versionen(fenster.kontext)] == [erstes["modell"]]
+
+
+def test_3d_nachbessern_neue_version_wartet_wieder(fenster, ws):
+    """Mit der (Fake-)Warteschlange: nach dem Neukneten kommt v2 und steht wieder unter „Wartet auf dich“."""
+    from app.ui import entscheidung
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    _mit_quellbild(fenster, b, m)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    warte(sek=0.2)
+    s.anmerkung.setPlainText("Griff dünner")
+    s._neu_kneten()
+    warte(sek=0.2)
+    assert s.wl_hinweis.text() == "Alles entschieden 🎉"
+    warte(lambda: entscheidung.wartende_versionen(fenster.kontext), sek=5)
+    w = entscheidung.wartende_versionen(fenster.kontext)
+    assert [(v["modell"], v["version"]) for v in w] == [(m, n + 1)]
+
+
+def test_entscheiden_nachbessern_geht_weiter(fenster, ws):
+    """In „Entscheiden“ dasselbe: Nachbessern (neu kneten / KI) springt zum nächsten, das eben geschickte kommt nicht wieder."""
+    from app.ui import entscheidung
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    m2, n2, vd2 = _zweites_modell(ws, pid, b)
+    m3, n3, vd3 = _zweites_modell(ws, pid, b, "dritt")
+    fenster.kontext.aktualisieren()
+    o = entscheidung.wartende_versionen(fenster.kontext)
+    for v in o:
+        _mit_quellbild(fenster, v["bereich"], v["modell"])
+    fenster.kontext.warteschlange.einreihen = lambda art, daten: "job-x"
+    fenster.zeige("abnahme")
+    e = fenster.seiten["abnahme"]
+    e.neu()
+    e.waehle(o[0]["bereich"], o[0]["modell"])
+    meldungen = []
+    fenster.kontext.meldung.connect(meldungen.append)
+
+    def nachbessern(weg):
+        e._nachbessern_text = "Griff dünner"
+        e._nachbessern_menue, _, _ = entscheidung.baue_nachbessern_menue(e, e._neu_kneten, e._ki)
+        weg()
+        warte(sek=0.2)
+
+    nachbessern(e._neu_kneten)
+    assert e._gewaehlt == (o[1]["bereich"], o[1]["modell"]) and fenster.kontext.modell == o[1]["modell"]
+    assert f"Nachbessern geschickt ✓ – weiter mit {o[1]['name']}" in meldungen
+    assert [v["modell"] for v in e._wartend] == [o[1]["modell"], o[2]["modell"]]
+    nachbessern(e._ki)
+    assert e._gewaehlt == (o[2]["bereich"], o[2]["modell"])        # nicht zurück zum ersten
+    nachbessern(e._ki)
+    assert not e._wartend and not entscheidung.wartende_versionen(fenster.kontext)
 
 
 def test_baumklick_in_entscheiden_oeffnet_3d(fenster, ws):

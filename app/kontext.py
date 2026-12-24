@@ -28,6 +28,9 @@ class Kontext(QObject):
         self.status: dict = {}             # letzter GPU-/System-Status
         self.schnell_modelle: set = set()   # (projekt, modell) aus dem Schnellstart: danach zur 3D-Ansicht
         self.jobs: dict[str, dict] = {}    # job_id -> letztes Ereignis
+        # (projekt, bereich, modell, version), die per „Nachbessern“ weggeschickt wurden: warten nicht mehr auf Timo,
+        # bis eine neue Version kommt (die hat eine andere Nummer und taucht dann wieder unter „Wartet auf dich“ auf)
+        self.weggeschickt: set[tuple] = set()
 
     # ---------- Auswahl ----------
     def setze_projekt(self, pid: str):
