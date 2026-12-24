@@ -7,6 +7,7 @@ Einrichten:  claude mcp add --scope user knetomati -- python <pfad>/mcp_server.p
 from __future__ import annotations
 
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -22,7 +23,9 @@ Ablauf: projekte → projekt_baum(projekt) → auftrag_anlegen(projekt, titel, m
 „eingang“ an; Timo gibt frei, die Werkstatt erzeugt das Modell und Timo nimmt in der App ab. Du kannst nicht abnehmen.
 modell_info zeigt Manifest und GLB-Daten (Dreiecke, Maße in Metern), lieferungen die fertig bereitgestellten Modelle.
 Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitung) → umsetzen → feedback_status(id, erledigt, antwort).
-360°-Fotos: rundum_ansehen(pfad) → Ansicht wählen (rundum_ansicht_ausschneiden) → rundum_als_quelle(projekt, bereich, modell, pfad, ansicht)."""
+360°-Fotos: rundum_ansehen(pfad) → Ansicht wählen (rundum_ansicht_ausschneiden) → rundum_als_quelle(projekt, bereich, modell, pfad, ansicht).
+Nachtbetrieb: Arbeitest du länger (auch nachts), setze wach_halten(wer, bis) – sonst schaltet sich der Rechner aus, sobald
+die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -162,6 +165,15 @@ TOOLS = [
               "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"},
               "grenze": {"type": "number", "description": "Abstände bis zu diesem Wert genau messen (Standard 0,5 m)"}},
              ["projekt", "bereich", "modell", "beweglich", "achse"]), True),
+    ("wach_halten", "Wach-Sperre setzen: „ich arbeite noch“ – der Nachtbetrieb schaltet den Rechner nicht aus, solange sie gilt. "
+     "Gilt bis „bis“ (ISO-Zeit oder Minuten ab jetzt), ohne „bis“ höchstens 12 h, und nur solange diese KI-Sitzung "
+     "(MCP-Server) läuft. Danach wach_freigeben(wer).",
+     _schema({"wer": {"type": "string", "description": "Kurzer Name der Sitzung/des Workers, z. B. „FZ6“"},
+              "bis": {"type": ["string", "number", "null"], "description": "ISO-Zeit (z. B. 2026-12-25T06:00) oder Minuten; null = offen"}},
+             ["wer"]), False),
+    ("wach_freigeben", "Eigene Wach-Sperre wieder lösen (Arbeit fertig).", _schema({"wer": _S}, ["wer"]), False),
+    ("nachtbetrieb_status", "Nachtbetrieb: an/aus, worauf gewartet wird (Jobs, Freigaben, Wach-Sperren mit gilt/grund), "
+     "Bilanz der Nacht und letzte Prüfung der App.", _schema({}, []), True),
 ]
 
 
@@ -291,6 +303,13 @@ def call_tool(name: str, args: dict) -> dict:
             return {"content": teile}
         if name == "feedback_status":
             return _text(feedback.status_setzen(a["id"], a["status"], a.get("antwort", "")))
+        if name in ("wach_halten", "wach_freigeben", "nachtbetrieb_status"):
+            from core.dienste import nachtbetrieb
+            if name == "wach_halten":           # pid dieses Servers: endet die KI-Sitzung, gilt die Sperre nicht mehr
+                return _text(nachtbetrieb.wach_halten(a["wer"], a.get("bis"), pid=os.getpid()))
+            if name == "wach_freigeben":
+                return _text({"wer": a["wer"], "freigegeben": nachtbetrieb.wach_freigeben(a["wer"])})
+            return _text(nachtbetrieb.status())
         return _fehler(f"Unbekanntes Werkzeug: {name}")
     except KeyError as e:
         return _fehler(f"Pflichtangabe fehlt: {e.args[0]}")

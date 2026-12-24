@@ -338,6 +338,8 @@ class Hauptfenster(QMainWindow):
         self._warteschlange_starten(warteschlange_fabrik)
         self._projekte_laden(erste=True)
         self._fusszeile()
+        from app import nachtbetrieb
+        self.nachtbetrieb = nachtbetrieb.einrichten(self, autostart)
         scr = QApplication.primaryScreen()
         if scr is not None and scr.availableGeometry().width() < 1500:          # kleiner Bildschirm: Baum zunächst eingeklappt
             self._baum_auto_zu = True
@@ -398,7 +400,8 @@ class Hauptfenster(QMainWindow):
         self.pille_mcp = Pille("KI-Steuerung: bereit", "blue")
         hilfe(self.pille_mcp, "Welche KI-Session gerade per MCP verbunden ist. (Im Prototyp noch ohne Live-Anzeige.)")
         self.nacht = Schalter("Nachtbetrieb")
-        hilfe(self.nacht, "Arbeitet alle freigegebenen Aufträge ab und schaltet danach den Rechner aus – kommt später, im Prototyp ohne Wirkung.")
+        from app.nachtbetrieb import HILFE as NACHT_HILFE
+        hilfe(self.nacht, NACHT_HILFE)
         self.b_feedback = knopf("💬 Feedback", klick=self.feedback)
         self.b_hilfe = knopf("?", klick=lambda: self.kuerzel_zeigen(),
                              tip=("Hilfe & Tastenkürzel", "Zeigt alle Tastenkürzel. Die Einführung startest du über Strg+K → „Einführung“.", "?"))
@@ -486,6 +489,10 @@ class Hauptfenster(QMainWindow):
         self.f_meldung = label("", "warn")                 # alte Statuszeile: Meldungen kommen jetzt als Toast
         self.f_meldung.hide()
         f.addWidget(self.f_meldung)
+        self.f_nacht = label("", "fett")                   # Nachtbetrieb: worauf gewartet wird (app/nachtbetrieb.py)
+        self.f_nacht.setStyleSheet(f"color: {FARBEN['accent2']};")
+        self.f_nacht.hide()
+        f.addWidget(self.f_nacht)
         self.f_system = label("", "dim")
         f.addWidget(self.f_system)
         senkrecht.addWidget(fuss)
@@ -990,6 +997,8 @@ class Hauptfenster(QMainWindow):
         for t in (self._timer_abholen, self._timer_status, getattr(self, "_timer_fertig", None)):
             if t is not None:
                 t.stop()
+        if getattr(self, "nachtbetrieb", None) is not None:
+            self.nachtbetrieb.stoppen()
         ws = self.kontext.warteschlange
         if ws is not None and hasattr(ws, "beenden"):
             try:

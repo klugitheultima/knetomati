@@ -31,7 +31,8 @@ def test_initialize_und_liste():
                      "lieferungen", "kneten", "modell_lesen", "auftrag_freigeben",
                      "bild_bearbeitet_ablegen", "markierung_erledigt", "version_bewerten", "feedback_liste", "feedback_holen", "feedback_status",
                      "baugruppen_wissen", "baugruppe_bauen", "freilauf_pruefen",
-                     "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle"}
+                     "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle",
+                     "wach_halten", "wach_freigeben", "nachtbetrieb_status"}
     assert not any("abnehm" in n for n in namen)
     assert "error" in rpc("quatsch")
 
@@ -166,3 +167,14 @@ def test_vorbereitung_komplett(tmp_path):
     assert f["status"] == "freigegeben" and f["beschreibung"] == "neu"
     mj = projekte.modell_lade(pid, b, m)
     assert mj["einstellungen"] == {"aufloesung": 1024, "max_dreiecke": 900} and mj["anweisung"] == "neu"
+
+
+def test_wach_sperren_per_mcp(werkstatt_tmp):
+    r = daten(aufruf("wach_halten", wer="FZ6", bis=30))
+    assert r["gilt"] and r["pid"] > 0 and (werkstatt_tmp / "wach" / "FZ6.json").is_file()
+    st = daten(aufruf("nachtbetrieb_status"))
+    assert st["an"] is False and "1 Wach-Sperre (FZ6)" in st["wartet_auf"]
+    assert st["ausschalten_gesperrt"]                       # Temp-Werkstatt: hier wird nie ausgeschaltet
+    assert daten(aufruf("wach_freigeben", wer="FZ6"))["freigegeben"] is True
+    assert daten(aufruf("nachtbetrieb_status"))["wartet_auf"] == "alles fertig"
+    assert aufruf("wach_halten", wer="x", bis="morgen früh").get("isError")

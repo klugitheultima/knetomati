@@ -21,6 +21,19 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `lieferungen` | bereitgestellte Modelle |
 | `rundum_ansehen`, `rundum_ansicht_ausschneiden`, `rundum_als_quelle` | 360°-Fotos (Equirect, Doppel-Fischauge, `.insp`): ansehen (Equirect-Vorschau, 8 Ansichten, Fassaden-Vorschläge), perspektivische Ansichten ausschneiden (`yaw`/`pitch`/`fov`/`breite`/`hoehe`), eine Ansicht als Quelle ins Modell übernehmen (Lizenz eigen, Ausschnitt und Stitch-Parameter unter `rundum`). Siehe `core/dienste/rundum.py` |
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
+| `wach_halten`, `wach_freigeben`, `nachtbetrieb_status` | Nachtbetrieb: „ich arbeite noch“ sagen (Wach-Sperre), wieder freigeben, und abfragen, worauf der Nachtbetrieb wartet. Siehe unten |
+
+## Nachtbetrieb und Wach-Sperren
+Ist in der App der Schalter **Nachtbetrieb** an, knetet sie alle freigegebenen Aufträge fertig und schaltet danach den Rechner aus
+(nach 2 freien Prüfungen im Abstand von 30 s und einem Countdown von 2 Minuten). Fehler halten das Ausschalten nicht auf.
+Arbeitest du als KI-Sitzung länger, ohne dass ein Job in der Warteschlange liegt (z. B. Bild bearbeiten, Ergebnis prüfen):
+- `wach_halten(wer, bis)`: legt `werkstatt/wach/<wer>.json` = `{wer, seit, bis, pid}` an. `bis` = ISO-Zeit oder Minuten ab jetzt, ohne `bis` höchstens 12 h.
+  Die `pid` ist die des MCP-Servers: endet deine Sitzung, gilt die Sperre nicht mehr.
+- `wach_freigeben(wer)`: Sperre löschen, sobald du fertig bist.
+- `nachtbetrieb_status()`: an/aus, `wartet_auf` (z. B. „wartet auf: 2 Jobs, 1 Wach-Sperre (FZ6)“), alle Sperren mit `gilt`/`grund`,
+  Bilanz der Nacht, letzte Prüfung der App, `ausschalten_gesperrt` (Testumgebung).
+Andere Programme dürfen die Datei auch selbst anlegen. Abgelaufene Sperren, Sperren mit totem Prozess und unlesbare Dateien gelten nicht.
+Protokoll: `werkstatt/logs/nachtbetrieb.log`.
 
 ## Materialplätze
 `kneten` und `auftrag_anlegen` nehmen `materialplaetze` an, z. B. `["ConcreteDark", "Concrete", "Steel", "Team", "LightWarm"]`. Das steht im Auftrag (`auftrag.json`: `materialplaetze`; `auftrag.md` unter „Vorgaben“: `- materialplaetze: A, B, C`).
