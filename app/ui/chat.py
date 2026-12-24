@@ -441,7 +441,9 @@ class ChatAnsicht(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(8)
-        kopf = QHBoxLayout()
+        self._kopf = QWidget()
+        kopf = QHBoxLayout(self._kopf)
+        kopf.setContentsMargins(0, 0, 0, 0)
         kopf.setSpacing(12)
         self.titel = label("💭 Werkstatt-Chat", "h1")
         kopf.addWidget(self.titel)
@@ -452,7 +454,7 @@ class ChatAnsicht(QWidget):
         b_einst = knopf("⚙ KI-Verbindung", "werkzeug", lambda: fenster.zeige("einstellungen") if hasattr(fenster, "zeige") else None,
                         ("KI-Verbindung", "Einstellungen: KI-Sitzung als MCP-Server einrichten, Startauftrag kopieren."))
         kopf.addWidget(b_einst)
-        v.addLayout(kopf)
+        v.addWidget(self._kopf)
         self.panel = ChatPanel(fenster, kontext, kompakt=False)
         fl = self.panel.filterleiste
         self.quelle = QComboBox()
@@ -477,6 +479,10 @@ class ChatAnsicht(QWidget):
         self.panel.gelesen.connect(lambda: fenster._badges() if hasattr(fenster, "_badges") else None)
         kontext.projekt_geaendert.connect(lambda _p: self.neu(projekt_zuerst=True))
         self.neu(projekt_zuerst=True)
+
+    def meldungs_zeile(self):
+        """Kurzmeldungen (app/ui/toast.py) erscheinen in der Titelzeile, frei zwischen Titel und KI-Status."""
+        return self._kopf, self._kopf.rect()
 
     def _quellen_fuellen(self, projekt_zuerst=False):
         """Auswahl „Projekt-Chat / Allgemein“; nach einem Projektwechsel steht sie auf dem Projekt."""

@@ -46,7 +46,12 @@ class EinstellungenAnsicht(QWidget):
         aussen = QVBoxLayout(self)
         aussen.setContentsMargins(14, 12, 14, 12)
         aussen.setSpacing(10)
-        aussen.addWidget(label("⚙ Einstellungen", "h1"))
+        self._kopf = QWidget()
+        kl = QHBoxLayout(self._kopf)
+        kl.setContentsMargins(0, 0, 0, 0)
+        kl.addWidget(label("⚙ Einstellungen", "h1"))
+        kl.addStretch(1)
+        aussen.addWidget(self._kopf)
         reiter = QHBoxLayout()
         b = knopf("🤖 KI-Verbindung", "werkzeug", checkbar=True)
         b.setChecked(True)
@@ -138,6 +143,10 @@ class EinstellungenAnsicht(QWidget):
         self._timer.timeout.connect(self.status_neu)
         self.startauftrag_laden()
         self.status_neu()
+
+    def meldungs_zeile(self):
+        """Kurzmeldungen („… kopiert“) erscheinen in der Titelzeile."""
+        return self._kopf, self._kopf.rect()
 
     # ---------- Status
     def status_neu(self):
