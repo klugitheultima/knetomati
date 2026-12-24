@@ -10,6 +10,7 @@ Abnehmen geht nur hier in der Oberfläche (nie per KI/MCP).
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -274,6 +275,13 @@ class Ansicht3DSeite(QWidget):
                                        "", "Öffnet daneben die Schublade „Prüfstand“."))
         self.b_bewegung = self.b_pruefstand                 # (alter Name: die Bewegungs-Ansicht steckt im Prüfstand)
         leiste.layout().addWidget(self.b_pruefstand)
+        self.b_ego = knopf("👁 Ego", "werkzeug", checkbar=True, klick=self.ego_umschalten,
+                           tip=("Ego-Kamera", "Durch das Modell laufen wie im Ego-Modus eines Spiels: Augenhöhe 1,7 m, "
+                                "Start vor dem Modell mit Blick darauf.",
+                                "", "WASD oder Pfeile laufen (Umschalt = schneller), Maus ziehen = umsehen, Esc = zurück."))
+        leiste.layout().addWidget(self.b_ego)
+        self._ego = False
+        self._ego_kamera: dict | None = None
         # Ansicht-Optionen: seltener gebraucht, darum in einem Menü
         self.b_optionen = knopf("👁 Ansicht ▾", "werkzeug", tip=("Ansicht-Optionen", "Maßstabsfigur, Kollisionskörper, RTS-Kamera, Bild speichern."))
         self.optionen_menue = QMenu(self)
@@ -447,6 +455,8 @@ class Ansicht3DSeite(QWidget):
         self.pruefstand.wunsch_allgemein.connect(lambda: self.allgemeiner_wunsch(im_pruefstand=True))
         self.pruefstand.wunsch_speichern.connect(lambda: (setattr(self, "_neu_ziel", "pruefstand"), self._marke_anlegen()))
         self.pruefstand.wunsch_gewaehlt.connect(self._springe)
+        self.pruefstand.ego_umschalten.connect(self.ego_umschalten)
+        self.ansicht.ego_stand.connect(lambda d: self._ego_anzeigen(bool(d.get("aktiv"))))
         self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefstand_stand_pruefen())
         self._ps_stand: str | None = None
         self._ps_timer = QTimer(self)                      # Stand (Zustand, Gelenke, Clip) für Wunschtext und blasse Marken
@@ -704,6 +714,30 @@ class Ansicht3DSeite(QWidget):
         return True
 
     bewegung_starten = pruefstand_starten          # (alter Name)
+
+    # ---------- Ego-Kamera ----------
+    def ego_umschalten(self, an: bool):
+        """👁 Ego: Ego-Kamera in Augenhöhe 1,7 m an (Start vor dem Modell auf der −Z-Seite) bzw. zurück zur Orbit-Kamera.
+        Esc in der Ansicht oder der Ansichtswürfel führen ebenfalls zurück."""
+        an = bool(an) and self.ansicht.hat_webgl() is not False
+        if an and self._vgl_version is not None:
+            self._vergleich_beenden()
+        self.ansicht.ego(an)
+        self._ego_anzeigen(an)
+
+    def ego_aktiv(self) -> bool:
+        return self._ego
+
+    def _ego_anzeigen(self, an: bool):
+        self._ego = bool(an)
+        if self.b_ego.isChecked() != self._ego:
+            self.b_ego.blockSignals(True)
+            self.b_ego.setChecked(self._ego)
+            self.b_ego.blockSignals(False)
+        if getattr(self, "pruefstand", None) is not None:
+            self.pruefstand.ego_zeigen(self._ego)
+        self._ps_stand = None
+        self._pruefstand_stand_pruefen()
 
     def pruefstand_offen(self) -> bool:
         return bool(getattr(self, "pruefstand", None) is not None and self.pruefstand.aktiv)
@@ -1555,6 +1589,10 @@ class Ansicht3DSeite(QWidget):
             self._marken_senden()
         self.b_markieren.setChecked(False)
         self._neu_allgemein = True
+        self._ego_kamera = None
+        if self._ego:                                   # in der Ego-Ansicht: Augenposition auch ohne Stelle merken
+            self.ansicht.js_wert("JSON.stringify(viewer.kameraInfo())",
+                                 lambda t: setattr(self, "_ego_kamera", json.loads(t) if isinstance(t, str) else None))
         if im_pruefstand and self.pruefstand_offen():
             self._pruefstand_box("💬 Allgemeiner Wunsch fürs ganze Modell – schreib (oder diktiere), was sich ändern soll.")
             return
@@ -1585,6 +1623,8 @@ class Ansicht3DSeite(QWidget):
             box.show()
             return
         punkt, kamera = self._neu_punkt if self._neu_punkt is not None else (None, None)
+        if kamera is None and self._ego_kamera and self._ego_kamera.get("ego"):
+            kamera = self._ego_kamera
         arten = chips.arten()
         if not ps:
             self._wunsch_ablegen(vd, text, punkt, kamera, arten, self.zustand_pose(), None, None)
@@ -1667,7 +1707,8 @@ class Ansicht3DSeite(QWidget):
             aus_ps = bool(m.get("zustand")) or (m.get("pose") or {}).get("quelle") == "pruefstand"
             if aus_ps:                                             # im Prüfstand: Schadenszustand, Stellung bzw. Clip und Zeit
                 zp = label("🧪 Prüfstand: " + (kern.wert("pruefstand.pose_text", m.get("pose"), m.get("zustand"), standard="")
-                                               or "intakt, Grundstellung") + (" · mit Bild" if m.get("bild") else ""),
+                                               or "intakt, Grundstellung") + (" · mit Bild" if m.get("bild") else "")
+                           + (" · 👁 Ego" if (m.get("kamera") or {}).get("ego") else ""),
                            "dim", wort=True)
                 zp.setContentsMargins(34, 0, 0, 0)
                 f.layout().addWidget(zp)
@@ -1731,10 +1772,13 @@ class Ansicht3DSeite(QWidget):
             return
         z, pose = self.pruefstand_stand()
         t = kern.wert("pruefstand.pose_text", pose, z, standard="")
-        schluessel = f"{z}|{t}"
+        schluessel = f"{z}|{t}|{self._ego}"
         if schluessel != self._ps_stand:
             self._ps_stand = schluessel
-            self.pruefstand.stand_zeigen(t or (f"Zustand {z}" if z != "intakt" else ""))
+            t = t or (f"Zustand {z}" if z != "intakt" else "")
+            if self._ego:
+                t = (t + " · " if t else "") + "Ego-Kamera (Augenposition)"
+            self.pruefstand.stand_zeigen(t)
             self._marken_senden([{"nr": len(self._marken) + 1, "text": "(neu)", "punkt": self._neu_punkt[0],
                                   "erledigt": False}] if self._neu_punkt is not None else None)
 
@@ -1759,9 +1803,7 @@ class Ansicht3DSeite(QWidget):
                 self.pruefstand_starten()
             self.pruefstand.zustand_waehlen(m.get("zustand") or "intakt")
             self.bewegung.pose_setzen(m.get("pose"))
-            kam = m.get("kamera") or {}
-            if kam.get("pos") and kam.get("ziel"):
-                self.ansicht.kamera_setzen(kam["pos"], kam["ziel"])
+            self._kamera_wiederherstellen(m.get("kamera") or {})
             self._ps_stand = None
             self._pruefstand_stand_pruefen()
             return
@@ -1772,9 +1814,19 @@ class Ansicht3DSeite(QWidget):
                 self.zustand_waehlen(z["id"])
             elif pose:                                   # Zustand gibt es in dieser Version nicht als Chip: direkt stellen
                 self.ansicht.zustand_setzen(pose)
-        kam = m.get("kamera") or {}
-        if kam.get("pos") and kam.get("ziel"):
+        self._kamera_wiederherstellen(m.get("kamera") or {})
+
+    def _kamera_wiederherstellen(self, kam: dict):
+        """Blickwinkel einer Markierung: Ego-Kamera (Augenposition, Blickziel) oder Orbit-Kamera."""
+        if not (kam.get("pos") and kam.get("ziel")):
+            return
+        if kam.get("ego"):
+            self.ansicht.ego_setzen(kam["pos"], kam["ziel"])
+            self._ego_anzeigen(True)
+        else:
             self.ansicht.kamera_setzen(kam["pos"], kam["ziel"])
+            if self._ego:
+                self._ego_anzeigen(False)
 
     def _marke_fokus(self, nr):
         for m in self._marken:

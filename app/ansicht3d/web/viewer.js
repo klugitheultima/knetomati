@@ -5,6 +5,7 @@ import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
 import { erstelleBewegung } from './bewegung.js';
 import { erstelleZustaende } from './zustaende.js';
 import { erstellePruefstand } from './pruefstand.js';
+import { erstelleEgo } from './ego.js';
 
 // Hüllkasten nur über sichtbare Netze (Kollisionskörper zählen nicht mit)
 function sichtBox(obj) {
@@ -222,8 +223,8 @@ const api = {
       el.onclick = () => sende('markierungGewaehlt', m.nr);
       host.appendChild(el); marken.push({ el, punkt: new THREE.Vector3(...m.punkt) });
     }); },
-  kamera(pos, ziel) { if (!renderer) return; kamera.position.set(...pos); steuerung.target.set(...ziel); steuerung.update(); },
-  kameraInfo() { return { pos: kamera.position.toArray(), ziel: steuerung.target.toArray() }; },
+  kamera(pos, ziel) { if (!renderer) return; if (ego && ego.aktiv()) ego.stopp(); kamera.position.set(...pos); steuerung.target.set(...ziel); steuerung.update(); },
+  kameraInfo() { return { pos: kamera.position.toArray(), ziel: steuerung.target.toArray(), ...(ego && ego.aktiv() ? { ego: true } : {}) }; },
   rts() { if (!modell) return; const t = steuerung.target.clone(); const d = kamera.position.distanceTo(t);
     kamera.position.set(t.x + d * 0.5, t.y + d * 0.75, t.z - d * 0.65); steuerung.update(); },
   masstab(an) { if (!renderer) return;
@@ -280,6 +281,9 @@ if (zust) Object.assign(api, zust.api);
 // Prüfstand (Schadenszustände, Kollisionsboxen, Bruchstücke) – eigene Datei pruefstand.js
 const pst = renderer ? erstellePruefstand({ holeModell: () => modell, istKollision, neuFaerben: () => modusAnwenden() }) : null;
 if (pst) Object.assign(api, pst.api);
+// Ego-Kamera (Augenhöhe 1,7 m, WASD + Maus, Esc = zurück) – eigene Datei ego.js
+const ego = renderer ? erstelleEgo({ kamera, steuerung, element: renderer.domElement, holeModell: () => modell, sende }) : null;
+if (ego) Object.assign(api, ego.api);
 window.viewer = api;
 
 // ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------
@@ -355,6 +359,7 @@ function einpassenAnimiert() {
   sende('ansichtGewaehlt', 'einpassen');
 }
 function fliegeZu(ziel, pos) {
+  if (ego && ego.aktiv()) ego.stopp();            // Ansichtswürfel/Einpassen führen zurück zur Orbit-Kamera
   const von = { pos: kamera.position.clone(), ziel: steuerung.target.clone() };
   flug = { von, nach: { pos, ziel }, t0: performance.now(), dauer: 320 };
 }
@@ -413,7 +418,7 @@ if (renderer) {
     if (!t.length) return;
     if (waehlModus) { sende('flaecheGewaehlt', JSON.stringify({ punkt: t[0].point.toArray() })); return; }
     sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),
-      kamera: { pos: kamera.position.toArray(), ziel: steuerung.target.toArray() } }));
+      kamera: { pos: kamera.position.toArray(), ziel: steuerung.target.toArray(), ...(ego && ego.aktiv() ? { ego: true } : {}) } }));
   });
 }
 
@@ -465,9 +470,9 @@ const uhrDelta = () => { const j = performance.now(), d = Math.min((j - uhrZulet
 function schleife() {
   requestAnimationFrame(schleife);
   if (!renderer) return;
-  flugSchritt();
-  steuerung.update();
   const dt = uhrDelta();
+  if (ego && ego.aktiv()) ego.schritt(dt);
+  else { flugSchritt(); steuerung.update(); }
   if (bew) { bew.schritt(dt); bew.ausrichten(kamera); }
   if (zust) zust.schritt(dt);
   const w = window.innerWidth, h = window.innerHeight;

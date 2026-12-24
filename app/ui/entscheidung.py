@@ -180,7 +180,17 @@ def _ohne_stelle(m: dict) -> str:
 
 
 def _pose_vorsatz(m: dict) -> str:
-    """Schadenszustand und Stellung, in denen der Wunsch entstand (Prüfstand bzw. Zustand der 3D-Ansicht)."""
+    """Schadenszustand und Stellung, in denen der Wunsch entstand (Prüfstand bzw. Zustand der 3D-Ansicht), dazu die
+    Augenposition, wenn er in der Ego-Kamera entstand."""
+    kam = m.get("kamera") or {}
+    ego = ""
+    if kam.get("ego") and len(kam.get("pos") or []) == 3:
+        x, y, z = (f"{float(v):.1f}".replace(".", ",") for v in kam["pos"])
+        ego = f"(in der Ego-Ansicht, Auge bei x {x} / y {y} / z {z} m) "
+    return _stand_vorsatz(m) + ego
+
+
+def _stand_vorsatz(m: dict) -> str:
     pose, zustand = m.get("pose"), m.get("zustand")
     if not pose and not zustand:
         return ""

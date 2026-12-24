@@ -96,6 +96,7 @@ def _bruecke_klasse():
         sig_clip = Signal(str)
         sig_abfahren_fertig = Signal()
         sig_zustand = Signal(str)
+        sig_ego = Signal(str)
 
         @Slot()
         def bereit(self): self.sig_bereit.emit()
@@ -135,6 +136,9 @@ def _bruecke_klasse():
 
         @Slot(str)
         def zustandStand(self, t): self.sig_zustand.emit(t)
+
+        @Slot(str)
+        def egoStand(self, t): self.sig_ego.emit(t)
     return Bruecke
 
 
@@ -152,6 +156,7 @@ class Ansicht3D(QWidget):
     clip_stand = Signal(dict)             # Bewegung: {name, zeit, dauer, laeuft, tempo}
     abfahren_fertig = Signal()
     zustand_stand = Signal(dict)          # Zustände: {zustand, spielt, laeuft, clips} – z. B. „Abspielen fertig“
+    ego_stand = Signal(dict)              # Ego-Kamera im Viewer beendet (Esc, Ansichtswürfel): {aktiv: False, pos, …}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -219,6 +224,7 @@ class Ansicht3D(QWidget):
         self._br.sig_clip.connect(self._js_clip)
         self._br.sig_abfahren_fertig.connect(self.abfahren_fertig)
         self._br.sig_zustand.connect(self._js_zustand)
+        self._br.sig_ego.connect(self._js_ego)
         self._kanal = QWebChannel(self._ansicht.page())
         self._kanal.registerObject("bruecke", self._br)
         self._ansicht.page().setWebChannel(self._kanal)
@@ -278,6 +284,12 @@ class Ansicht3D(QWidget):
     def _js_zustand(self, text: str):
         try:
             self.zustand_stand.emit(json.loads(text))
+        except ValueError:
+            pass
+
+    def _js_ego(self, text: str):
+        try:
+            self.ego_stand.emit(json.loads(text))
         except ValueError:
             pass
 
@@ -487,6 +499,19 @@ class Ansicht3D(QWidget):
         """Schadenszustand zeigen (intakt, beschaedigt, …): blendet die Zustandsknoten um. Objekte ohne ihn bleiben intakt.
         ``plan`` {zeigen, verbergen} (Knotenpfade) schaltet zusätzlich Zustände über extras/Knotennamen um."""
         self._js(f"viewer.schadenSetzen && viewer.schadenSetzen({json.dumps(zustand or 'intakt')}, {json.dumps(plan)})")
+
+    # ---------- Ego-Kamera (Augenhöhe 1,7 m; siehe web/ego.js) ----------
+    def ego(self, an: bool):
+        """Ego-Kamera an (Start vor dem Modell auf der −Z-Seite, Blick darauf) bzw. zurück zur Orbit-Kamera."""
+        self._js("viewer.egoStart && viewer.egoStart()" if an else "viewer.egoStopp && viewer.egoStopp()")
+        if an and self._ansicht is not None:
+            self._ansicht.setFocus(Qt.OtherFocusReason)     # Tasten (WASD, Pfeile, Esc) gehen an die Ansicht
+
+    def ego_setzen(self, pos, ziel):
+        """Ego-Kamera an eine Augenposition mit Blick auf ``ziel`` (z. B. aus einer Markierung)."""
+        self._js(f"viewer.egoSetzen && viewer.egoSetzen({json.dumps(list(pos))},{json.dumps(list(ziel))})")
+        if self._ansicht is not None:
+            self._ansicht.setFocus(Qt.OtherFocusReason)
 
     def kollisions_boxen(self, boxen: list | None):
         """Kollisionsboxen aus beilagen/zustaende.json als gelbes Drahtgitter (lokale Modellmeter); leer = aus."""

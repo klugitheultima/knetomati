@@ -47,6 +47,8 @@ def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None
         eintrag["allgemein"] = True
     if isinstance(kamera, dict) and kamera.get("pos") and kamera.get("ziel"):
         eintrag["kamera"] = {"pos": list(kamera.get("pos", [])), "ziel": list(kamera.get("ziel", []))}
+        if kamera.get("ego"):
+            eintrag["kamera"]["ego"] = True          # Ego-Kamera (Augenhöhe 1,7 m): pos = Auge
     elif punkt is not None:
         eintrag["kamera"] = {"pos": list((kamera or {}).get("pos", [])), "ziel": list((kamera or {}).get("ziel", []))}
     eintrag["erledigt"] = False

@@ -385,3 +385,85 @@ def test_pruefstand_zustaende_ueber_extras_im_viewer(tmp_path):
         f.close()
         f.deleteLater()
         warte(sek=0.2)
+
+
+def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
+    """👁 Ego: Start vor dem Modell (−Z) in 1,7 m Augenhöhe mit Blick darauf, WASD mit 1,5 m/s (Umschalt schneller),
+    Boden unter den Füßen, Umsehen, „Wunsch hier“ merkt die Augenposition, Esc zurück, Wiederherstellen."""
+    from tests.test_gui import warte
+    from app.ui import entscheidung
+    from core.dienste import versionen
+    f, vd = _fenster(tmp_path, demo_glb.extras_zustaende, "Haus")
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps = s.ansicht, s.pruefstand
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15)
+        orbit = _js(a3, "JSON.stringify(viewer.kameraInfo())")
+        assert s.b_ego.text() == "👁 Ego"
+        s.b_ego.click()
+        assert s.ego_aktiv() and s.b_ego.isChecked()
+        e = _js(a3, "JSON.stringify(viewer.egoInfo())")
+        assert e["aktiv"] and e["pos"] == pytest.approx([2.0, 1.7, -2.0], abs=1e-3) and e["yaw"] == pytest.approx(0)
+        assert e["ziel"][2] > e["pos"][2]                                     # Blick nach +Z, aufs Modell
+        assert _js(a3, "JSON.stringify(viewer.kameraInfo())")["ego"] is True
+        # 1 s vorwärts: 1,5 m
+        e = _js(a3, "viewer.egoTaste('KeyW', true); const a = viewer.egoSchritt(1); viewer.egoTaste('KeyW', false); "
+                    "JSON.stringify(a)")
+        assert e["pos"][2] == pytest.approx(-0.5, abs=1e-3) and e["pos"][1] == pytest.approx(1.7, abs=1e-3)
+        # Wunsch hier in der Ego-Ansicht: echter Klick in die Bildmitte (auf die Wand)
+        s.pruefstand_starten()
+        assert ps.b_ego.isChecked()
+        ps.zustand_waehlen("besetzt")
+        ps.b_hier.click()
+        _js(a3, "const el = document.querySelector('canvas'), r = el.getBoundingClientRect(); "
+                "const o = {clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, bubbles: true}; "
+                "el.dispatchEvent(new PointerEvent('pointerdown', o)); el.dispatchEvent(new PointerEvent('pointerup', o)); 1")
+        assert warte(lambda: ps.neu_box.isVisibleTo(ps), 5)
+        punkt, kam = s._neu_punkt
+        assert kam.get("ego") is True and punkt[2] == pytest.approx(0.0, abs=1e-3)       # Wand bei z = 0
+        warte(sek=0.6)
+        assert "Ego-Kamera" in ps.stand_text.text()
+        gespeichert = []
+        s.wunsch_gespeichert.connect(gespeichert.append)
+        ps.neu_text.setText("Tür breiter")
+        ps.b_speichern.click()
+        assert warte(lambda: gespeichert, 8)
+        w = versionen.markierungen_lesen(vd)[0]
+        assert w["kamera"]["ego"] is True and w["zustand"] == "besetzt"
+        assert w["kamera"]["pos"] == pytest.approx(e["pos"], abs=1e-3)
+        assert "in der Ego-Ansicht, Auge bei x 2,0 / y 1,7 / z -0,5 m" in entscheidung.wunsch_text(vd)
+        # mit Umschalt 3× so schnell ins Haus: dort steht man auf dem Sockel (0,3 m); D = rechts (−X), umsehen
+        e = _js(a3, "viewer.egoTaste('ArrowUp', true); viewer.egoTaste('ShiftLeft', true); const b = viewer.egoSchritt(0.8); "
+                    "viewer.egoTaste('ArrowUp', false); viewer.egoTaste('ShiftLeft', false); JSON.stringify(b)")
+        assert e["pos"][2] == pytest.approx(3.1, abs=1e-3) and e["fuss"] == pytest.approx(0.3, abs=1e-3)
+        assert e["pos"][1] == pytest.approx(2.0, abs=1e-3)
+        e = _js(a3, "viewer.egoTaste('KeyD', true); const c = viewer.egoSchritt(1); viewer.egoTaste('KeyD', false); "
+                    "JSON.stringify(c)")
+        assert e["pos"][0] == pytest.approx(0.5, abs=1e-3)
+        e = _js(a3, "JSON.stringify(viewer.egoUmsehen(-200, 0))")
+        assert e["yaw"] > 45                                                  # nach links (zu +X) gedreht
+        # Esc in der Ansicht: zurück zur Orbit-Kamera (wie vorher), Knöpfe gehen aus
+        _js(a3, "window.dispatchEvent(new KeyboardEvent('keydown', {code: 'Escape', key: 'Escape'})); 1")
+        assert warte(lambda: not s.ego_aktiv(), 3) and not s.b_ego.isChecked() and not ps.b_ego.isChecked()
+        k = _js(a3, "JSON.stringify(viewer.kameraInfo())")
+        assert "ego" not in k and k["pos"] == pytest.approx(orbit["pos"], abs=1e-3)
+        # Wunsch anklicken: Ego-Kamera wieder an derselben Augenposition, Zustand „besetzt“
+        ps.zustand_waehlen("intakt")
+        s._springe(w)
+        assert s.ego_aktiv() and ps.b_ego.isChecked() and ps.zustand == "besetzt"
+        assert warte(lambda: (_js(a3, "JSON.stringify(viewer.egoInfo())") or {}).get("aktiv"), 3)
+        e2 = _js(a3, "JSON.stringify(viewer.egoInfo())")
+        assert e2["pos"] == pytest.approx(w["kamera"]["pos"], abs=1e-3) and e2["yaw"] == pytest.approx(0, abs=0.5)
+        # Ansichtswürfel/Einpassen beendet die Ego-Kamera ebenfalls
+        a3.ansicht_setzen("vorne")
+        assert warte(lambda: not s.ego_aktiv(), 3)
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)

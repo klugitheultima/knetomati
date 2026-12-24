@@ -10,6 +10,9 @@ Bühne (die 3D-Ansicht bleibt daneben groß sichtbar):
    ``beilagen/zustaende.json`` (gelbes Drahtgitter) und farbig abgesetzte Bruchstücke. Daten: ``core.dienste.pruefstand``.
 2. **Bewegung und Drehpunkte** – die Bewegungs-Ansicht (``app.ui.bewegung.BewegungPanel``) unverändert eingebettet:
    Gelenke mit Drehpunkt, Achse und Bereich, Regler, Clips mit Zeitleiste und Tempo, Durchdringung (auch live im Clip).
+Dazu „Ansicht und Overlays“: die Ego-Kamera (👁 Ego, Augenhöhe 1,7 m) und die Stelle für weitere Einblendungen
+(``overlay_hinzu``, z. B. ein Grundriss als Draufsicht).
+
 3. **Feedback** – „Wunsch hier“ (oben) setzt eine Markierung, die Schadenszustand, Gelenkstellung bzw. Clip und Zeit und
    einen Bildausschnitt speichert; „Allgemeiner Wunsch“ ohne Stelle. Die Wunschliste darunter stellt beim Klick genau
    diesen Stand wieder her. Speichern und Wiederherstellen erledigt die 3D-Seite (``Ansicht3DSeite``).
@@ -68,6 +71,7 @@ class PruefstandPanel(QWidget):
     wunsch_allgemein = Signal()
     wunsch_speichern = Signal()
     wunsch_gewaehlt = Signal(dict)            # Klick auf einen Wunsch in der Liste → Stand wiederherstellen
+    ego_umschalten = Signal(bool)             # „👁 Ego“ im Prüfstand (gleich wie der Knopf in der Werkzeugleiste)
 
     def __init__(self, ansicht, bewegung, hintergrund=None):
         super().__init__()
@@ -120,6 +124,25 @@ class PruefstandPanel(QWidget):
         self.fb_leiste.layout().addWidget(self.neu_box)
         l.addWidget(self.fb_leiste)
 
+        # Ansicht: Ego-Kamera und Overlays (Draufsicht, Grundriss … – Stelle für weitere Einblendungen)
+        self.a_ansicht = Abschnitt("", "Ansicht und Overlays", "Ego-Kamera in Augenhöhe 1,7 m: WASD oder Pfeiltasten laufen "
+                                   "(Umschalt = schneller), Maus ziehen sieht sich um, Esc führt zurück. „Wunsch hier“ "
+                                   "funktioniert auch dort und merkt sich die Augenposition.")
+        ak = QHBoxLayout()
+        ak.setSpacing(8)
+        self.b_ego = knopf("👁  Ego", "werkzeug", checkbar=True, klick=lambda an: self.ego_umschalten.emit(bool(an)),
+                           tip=("Ego-Kamera", "Durch das Modell laufen wie im Ego-Modus eines Spiels (Augenhöhe 1,7 m).",
+                                "", "WASD/Pfeile, Umschalt schneller, Maus ziehen = umsehen, Esc = zurück."))
+        ak.addWidget(self.b_ego)
+        ak.addStretch(1)
+        self.a_ansicht.add(ak)
+        # Overlays: weitere Einblendungen (z. B. Grundriss aus beilagen/grundriss.json als Draufsicht) hängen sich hier
+        # über ``overlay_hinzu(widget)`` ein – je Overlay eine Zeile mit Schalter; der Viewer-Teil gehört in web/.
+        self.overlay_liste = QVBoxLayout()
+        self.overlay_liste.setSpacing(6)
+        self.a_ansicht.add(self.overlay_liste)
+        l.addWidget(self.a_ansicht)
+
         # 1 Schadenszustände
         self.a_schaden = Abschnitt("", "Schadenszustände", "Klick auf einen Zustand blendet ihn im 3D ein. Objekte, die diesen "
                                    "Zustand nicht haben, bleiben intakt.")
@@ -169,6 +192,16 @@ class PruefstandPanel(QWidget):
         l.addStretch(1)
         ansicht.geladen.connect(self._modell_geladen)
         self._aufbauen()
+
+    def overlay_hinzu(self, widget) -> None:
+        """Weiteres Overlay (Schalter/Zeile) im Abschnitt „Ansicht und Overlays“ einhängen."""
+        self.overlay_liste.addWidget(widget)
+
+    def ego_zeigen(self, an: bool):
+        if self.b_ego.isChecked() != bool(an):
+            self.b_ego.blockSignals(True)
+            self.b_ego.setChecked(bool(an))
+            self.b_ego.blockSignals(False)
 
     # ---------- Ein/Aus ----------
     def aktivieren(self, glb):
@@ -349,7 +382,8 @@ class PruefstandPanel(QWidget):
     def wuensche_zeigen(self, marken: list[dict], aktiv_fn=None):
         """Wünsche aus dem Prüfstand (mit Zustand bzw. Pose) – Klick stellt ihren Stand wieder her."""
         leeren(self.wunsch_liste)
-        eigene = [m for m in marken if m.get("zustand") or (m.get("pose") or {}).get("quelle") == "pruefstand"]
+        eigene = [m for m in marken if m.get("zustand") or (m.get("pose") or {}).get("quelle") == "pruefstand"
+                  or (m.get("kamera") or {}).get("ego")]
         self.wunsch_leer.setVisible(not eigene)
         if not eigene:
             return
@@ -365,6 +399,8 @@ class PruefstandPanel(QWidget):
             oben.addWidget(label(m.get("text", ""), "durchgestrichen" if m.get("erledigt") else "text", wort=True), 1)
             f.layout().addLayout(oben)
             st = kern.wert("pruefstand.pose_text", m.get("pose"), m.get("zustand"), standard="")
+            if (m.get("kamera") or {}).get("ego"):
+                st = (st + " · " if st else "") + "👁 Ego-Kamera"
             if st:
                 zl = label("🧪 " + st, "dim", wort=True)
                 zl.setContentsMargins(32, 0, 0, 0)
