@@ -595,17 +595,19 @@ class _ZuStreifen(QPushButton):
         p.setPen(QPen(QColor(FARBEN["cyan"] if hover else FARBEN["line"]), 1))
         p.setBrush(QColor(_hex_alpha(FARBEN["panel2"], 200)))
         p.drawRoundedRect(r, 10, 10)
+        from PySide6.QtCore import QPointF
+        from app.ui.deko import male_icon
+        farbe = QColor(FARBEN["cyan"] if hover else FARBEN["dim"])
+        male_icon(p, "chat", QPointF(self.width() / 2, 20), 18, farbe)
         f = QFont(self.font())
         f.setPixelSize(GROESSE["klein"])
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QColor(FARBEN["text"]))
-        p.drawText(0, 8, self.width(), 22, Qt.AlignHCenter, "💭")
         p.save()
-        p.translate(self.width() / 2 + 5, 40)
+        p.translate(self.width() / 2 - 5, 40)            # senkrecht von oben nach unten lesbar
         p.rotate(90)
-        p.setPen(QColor(FARBEN["dim"] if not hover else FARBEN["cyan"]))
-        p.drawText(0, 0, "Chat  ‹")
+        p.setPen(farbe)
+        p.drawText(0, 0, 120, 14, Qt.AlignLeft | Qt.AlignVCenter, "Chat aufklappen")
         p.restore()
         if self.zahl:
             p.setPen(QPen(QColor(FARBEN["bg"]), 2))
