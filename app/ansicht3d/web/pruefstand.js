@@ -2,6 +2,7 @@
 // Kollisionsboxen aus beilagen/zustaende.json als Drahtgitter, Bruchstücke farbig absetzen.
 // Welche Zustände es gibt und was geprüft wird, liest Python (core/dienste/pruefstand.py); hier wird nur angezeigt.
 import * as THREE from 'three';
+import { findeKnoten } from './bewegung.js';
 
 const BRUCH_FARBEN = [0xff8a2a, 0x00f0ff, 0xff2bd6, 0x7dff6a, 0xffd400, 0x8a7dff, 0xff5c7a, 0x3ad1a0];
 const BOX_FARBE = 0xffd400;
@@ -19,11 +20,27 @@ function basisName(o, z) {
   return n;
 }
 
+// Zustände über extras/Knotennamen (ohne KHR_node_visibility): Wrack, Schaden-Zusatz, Gerüst und Betriebsteile sind im
+// Grundzustand ausgeblendet – sonst lägen Wrack und intaktes Modell übereinander. Bauphasen bleiben sichtbar.
+const SONDER_NAMEN = { zerstoert: 'zerstoert', destroyed: 'zerstoert', damage: 'damage', geruest: 'geruest', betrieb: 'betrieb' };
+function sonderArt(o) {
+  const u = o.userData || {};
+  if (u.zustand) return null;
+  if (u.damage_only) return 'zerstoert';
+  if (u.build_only) return 'geruest';
+  if (u.state_only) return 'betrieb';
+  if (u.phase_id !== undefined) return 'phase';
+  const n = String(o.name || '').toLowerCase().replace(/_\d+$/, '');
+  return SONDER_NAMEN[n] || null;
+}
+
 export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
   let gruppen = [];            // [{basis, eltern, knoten: Map(zustand -> Object3D)}]
   let aktuell = 'intakt';
   let bruchFarbig = false;
   let boxen = null;            // THREE.Group mit den Kollisionsboxen (Kind des Modells)
+  let sonder = [];             // Knoten mit Zuständen über extras/Knotennamen
+  let planSichtbar = [];
   const bruchMats = BRUCH_FARBEN.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.05,
     emissive: c, emissiveIntensity: 0.18 }));
 
@@ -79,11 +96,22 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
 
   const api = {
     // Zustand für alle Objekte mit Zuständen (Objekte ohne diesen Zustand bleiben intakt)
-    schadenSetzen(z) { aktuell = z || 'intakt'; anwenden(); return api.schadenInfo(); },
+    // plan (aus Python, für Zustände über extras): {zeigen: [pfad], verbergen: [pfad]} – Eltern vor Kindern
+    schadenSetzen(z, plan) {
+      aktuell = z || 'intakt'; anwenden();
+      const m = holeModell(); planSichtbar = [];
+      if (m && plan) {
+        (plan.zeigen || []).forEach(p => { const o = findeKnoten(m, p); if (o) { zeigen(o, true); planSichtbar.push(o.name); } });
+        (plan.verbergen || []).forEach(p => { const o = findeKnoten(m, p); if (o) zeigen(o, false); });
+        neuFaerben && neuFaerben();
+      }
+      return api.schadenInfo();
+    },
     schadenInfo() {
       const sichtbar = [], alle = new Set();
       gruppen.forEach(g => g.knoten.forEach((o, z) => { alle.add(z); if (o.visible) sichtbar.push(o.name); }));
-      return { zustand: aktuell, zustaende: [...alle], sichtbar, dreiecke: dreiecke(), boxen: boxen ? boxen.children.length : 0,
+      planSichtbar.forEach(n => sichtbar.includes(n) || sichtbar.push(n));
+      return { zustand: aktuell, zustaende: [...alle], sichtbar, sonder: sonder.length, dreiecke: dreiecke(), boxen: boxen ? boxen.children.length : 0,
         bruchFarbig, objekte: gruppen.length };
     },
     // Kollisionsboxen (lokale Modellmeter): [{mitte, groesse, drehung_y}] – leer/null blendet aus
@@ -108,7 +136,12 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
 
   return {
     api,
-    geladen(modell) { boxen = null; aktuell = 'intakt'; gruppen = sammeln(modell); },
+    geladen(modell) {
+      boxen = null; aktuell = 'intakt'; planSichtbar = []; gruppen = sammeln(modell);
+      sonder = [];
+      if (modell) modell.traverse(o => { const a = sonderArt(o); if (a) sonder.push([o, a]); });
+      sonder.forEach(([o, a]) => { if (a !== 'phase') zeigen(o, false); });
+    },
     // nach modusAnwenden: Bruchstücke farbig (je Stück eine Farbe)
     farbenAnwenden(originale) {
       const m = holeModell(); if (!m || !bruchFarbig) return;

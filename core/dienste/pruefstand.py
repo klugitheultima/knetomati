@@ -34,7 +34,10 @@ LOD_DATEIEN = (("lod0", ""), ("lod1", "_lod1"), ("lod2", "_lod2"))
 
 
 def text(zustand: str) -> str:
-    return TEXT.get(zustand, str(zustand).replace("_", " "))
+    z = str(zustand)
+    if z.startswith("phase_") and z not in TEXT:
+        return "Bauphase " + z[6:].replace("_", " ")
+    return TEXT.get(z, z.replace("_", " "))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -184,6 +187,134 @@ def _auswahl(gr: list[dict], zustand: str) -> tuple[set[int], set[int]]:
     return zeigen, verst
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Zustände über extras und Knotennamen (Bestände anderer Herkunft, ohne KHR_node_visibility)
+#
+# * ``extras.damage_only`` (oder Knoten „Zerstoert“/„Destroyed“): Wrack, ersetzt die Knoten aus ``extras.replaces``
+#   (Pfade, durch Komma getrennt; ohne Angabe: alle Geschwister mit Netz entlang des Pfads) → Zustand „zerstoert“.
+# * Knoten „Damage“: kommt zum intakten Modell dazu → Zustand „beschaedigt“.
+# * ``extras.build_only`` (oder „Geruest“): nur während des Baus sichtbar.
+# * ``extras.phase_id`` (oder „Phase_<id>“): Bauphasen, nach ``phase_start`` gestaffelt → Zustände „phase_<id>“.
+# * ``extras.state_only`` (oder „Betrieb“): nur im Zustand ``extras.state`` sichtbar (z. B. „besetzt“).
+# Jeder Zustand bekommt einen Plan {zeigen, verbergen} mit Knotenpfaden – so schaltet der Viewer ihn um.
+
+_SONDER_NAMEN = {"zerstoert": "zerstoert", "destroyed": "zerstoert", "damage": "damage", "geruest": "geruest",
+                 "betrieb": "betrieb"}
+
+
+def _sonder_art(n: dict) -> str | None:
+    ex = n.get("extras") if isinstance(n.get("extras"), dict) else {}
+    if ex.get("zustand"):
+        return None                     # unser Format (<name>_<zustand>) – das liest gruppen()
+    if ex.get("damage_only"):
+        return "zerstoert"
+    if ex.get("build_only"):
+        return "geruest"
+    if ex.get("state_only"):
+        return "betrieb"
+    if ex.get("phase_id") is not None:
+        return "phase"
+    name = str(n.get("name") or "").lower()
+    if name in _SONDER_NAMEN:
+        return _SONDER_NAMEN[name]
+    return "phase" if name.startswith("phase_") and len(name) > 6 else None
+
+
+def _hat_netz(nodes, i) -> bool:
+    from core.dienste.gelenke import _unterbaum
+    return any("mesh" in nodes[k] for k in _unterbaum(nodes, i))
+
+
+def sonder_zustaende(j: dict) -> list[dict]:
+    """Zustände aus extras/Knotennamen: [{name, text, art: "extras", zeigen: {idx}, verbergen: {idx}, fehler: [..]}],
+    leer, wenn das Modell keine solchen Knoten hat. Reihenfolge: intakt, Betriebszustände, beschaedigt, Bauphasen,
+    zerstoert."""
+    nodes = j.get("nodes", [])
+    arten = {i: a for i, n in enumerate(nodes) if (a := _sonder_art(n))}
+    if not arten:
+        return []
+    eltern = _eltern(nodes)
+    pfade = _pfade(nodes, eltern)
+    nach_pfad = {p: i for i, p in pfade.items()}
+    nach_name: dict[str, list[int]] = {}
+    for i, n in enumerate(nodes):
+        nach_name.setdefault(str(n.get("name", "")), []).append(i)
+    szenen = j.get("scenes", [])
+    wurzeln = szenen[j.get("scene", 0)].get("nodes", []) if szenen else [i for i in range(len(nodes)) if i not in eltern]
+
+    D = [i for i, a in arten.items() if a == "zerstoert"]
+    A = [i for i, a in arten.items() if a == "damage"]
+    G = [i for i, a in arten.items() if a == "geruest"]
+    B = [i for i, a in arten.items() if a == "betrieb"]
+
+    def _ex(i):
+        e = nodes[i].get("extras")
+        return e if isinstance(e, dict) else {}
+
+    def _start(i):
+        try:
+            return float(_ex(i).get("phase_start", 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+    P = sorted((i for i, a in arten.items() if a == "phase"), key=lambda i: (_start(i), i))
+
+    fehler: list[str] = []
+    R: set[int] = set()
+    for d in D:
+        rep = _ex(d).get("replaces")
+        if isinstance(rep, str) and rep.strip():
+            for p in (x.strip() for x in rep.split(",") if x.strip()):
+                i = nach_pfad.get(p)
+                if i is None and len(nach_name.get(p.split("/")[-1], [])) == 1:
+                    i = nach_name[p.split("/")[-1]][0]
+                if i is None:
+                    fehler.append(f"„{nodes[d].get('name')}“: replaces nennt „{p}“, den Knoten gibt es nicht")
+                else:
+                    R.add(i)
+        else:                           # ersetzt alles daneben (entlang des Pfads bis zur Wurzel)
+            k = d
+            while True:
+                nachbarn = nodes[eltern[k]].get("children", []) if k in eltern else wurzeln
+                R |= {s for s in nachbarn if s != k and s not in arten and _hat_netz(nodes, s)}
+                if k not in eltern:
+                    break
+                k = eltern[k]
+    ersetzt = set(R)                    # samt ersetzter Phasen/Gerüst
+    R -= set(arten)
+    U = set(arten) | R
+
+    def plan(name, text_, zeigen):
+        zeigen = set(zeigen)
+        return {"name": name, "text": text_, "art": "extras", "zeigen": zeigen, "verbergen": U - zeigen}
+
+    out = [plan("intakt", "intakt", set(P) | R)]
+    gesehen = {"intakt"}
+    for b in B:
+        s = str(_ex(b).get("state") or nodes[b].get("name") or "betrieb").strip().lower().replace(" ", "_")
+        if s in gesehen:
+            continue
+        gesehen.add(s)
+        out.append(plan(s, s.replace("_", " "), set(P) | R | {x for x in B if str(_ex(x).get("state") or
+                                                                    nodes[x].get("name") or "betrieb").strip().lower().replace(" ", "_") == s}))
+    if A:
+        out.append(plan("beschaedigt", "beschädigt", set(P) | R | set(A)))
+    for k, p in enumerate(P):
+        ex = _ex(p)
+        pid = str(ex.get("phase_id") or str(nodes[p].get("name", ""))[6:] or k).strip().lower().replace(" ", "_")
+        out.append(plan(f"phase_{pid}", "Bau: " + str(ex.get("phase_name") or pid), (R - set(P)) | set(P[:k + 1]) | set(G)))
+    if D:
+        out.append(plan("zerstoert", "zerstört", set(D) | (set(P) - ersetzt)))   # nicht ersetzte Phasen bleiben stehen
+    for e in out:
+        e["fehler"] = list(fehler)
+    return out
+
+
+def _plan_pfade(j: dict, e: dict) -> dict:
+    pf = _pfade(j.get("nodes", []), _eltern(j.get("nodes", [])))
+    return {"zeigen": [pf[i] for i in sorted(e["zeigen"], key=lambda i: pf[i].count("/"))],
+            "verbergen": [pf[i] for i in sorted(e["verbergen"])]}
+
+
 def _bruchstuecke(j, bin_, gr, zustand) -> list[dict]:
     from core.dienste.gelenke import _unterbaum
     nodes = j.get("nodes", [])
@@ -306,7 +437,7 @@ def _pruefen(e: dict, intakt: dict | None, gr, j, beilage_z: dict | None) -> lis
         kn = beilage_z.get("knoten")
         if kn and not any(nodes[i].get("name") == kn for g in gr for z, i in g["zustaende"].items() if z == e["name"]):
             p.append({"ok": None, "text": f"zustaende.json: Knoten „{kn}“ passt nicht zur GLB"})
-    elif e["name"] != "intakt":
+    elif e["name"] != "intakt" and e.get("art") != "extras":
         p.append({"ok": None, "text": "fehlt in beilagen/zustaende.json"})
     return p
 
@@ -328,36 +459,49 @@ def beilage_lesen(version_dir) -> tuple[dict | None, str | None]:
 def _eigen_lesen(glb_pfad: Path) -> dict:
     j, bin_ = gg._chunks(glb_pfad)
     gr = gruppen(j)
+    so = {e["name"]: e for e in sonder_zustaende(j)}
     beilage, beilage_fehler = beilage_lesen(glb_pfad.parent)
     namen = _reihenfolge({z for g in gr for z in g["zustaende"]})
-    if gr and "intakt" not in namen:
+    if (gr or so) and "intakt" not in namen:
         namen = ["intakt"] + namen
+    namen += [z for z in so if z not in namen]
     lods = []
     for lod, endung in LOD_DATEIEN[1:]:
         f = glb_pfad.with_name(glb_pfad.stem + endung + glb_pfad.suffix)
         if f.is_file():
             try:
                 jl, bl = gg._chunks(f)
-                lods.append((lod, jl, bl, gruppen(jl)))
+                lods.append((lod, jl, bl, gruppen(jl), {e["name"]: e for e in sonder_zustaende(jl)}))
             except Exception:  # noqa: BLE001 – eine kaputte LOD-Datei kostet nur ihre Zahl
                 pass
     b_zust = {z.get("name"): z for z in (beilage or {}).get("zustaende", []) if isinstance(z, dict)}
+    regulaer = {z for g in gr for z in g["zustaende"]}
+
+    def auswahl(gr_, so_, z):
+        zeigen, verst = _auswahl(gr_, z)
+        e = so_.get(z) or so_.get("intakt")
+        if e is not None:
+            zeigen, verst = (zeigen | e["zeigen"]) - verst, (verst | e["verbergen"]) - e["zeigen"]
+        return zeigen, verst
+
     zust = []
     for z in namen:
-        zeigen, verst = _auswahl(gr, z)
+        zeigen, verst = auswahl(gr, so, z)
         n_modell, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
-        dreiecke = {"lod0": _objekt_dreiecke(j, gr, z)}           # wie zustaende.json: nur die Zustandsknoten
+        nur_extras = z not in regulaer and (z in so or not gr)       # Budget je sichtbarem Zustand: ganzes Modell
+        dreiecke = {"lod0": n_modell if nur_extras else _objekt_dreiecke(j, gr, z)}   # sonst wie zustaende.json
         modell = {"lod0": n_modell}                                # das ganze Modell, so wie es sichtbar ist
-        for lod, jl, bl, grl in lods:
-            zl, vl = _auswahl(grl, z)
-            dreiecke[lod] = _objekt_dreiecke(jl, grl, z)
+        for lod, jl, bl, grl, sol in lods:
+            zl, vl = auswahl(grl, sol, z)
             modell[lod] = _dreiecke(jl, bl, _sichtbare_netze(jl, zl, vl))[0]
+            dreiecke[lod] = modell[lod] if nur_extras else _objekt_dreiecke(jl, grl, z)
         # Hülle, Höhe und Grundfläche: nur die Objekte mit Zuständen (im gewählten Zustand), nicht das ganze Modell
         objekt_netze = []
-        for g in gr:
-            i = g["zustaende"].get(z, g["zustaende"].get("intakt"))
-            if i is not None:
-                objekt_netze += _unter_netze(j["nodes"], i, _welt(j["nodes"], i))
+        if not nur_extras:
+            for g in gr:
+                i = g["zustaende"].get(z, g["zustaende"].get("intakt"))
+                if i is not None:
+                    objekt_netze += _unter_netze(j["nodes"], i, _welt(j["nodes"], i))
         tris = _dreiecke(j, bin_, objekt_netze)[1] if objekt_netze else tris
         if len(tris):
             pts = tris.reshape(-1, 3)
@@ -366,24 +510,37 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
         else:
             lo = hi = None
             huelle = None
-        e = {"name": z, "text": text(z), "knoten": [p for p in (_pfade(j["nodes"], _eltern(j["nodes"]))[g["zustaende"][z]]
-                                                             for g in gr if z in g["zustaende"])],
-             "objekte": sum(1 for g in gr if z in g["zustaende"]),
+        pf = _pfade(j["nodes"], _eltern(j["nodes"]))
+        knoten = [pf[g["zustaende"][z]] for g in gr if z in g["zustaende"]]
+        if z in so:
+            knoten += [pf[i] for i in sorted(so[z]["zeigen"]) if _sonder_art(j["nodes"][i])]
+        e = {"name": z, "text": so[z]["text"] if z in so and z not in regulaer else text(z), "knoten": knoten,
+             "objekte": sum(1 for g in gr if z in g["zustaende"]) + (1 if z in so else 0),
              "dreiecke": dreiecke, "dreiecke_modell": modell, "huelle": huelle,
              "hoehe_max": round(float(hi[1]), 4) if hi is not None else 0.0,
              "unterkante": round(float(lo[1]), 4) if lo is not None else None,
              "grundflaeche": [round(float(hi[0] - lo[0]), 4), round(float(hi[2] - lo[2]), 4)] if hi is not None else [0, 0],
              "bruchstuecke": _bruchstuecke(j, bin_, gr, z) if z != "intakt" else [],
              "kollision": list((b_zust.get(z) or {}).get("kollision") or [])}
+        if so:
+            e["plan"] = _plan_pfade(j, so.get(z) or so["intakt"])       # nur die extras-Knoten; den Rest schaltet der Viewer
+            e["art"] = "extras" if nur_extras else "format"
+            e["_extras_fehler"] = (so.get(z) or so["intakt"])["fehler"]
+            e["_extras_leer"] = n_modell == 0
         zust.append(e)
     intakt = next((e for e in zust if e["name"] == "intakt"), None)
     for e in zust:
         e["pruefung"] = _pruefen(e, intakt, gr, j, b_zust.get(e["name"]) if beilage is not None else None)
+        for f in e.pop("_extras_fehler", []):
+            e["pruefung"].append({"ok": False, "text": f})
+        if e.pop("_extras_leer", False):
+            e["pruefung"].append({"ok": False, "text": "in diesem Zustand ist nichts sichtbar"})
         e["ok"] = all(x["ok"] is not False for x in e["pruefung"])
         for b in e["bruchstuecke"]:
             b.pop("_tris", None)
-    return {"quelle": "eigen", "glb": str(glb_pfad), "zustaende": zust if gr else [],
+    return {"quelle": "eigen", "glb": str(glb_pfad), "zustaende": zust if (gr or so) else [],
             "objekte": [{"name": g["name"], "zustaende": _reihenfolge(g["zustaende"])} for g in gr],
+            "extras_zustaende": [z for z in so],
             "beilage": beilage is not None, "beilage_fehler": beilage_fehler,
             "ursprung": (beilage or {}).get("ursprung"), "uebergaenge": (beilage or {}).get("uebergaenge") or []}
 
@@ -439,7 +596,64 @@ def schaden_lesen(glb_pfad) -> dict:
     (``core.dienste.schaden``), kommen ``pruefung_gesamt`` (seine Prüfpunkte über alle Zustände und LODs) und
     ``ok_gesamt`` dazu; fehlt die Beilage, nimmt der Prüfstand seinen Kollisionsvorschlag (``kollision_vorschlag``)."""
     glb_pfad = Path(glb_pfad)
-    return _mit_werkzeug(_eigen_lesen(glb_pfad), glb_pfad)
+    return _mit_werkzeug(_werkzeug_plaene(_eigen_lesen(glb_pfad), glb_pfad), glb_pfad)
+
+
+def _werkzeug_plaene(d: dict, glb_pfad: Path) -> dict:
+    """Sichtbarkeitspläne aus ``schaden.chips`` (Einträge mit zustand, zeigen, verbergen), sobald das Werkzeug Zustände
+    aus extras/Knotennamen kennt: Sie gehen vor den eigenen Plänen für dieselben Zustände; Zustände, die nur das
+    Werkzeug kennt, kommen dazu. Ohne Werkzeug bleibt alles bei der eigenen Erkennung (``sonder_zustaende``)."""
+    import importlib
+    try:
+        chips = importlib.import_module("core.dienste.schaden").chips
+        liste = [c for c in (chips(glb_pfad) or []) if isinstance(c, dict) and c.get("zustand")
+                 and isinstance(c.get("zeigen"), list) and isinstance(c.get("verbergen"), list)]
+    except Exception:  # noqa: BLE001 – kein Werkzeug oder keine Chips: eigene Pläne
+        return d
+    if not liste:
+        return d
+    try:
+        j, bin_ = gg._chunks(glb_pfad)
+        pf = _pfade(j.get("nodes", []), _eltern(j.get("nodes", [])))
+        nach_pfad = {p: i for i, p in pf.items()}
+        eintraege = {e["name"]: e for e in d.get("zustaende", [])}
+        neu = []
+        for c in liste:
+            z = str(c["zustand"])
+            plan = {"zeigen": [str(x) for x in c["zeigen"]], "verbergen": [str(x) for x in c["verbergen"]]}
+            e = eintraege.get(z)
+            if e is not None:
+                if e.get("art") == "extras":        # unser Format schaltet der Viewer selbst – nur die extras-Pläne
+                    e["plan"], e["plan_quelle"] = plan, "werkzeug"
+                continue
+            zeigen = {nach_pfad[p] for p in plan["zeigen"] if p in nach_pfad}
+            # wie im Viewer: Wrack, Schaden-Zusatz, Gerüst und Betriebsteile sind im Grundzustand ausgeblendet
+            grund = {i for i, n in enumerate(j.get("nodes", [])) if _sonder_art(n) not in (None, "phase")}
+            verst = (grund | {nach_pfad[p] for p in plan["verbergen"] if p in nach_pfad}) - zeigen
+            n, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
+            lo, hi = (tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)) if len(tris) else (None, None)
+            neu.append({"name": z, "text": str(c.get("name") or text(z)), "knoten": plan["zeigen"], "objekte": 1,
+                        "dreiecke": {"lod0": n}, "dreiecke_modell": {"lod0": n},
+                        "huelle": {"min": lo.round(4).tolist(), "max": hi.round(4).tolist()} if lo is not None else None,
+                        "hoehe_max": round(float(hi[1]), 4) if hi is not None else 0.0,
+                        "unterkante": round(float(lo[1]), 4) if lo is not None else None,
+                        "grundflaeche": [round(float(hi[0] - lo[0]), 4), round(float(hi[2] - lo[2]), 4)] if hi is not None else [0, 0],
+                        "bruchstuecke": [], "kollision": [], "plan": plan, "plan_quelle": "werkzeug", "art": "extras",
+                        "pruefung": [{"ok": None, "text": "Zustand aus dem Schaden-Werkzeug"}], "ok": True})
+        if neu:
+            if not d.get("zustaende"):
+                d["zustaende"] = [{"name": "intakt", "text": "intakt", "knoten": [], "objekte": 0,
+                                   "dreiecke": {"lod0": 0}, "dreiecke_modell": {"lod0": 0}, "huelle": None, "hoehe_max": 0.0,
+                                   "unterkante": None, "grundflaeche": [0, 0], "bruchstuecke": [], "kollision": [],
+                                   "plan": {"zeigen": sorted({p for x in neu for p in x["plan"]["verbergen"]}
+                                                             - {p for x in neu for p in x["plan"]["zeigen"]}),
+                                            "verbergen": sorted({p for x in neu for p in x["plan"]["zeigen"]})},
+                                   "art": "extras", "pruefung": [], "ok": True}]
+            d["zustaende"] += neu
+        d["plaene_werkzeug"] = True
+    except Exception as e:  # noqa: BLE001
+        d["werkzeug_fehler"] = f"{type(e).__name__}: {e}"
+    return d
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -491,5 +705,5 @@ def kollision_welt(box: dict) -> dict | None:
     return {"mitte": m, "groesse": [abs(x) for x in g], "drehung_y": d}
 
 
-__all__ = ["ZUSTAENDE", "TEXT", "text", "gruppen", "beilage_lesen", "schaden_lesen", "pose_text", "pose_aus_stand",
+__all__ = ["ZUSTAENDE", "TEXT", "text", "gruppen", "sonder_zustaende", "beilage_lesen", "schaden_lesen", "pose_text", "pose_aus_stand",
            "kollision_welt"]

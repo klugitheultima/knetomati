@@ -272,3 +272,30 @@ def pruefstand(pfad: Path, beilage: bool = True) -> Path:
                                   for i, a in ((1, 0.5), (2, 0.3), (3, 0.2))]}],
             "uebergaenge": [{"von": "intakt", "nach": "platt", "ausloeser": "ueberfahren"}]}, indent=1))
     return Path(pfad)
+
+
+def extras_zustaende(pfad: Path) -> Path:
+    """Zustände über extras statt KHR_node_visibility (Bestände anderer Herkunft): zwei Bauphasen (``phase_id``), ein
+    Gerüst (``build_only``), eine Fahne nur im Betriebszustand „besetzt“ (``state_only``), ein Wrack (``damage_only``,
+    ersetzt Wand und Dach – der Sockel bleibt) und ein Anschlusspunkt ohne Netz."""
+    b = _Bau()
+    meshes = [b.kasten((0, 0, 0), (4, 0.3, 4)),        # 0 Sockel (12)
+              b.kasten((0, 0.3, 0), (4, 3, 4)),        # 1 Wand (12)
+              b.kasten((0, 3, 0), (4, 3.5, 4)),        # 2 Dach (12)
+              b.kasten((-0.5, 0, -0.5), (4.5, 4, 4.5)),  # 3 Gerüst
+              b.kasten((1.9, 3.5, 1.9), (2.1, 5, 2.1)),  # 4 Fahne
+              b.kasten((-0.5, 0, -0.5), (5, 1, 5))]      # 5 Wrack (breiter, flach)
+    nodes = [
+        {"name": "Phase_Unten", "children": [1], "extras": {"phase_id": "unten", "phase_name": "Sockel", "phase_start": 0.0}},
+        {"name": "Sockel", "mesh": 0},
+        {"name": "Phase_Oben", "children": [3, 4, 5],
+         "extras": {"phase_id": "oben", "phase_name": "Aufbau", "phase_start": 0.5}},
+        {"name": "Wand", "mesh": 1},
+        {"name": "Dach", "mesh": 2},
+        {"name": "Fahne", "mesh": 4, "extras": {"state_only": True, "state": "besetzt"}},
+        {"name": "Geruest", "mesh": 3, "extras": {"build_only": True, "show_from": 0.0, "hide_at": 1.0}},
+        {"name": "Zerstoert", "mesh": 5, "extras": {"damage_only": True, "replaces": "Phase_Oben/Wand,Phase_Oben/Dach"}},
+        {"name": "Anschluss_A", "translation": [0, 0, -1], "extras": {"role": "anschluss"}},
+    ]
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 2, 6, 7, 8]}], "nodes": nodes, "meshes": meshes})
+    return Path(pfad)

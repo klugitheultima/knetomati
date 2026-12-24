@@ -129,6 +129,67 @@ def test_markierung_mit_zustand_pose_und_bild(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------------------- Oberfläche
+def test_zustaende_ueber_extras_und_knotennamen(tmp_path):
+    """Bestände ohne KHR_node_visibility: Wrack (damage_only, ersetzt replaces), Bauphasen, Gerüst, Betriebszustand –
+    je Zustand ein Sichtbarkeitsplan und das Budget je sichtbarem Zustand (nicht alles zusammengezählt)."""
+    from core.dienste import glb_geometrie as gg, pruefstand, zustaende
+    g = demo_glb.extras_zustaende(tmp_path / "modell.glb")
+    d = pruefstand.schaden_lesen(g)
+    z = {e["name"]: e for e in d["zustaende"]}
+    assert list(z) == ["intakt", "besetzt", "phase_unten", "phase_oben", "zerstoert"]
+    assert d["extras_zustaende"] == list(z) and d["objekte"] == []
+    assert {k: e["dreiecke"]["lod0"] for k, e in z.items()} == \
+        {"intakt": 36, "besetzt": 48, "phase_unten": 24, "phase_oben": 48, "zerstoert": 24}
+    assert z["intakt"]["plan"]["verbergen"] == ["Phase_Oben/Fahne", "Geruest", "Zerstoert"]
+    assert z["zerstoert"]["plan"]["zeigen"] == ["Phase_Unten", "Phase_Oben", "Zerstoert"]       # Sockel bleibt stehen
+    assert set(z["zerstoert"]["plan"]["verbergen"]) == {"Phase_Oben/Wand", "Phase_Oben/Dach", "Phase_Oben/Fahne", "Geruest"}
+    assert z["phase_unten"]["text"] == "Bau: Sockel" and "Geruest" in z["phase_unten"]["plan"]["zeigen"]
+    assert z["intakt"]["hoehe_max"] == pytest.approx(3.5) and z["zerstoert"]["hoehe_max"] == pytest.approx(1.0)
+    assert all(e["ok"] for e in z.values())
+    assert not any("zustaende.json" in p["text"] for e in z.values() for p in e["pruefung"])
+    assert pruefstand.text("phase_oben") == "Bauphase oben" and pruefstand.text("zerstoert") == "zerstört"
+    # replaces nennt einen Knoten, den es nicht gibt → Fehler
+    j, b = gg._chunks(g)
+    j["nodes"][7]["extras"]["replaces"] = "Phase_Oben/Wand,Phase_Oben/Turm"
+    zustaende._glb_schreiben(g, j, b)
+    z = {e["name"]: e for e in pruefstand.schaden_lesen(g)["zustaende"]}
+    assert not z["zerstoert"]["ok"] and any("Phase_Oben/Turm" in p["text"] for p in z["zerstoert"]["pruefung"])
+    # Knotennamen ohne extras: „Destroyed“ ersetzt alles daneben, „Damage“ kommt zum intakten Modell dazu
+    j, b = gg._chunks(demo_glb.extras_zustaende(tmp_path / "b.glb"))
+    j["nodes"] = [{"name": "Pumpe", "mesh": 1}, {"name": "Damage", "mesh": 2}, {"name": "Destroyed", "mesh": 5},
+                  {"name": "Punkt", "translation": [0, 0, 1]}]
+    j["scenes"] = [{"nodes": [0, 1, 2, 3]}]
+    zustaende._glb_schreiben(tmp_path / "b.glb", j, b)
+    z = {e["name"]: e for e in pruefstand.schaden_lesen(tmp_path / "b.glb")["zustaende"]}
+    assert list(z) == ["intakt", "beschaedigt", "zerstoert"]
+    assert z["intakt"]["plan"] == {"zeigen": ["Pumpe"], "verbergen": ["Damage", "Destroyed"]}
+    assert z["beschaedigt"]["dreiecke"]["lod0"] == 24 and z["zerstoert"]["plan"]["zeigen"] == ["Destroyed"]
+
+
+def test_zustaende_plaene_vom_werkzeug(tmp_path, monkeypatch):
+    """Kennt das Schaden-Werkzeug Zustände über extras (chips mit zeigen/verbergen), gehen seine Pläne vor; Zustände,
+    die nur das Werkzeug kennt, kommen dazu. Unser eigenes Format bleibt beim Viewer."""
+    import sys
+    import types
+    from core.dienste import pruefstand
+    g = demo_glb.extras_zustaende(tmp_path / "modell.glb")
+    w = types.ModuleType("core.dienste.schaden")
+    w.chips = lambda glb: [
+        {"zustand": "zerstoert", "name": "Zerstört", "zeigen": ["Zerstoert"], "verbergen": ["Phase_Unten", "Phase_Oben"]},
+        {"zustand": "ruine", "name": "Ruine", "zeigen": ["Geruest"], "verbergen": ["Phase_Oben"]}]
+    monkeypatch.setitem(sys.modules, "core.dienste.schaden", w)
+    d = pruefstand.schaden_lesen(g)
+    z = {e["name"]: e for e in d["zustaende"]}
+    assert d["plaene_werkzeug"] and z["zerstoert"]["plan_quelle"] == "werkzeug"
+    assert z["zerstoert"]["plan"]["verbergen"] == ["Phase_Unten", "Phase_Oben"]
+    assert z["ruine"]["text"] == "Ruine" and z["ruine"]["dreiecke"]["lod0"] == 24       # Sockel + Gerüst
+    assert "plan_quelle" not in z["intakt"]
+    # Kiste in unserem Format: Werkzeug-Chips ändern nichts am Umschalten
+    w.chips = lambda glb: [{"zustand": "platt", "zeigen": ["Kiste_platt"], "verbergen": ["Kiste"]}]
+    d = pruefstand.schaden_lesen(demo_glb.pruefstand(tmp_path / "k.glb", beilage=False))
+    assert "plan" not in next(e for e in d["zustaende"] if e["name"] == "platt")
+
+
 def _fenster(tmp_path, glb_fabrik, name="Kiste"):
     from tests.test_gui import FakeWarteschlange
     from app.hauptfenster import Hauptfenster
@@ -276,6 +337,50 @@ def test_pruefstand_durchdringung_live_im_clip(tmp_path):
         a3.clip_zeit(0.0)                                     # Anfang: frei, rot verschwindet
         assert warte(lambda: not (_js(a3, "JSON.stringify(viewer.bewegungInfo())") or {}).get("rot"), 5)
         assert "frei" in bw.live_text.text()
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)
+
+
+def test_pruefstand_zustaende_ueber_extras_im_viewer(tmp_path):
+    """Im Viewer liegen Wrack und intaktes Modell nicht mehr übereinander; der Prüfstand schaltet Wrack, Bauphasen und
+    Betriebszustand um; ein Wunsch merkt sich den Zustand."""
+    from tests.test_gui import warte
+    from core.dienste import versionen
+    f, vd = _fenster(tmp_path, demo_glb.extras_zustaende, "Haus")
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps = s.ansicht, s.pruefstand
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15) and geladen[-1] == 36          # ohne Prüfstand: nur das intakte Modell
+        assert _js(a3, "JSON.stringify(viewer.schadenInfo())")["sonder"] == 5
+        s.pruefstand_starten()
+        assert list(ps._chips) == ["intakt", "besetzt", "phase_unten", "phase_oben", "zerstoert"]
+        assert "Zustände über extras" in ps.schaden_leer.text()
+        for name in ("zerstoert", "phase_unten", "besetzt", "phase_oben", "intakt"):
+            ps.zustand_waehlen(name)
+            assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"]
+                         == ps.eintrag(name)["dreiecke"]["lod0"], 3), name
+        ps.zustand_waehlen("zerstoert")
+        assert "Zerstoert" in _js(a3, "JSON.stringify(viewer.schadenInfo())")["sichtbar"]
+        ps.b_allgemein.click()
+        ps.neu_text.setText("Wrack flacher")
+        gespeichert = []
+        s.wunsch_gespeichert.connect(gespeichert.append)
+        ps.b_speichern.click()
+        assert warte(lambda: gespeichert, 8) and gespeichert[0]["zustand"] == "zerstoert"
+        ps.zustand_waehlen("intakt")
+        s._springe(versionen.markierungen_lesen(vd)[0])
+        assert ps.zustand == "zerstoert"
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 24, 3)
+        s.schublade.schliessen()
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 36, 3)
     finally:
         f.close()
         f.deleteLater()

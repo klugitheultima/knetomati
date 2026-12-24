@@ -483,9 +483,10 @@ class Ansicht3D(QWidget):
         return True
 
     # ---------- Prüfstand (Schadenszustände, Kollisionsboxen, Bruchstücke; siehe core/dienste/pruefstand.py) ----------
-    def schaden_setzen(self, zustand: str | None):
-        """Schadenszustand zeigen (intakt, beschaedigt, …): blendet die Zustandsknoten um. Objekte ohne ihn bleiben intakt."""
-        self._js(f"viewer.schadenSetzen && viewer.schadenSetzen({json.dumps(zustand or 'intakt')})")
+    def schaden_setzen(self, zustand: str | None, plan: dict | None = None):
+        """Schadenszustand zeigen (intakt, beschaedigt, …): blendet die Zustandsknoten um. Objekte ohne ihn bleiben intakt.
+        ``plan`` {zeigen, verbergen} (Knotenpfade) schaltet zusätzlich Zustände über extras/Knotennamen um."""
+        self._js(f"viewer.schadenSetzen && viewer.schadenSetzen({json.dumps(zustand or 'intakt')}, {json.dumps(plan)})")
 
     def kollisions_boxen(self, boxen: list | None):
         """Kollisionsboxen aus beilagen/zustaende.json als gelbes Drahtgitter (lokale Modellmeter); leer = aus."""

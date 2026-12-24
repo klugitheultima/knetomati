@@ -28,6 +28,19 @@ from app.ui.bausteine import Schalter, knopf, label, mit_mikro, rahmen
 from app.ui.hovercard import karte
 from app.ui.panel_stil import Abschnitt, leeren
 
+def _extras_erklaerung(z: dict) -> str:
+    n = z.get("name", "")
+    if n == "intakt":
+        return "Fertiges, unbeschädigtes Modell: Wrack, Gerüst und Betriebsteile ausgeblendet."
+    if n == "zerstoert":
+        return "Wrack (extras.damage_only bzw. Knoten „Zerstoert“/„Destroyed“) ersetzt die genannten Teile."
+    if n == "beschaedigt":
+        return "Schaden-Zusatz (Knoten „Damage“) zusätzlich zum intakten Modell."
+    if n.startswith("phase_"):
+        return "Bauphase: alle Phasen bis hier und das Gerüst (extras.phase_*, build_only)."
+    return f"Betriebszustand „{n}“ (extras.state_only mit state = „{n}“)."
+
+
 ERKLAERUNG = {
     "intakt": "Unbeschädigt – der Basisknoten.",
     "beschaedigt": "Leicht beschädigt (Dellen, Kratzer, fehlende Kleinteile).",
@@ -168,7 +181,7 @@ class PruefstandPanel(QWidget):
             return
         self.aktiv = False
         self.bewegung.deaktivieren()
-        self.ansicht.schaden_setzen("intakt")
+        self.ansicht.schaden_setzen("intakt", self._plan("intakt"))
         self.ansicht.kollisions_boxen([])
         self.ansicht.bruch_farbig(False)
         for s in (self.s_boxen, self.s_bruch):
@@ -193,8 +206,12 @@ class PruefstandPanel(QWidget):
         if self.aktiv and anwenden:
             self._an_viewer()
 
+    def _plan(self, name: str) -> dict | None:
+        z = self.eintrag(name)
+        return z.get("plan") if z else None
+
     def _an_viewer(self):
-        self.ansicht.schaden_setzen(self.zustand)
+        self.ansicht.schaden_setzen(self.zustand, self._plan(self.zustand))
         self.ansicht.bruch_farbig(self.s_bruch.isChecked())
         self._boxen_zeigen()
 
@@ -221,7 +238,7 @@ class PruefstandPanel(QWidget):
             b = knopf(("" if ok else "⚠ ") + z.get("text", z["name"]), "werkzeug", checkbar=True)
             b.setObjectName("schaden_" + z["name"])
             b.clicked.connect(lambda _=False, n=z["name"]: self.zustand_waehlen(n))
-            karte(b, z.get("text", z["name"]), ERKLAERUNG.get(z["name"], "Zustand aus der Datei."),
+            karte(b, z.get("text", z["name"]), (_extras_erklaerung(z) if z.get("art") == "extras" else ERKLAERUNG.get(z["name"], "Zustand aus der Datei.")),
                   "", f"{_tausend(z['dreiecke'].get('lod0', 0))} Dreiecke · Höhe {_m(z.get('hoehe_max', 0))}")
             self.chip_gruppe.addButton(b)
             self.chip_rahmen.layout().addWidget(b)
@@ -237,7 +254,11 @@ class PruefstandPanel(QWidget):
             self.schaden_leer.setText("Dieses Modell hat keine Schadenszustände. Sie stehen als Geschwisterknoten "
                                       "„<name>_beschaedigt“, „…_platt“ usw. mit extras.zustand in der GLB.")
         else:
-            teile = [f"{len(self.daten.get('objekte', []))} Objekt{'e' if len(self.daten.get('objekte', [])) != 1 else ''} mit Zuständen"]
+            n_obj = len(self.daten.get("objekte", []))
+            teile = [f"{n_obj} Objekt{'e' if n_obj != 1 else ''} mit Zuständen"] if n_obj else []
+            if self.daten.get("extras_zustaende") or any(z.get("plan_quelle") == "werkzeug" for z in zs):
+                teile.append("Zustände über extras bzw. Knotennamen (damage_only, build_only, phase_*, state_only, "
+                             "Damage/Destroyed)" + (" – Sichtbarkeit vom Schaden-Werkzeug" if self.daten.get("plaene_werkzeug") else ""))
             if not self.daten.get("beilage"):
                 teile.append("keine beilagen/zustaende.json")
             if self.daten.get("beilage_fehler"):
@@ -315,7 +336,7 @@ class PruefstandPanel(QWidget):
             name = "intakt"
         self.zustand = name
         self._chip_markieren()
-        self.ansicht.schaden_setzen(name)
+        self.ansicht.schaden_setzen(name, self._plan(name))
         self._boxen_zeigen()
         self._kennzahlen()
         self.zustand_gewaehlt.emit(name)
