@@ -8,6 +8,9 @@ from core.dienste import _datei as d
 from core.dienste import auftraege, lizenzen, projekte, versionen
 
 
+OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben")
+
+
 def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> Path:
     vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
     man = versionen.manifest_lesen(vd)
@@ -30,7 +33,9 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
     d.schreiben(ziel / "pruefsummen.sha256", "\n".join(zeilen) + "\n")
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "bereitgestellt"})
     for a in auftraege.liste(projekt_id):
-        if a.get("modell") == modell_id and a.get("status") == "abnahme":
+        # Offene Aufträge des Modells mit abschließen – auch „zurueck“/„freigegeben“: Wer bereitstellt, ist fertig.
+        if a.get("modell") == modell_id and a.get("bereich", bereich_id) in (bereich_id, "") \
+                and a.get("status") in OFFEN_BEI_LIEFERUNG:
             auftraege.status_setzen(projekt_id, a["id"], "bereitgestellt", f"Lieferung {ziel.name}")
     credits = projekte.projekt_pfad(projekt_id) / "CREDITS.md"
     lic = man.get("lizenz") or {}

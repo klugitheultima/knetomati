@@ -100,3 +100,14 @@ def test_fuer_version_uebernimmt_quellenlizenz(tmp_path):
     assert b["art"] == "CC-BY-NC" and b["urheber"] == "Anna" and b["quelle_url"] == "https://x.example"
     assert b["hinweise"] == ["DINOv3"]
     assert lizenzen.fuer_version(tmp_path, ["anderes.png"])["art"] == "eigen"
+
+
+def test_lieferung_schliesst_zurueckgegebenen_auftrag_ab(tmp_path):
+    from core.dienste import auftraege
+    pid, b, m, n, vp = _modell_mit_version(tmp_path, lizenz="eigen")
+    a = auftraege.anlegen(pid, {"titel": "Segment", "bereich": b, "modell": m})
+    auftraege.status_setzen(pid, a["id"], "abnahme")
+    auftraege.status_setzen(pid, a["id"], "zurueck", "nochmal")
+    versionen.manifest_aendern(vp, status="abgenommen")
+    lieferung.bereitstellen(pid, b, m, n)
+    assert auftraege.lade(pid, a["id"])["status"] == "bereitgestellt"
