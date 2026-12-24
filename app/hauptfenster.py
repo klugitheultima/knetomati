@@ -895,6 +895,8 @@ class Hauptfenster(QMainWindow):
         if st:
             self.pille_mcp.setze(("KI: " + st["kurz"]) if st["verbunden"] else "KI: keine verbunden", "ok" if st["verbunden"] else "dim")
             self.pille_mcp.setToolTip(st["text"] + "\nKlick: Einstellungen → KI-Verbindung")
+        if self.chat_leiste.isVisible():          # in „Entscheiden“ wechselt die Auswahl ohne Signal: mit vergleichen
+            sig.append(("ziel", self.chat_ziel()))
         sig = tuple(sorted(sig, key=str))
         if sig == self._chat_sig:
             return

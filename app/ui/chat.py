@@ -552,6 +552,8 @@ class ChatAnsicht(QWidget):
         if self.isVisible():
             self.panel.neu_laden()
             self._quellen_fuellen()
+        n = len(kern.wert("chat.offen", self.panel.projekt, standard={}).get("fragen_an_timo", []))
+        self.filter.knoepfe[2].setText("❓ Offene Fragen an mich" + (f" ({n})" if n else ""))
         st = kern.wert("ki_verbindung.status", standard=None)
         if st:
             self.ki_status.setText(st["text"])
