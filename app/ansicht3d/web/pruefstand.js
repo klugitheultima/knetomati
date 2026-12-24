@@ -57,7 +57,13 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
     karte.forEach(g => {
       if (g.knoten.has('intakt') || !g.eltern) return;
       const b = g.eltern.children.find(c => c.name === g.basis);
-      if (b) g.knoten.set('intakt', b);
+      if (b && ![...g.knoten.values()].includes(b)) g.knoten.set('intakt', b);
+    });
+    // Grundzustand: intakt – oder (eigene Zustandsnamen wie aus/aktiv) der Zustand, der beim Laden sichtbar ist
+    karte.forEach(g => {
+      if (g.knoten.has('intakt')) { g.grund = 'intakt'; return; }
+      const s = [...g.knoten.entries()].find(([, o]) => o.visible && !o.userData.ausgeblendet);
+      g.grund = s ? s[0] : [...g.knoten.keys()][0];
     });
     return [...karte.values()].filter(g => g.knoten.size >= 2 || ![...g.knoten.keys()].every(z => z === 'intakt'));
   }
@@ -72,7 +78,7 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
 
   function anwenden() {
     gruppen.forEach(g => {
-      const ziel = g.knoten.get(aktuell) || g.knoten.get('intakt');
+      const ziel = g.knoten.get(aktuell) || g.knoten.get(g.grund);
       g.knoten.forEach(o => zeigen(o, o === ziel));
     });
     if (boxen) boxen.visible = true;

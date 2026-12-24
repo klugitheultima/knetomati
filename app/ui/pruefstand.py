@@ -214,7 +214,7 @@ class PruefstandPanel(QWidget):
             return
         self.aktiv = False
         self.bewegung.deaktivieren()
-        self.ansicht.schaden_setzen("intakt", self._plan("intakt"))
+        self.ansicht.schaden_setzen(self.grund(), self._plan(self.grund()))
         self.ansicht.kollisions_boxen([])
         self.ansicht.bruch_farbig(False)
         for s in (self.s_boxen, self.s_bruch):
@@ -223,7 +223,7 @@ class PruefstandPanel(QWidget):
             s.blockSignals(False)
         self.b_hier.setChecked(False)
         self.neu_box.hide()
-        self.zustand = "intakt"
+        self.zustand = self.grund()
 
     def laden(self, glb, anwenden=True):
         from pathlib import Path
@@ -234,7 +234,7 @@ class PruefstandPanel(QWidget):
             ok, d = kern.rufe("pruefstand.schaden_lesen", glb) if glb is not None and glb.is_file() else (False, "keine GLB")
             self.daten = d if ok else {"zustaende": [], "fehler": d}
             if self.zustand not in self.namen():
-                self.zustand = "intakt"
+                self.zustand = self.grund()
             self._aufbauen()
         if self.aktiv and anwenden:
             self._an_viewer()
@@ -255,6 +255,11 @@ class PruefstandPanel(QWidget):
     # ---------- Schadenszustände ----------
     def namen(self) -> list[str]:
         return [z["name"] for z in self.daten.get("zustaende", [])]
+
+    def grund(self) -> str:
+        """Grundzustand des Modells: intakt bzw. der erste Zustand (z. B. „aus“ bei eigenen Zustandsnamen)."""
+        n = self.namen()
+        return "intakt" if not n or "intakt" in n else n[0]
 
     def eintrag(self, name: str | None = None) -> dict | None:
         name = name or self.zustand
@@ -366,7 +371,7 @@ class PruefstandPanel(QWidget):
     def zustand_waehlen(self, name: str) -> bool:
         """Schadenszustand zeigen (auch für Tests und Wiederherstellen)."""
         if name not in self.namen():
-            name = "intakt"
+            name = self.grund()
         self.zustand = name
         self._chip_markieren()
         self.ansicht.schaden_setzen(name, self._plan(name))

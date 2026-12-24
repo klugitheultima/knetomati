@@ -166,6 +166,24 @@ def test_zustaende_ueber_extras_und_knotennamen(tmp_path):
     assert z["beschaedigt"]["dreiecke"]["lod0"] == 24 and z["zerstoert"]["plan"]["zeigen"] == ["Destroyed"]
 
 
+def test_eigene_zustandsnamen_mit_grundzustand(tmp_path):
+    """Unser Format mit eigenen Zustandsnamen (z. B. aus, aktiv, beschaedigt, zerstoert; Standard „aus“): kein
+    zusätzliches „intakt“, der sichtbare Basisknoten ist der Grundzustand und steht vorn."""
+    from core.dienste import glb_geometrie as gg, pruefstand, zustaende
+    g = demo_glb.pruefstand(tmp_path / "modell.glb", beilage=False)
+    j, b = gg._chunks(g)
+    j["nodes"][0]["extras"]["zustand"] = "aus"
+    j["nodes"][1].update({"name": "Kiste_aktiv", "extras": {"zustand": "aktiv"}})
+    j["nodes"][3].update({"name": "Kiste_zerstoert", "extras": {"zustand": "zerstoert"}})
+    zustaende._glb_schreiben(g, j, b)
+    d = pruefstand.schaden_lesen(g)
+    z = {e["name"]: e for e in d["zustaende"]}
+    assert list(z)[0] == "aus" and set(z) == {"aus", "aktiv", "platt", "zerstoert"}
+    assert z["aus"]["dreiecke"]["lod0"] == 12 and z["zerstoert"]["dreiecke"]["lod0"] == 36
+    assert z["aus"]["ok"] and not any("ausgeblendet" in p["text"] for p in z["aus"]["pruefung"])
+    assert any("Grundfläche größer als aus" in p["text"] for p in z["platt"]["pruefung"])
+
+
 def test_zustaende_plaene_vom_werkzeug(tmp_path, monkeypatch):
     """Kennt das Schaden-Werkzeug Zustände über extras (chips mit zeigen/verbergen), gehen seine Pläne vor; Zustände,
     die nur das Werkzeug kennt, kommen dazu. Unser eigenes Format bleibt beim Viewer."""

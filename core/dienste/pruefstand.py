@@ -98,9 +98,15 @@ def gruppen(j: dict) -> list[dict]:
     for (e, basis), g in out.items():
         if "intakt" not in g["zustaende"]:
             kand = [i for i, n in enumerate(nodes) if n.get("name") == basis and eltern.get(i) == e]
-            if kand:
+            if kand and kand[0] not in g["zustaende"].values():
                 g["zustaende"]["intakt"] = kand[0]
                 g["intakt_ohne_extras"] = True
+        # Grundzustand: intakt – oder (eigene Zustandsnamen wie aus/aktiv) der Zustand, der nicht ausgeblendet ist
+        if "intakt" in g["zustaende"]:
+            g["grund"] = "intakt"
+        else:
+            sichtbar = [z for z, i in g["zustaende"].items() if not glb_info.ausgeblendet(nodes[i])]
+            g["grund"] = sichtbar[0] if sichtbar else next(iter(g["zustaende"]))
     return [g for g in out.values() if len(g["zustaende"]) >= 2 or set(g["zustaende"]) - {"intakt"}]
 
 
@@ -168,7 +174,7 @@ def _objekt_dreiecke(j: dict, gr: list[dict], zustand: str) -> int:
     nodes = j.get("nodes", [])
     n = 0
     for g in gr:
-        i = g["zustaende"].get(zustand, g["zustaende"].get("intakt"))
+        i = g["zustaende"].get(zustand, g["zustaende"].get(g.get("grund", "intakt")))
         if i is None:
             continue
         for k, _m in _unter_netze(nodes, i, np.eye(4)):
@@ -181,7 +187,7 @@ def _auswahl(gr: list[dict], zustand: str) -> tuple[set[int], set[int]]:
     """Welche Knoten im Zustand sichtbar bzw. versteckt sind. Objekte ohne diesen Zustand bleiben intakt."""
     zeigen, verst = set(), set()
     for g in gr:
-        ziel = g["zustaende"].get(zustand, g["zustaende"].get("intakt"))
+        ziel = g["zustaende"].get(zustand, g["zustaende"].get(g.get("grund", "intakt")))
         for z, i in g["zustaende"].items():
             (zeigen if i == ziel else verst).add(i)
     return zeigen, verst
@@ -385,12 +391,12 @@ def _pruefen(e: dict, intakt: dict | None, gr, j, beilage_z: dict | None) -> lis
             p.append({"ok": False, "text": f"schwebt {_cm(u)} über dem Boden"})
         else:
             p.append({"ok": None, "text": f"steckt {_cm(-u)} im Boden"})
-    if intakt is not None and e["name"] != "intakt" and e["huelle"] and intakt["huelle"]:
+    if intakt is not None and e["name"] != intakt["name"] and e["huelle"] and intakt["huelle"]:
         if e["hoehe_max"] > intakt["hoehe_max"] + TOL_WACHSEN:
-            p.append({"ok": None, "text": f"höher als intakt (+{_cm(e['hoehe_max'] - intakt['hoehe_max'])})"})
+            p.append({"ok": None, "text": f"höher als {text(intakt['name'])} (+{_cm(e['hoehe_max'] - intakt['hoehe_max'])})"})
         gi, ge = intakt["grundflaeche"], e["grundflaeche"]
         if ge[0] > gi[0] + TOL_WACHSEN or ge[1] > gi[1] + TOL_WACHSEN:
-            p.append({"ok": None, "text": "Grundfläche größer als intakt ("
+            p.append({"ok": None, "text": f"Grundfläche größer als {text(intakt['name'])} ("
                       + f"{ge[0]:.2f} × {ge[1]:.2f} m statt {gi[0]:.2f} × {gi[1]:.2f} m)".replace(".", ",")})
     nodes = j.get("nodes", [])
     for g in gr:
@@ -400,11 +406,11 @@ def _pruefen(e: dict, intakt: dict | None, gr, j, beilage_z: dict | None) -> lis
         n = nodes[i]
         ex = n.get("extras") or {}
         name = n.get("name", "")
-        if e["name"] == "intakt":
+        if e["name"] == g.get("grund", "intakt"):
             if g.get("intakt_ohne_extras"):
                 p.append({"ok": None, "text": f"„{name}“: extras.zustand = \"intakt\" fehlt"})
             if glb_info.ausgeblendet(n):
-                p.append({"ok": False, "text": f"„{name}“ (intakt) ist ausgeblendet"})
+                p.append({"ok": False, "text": f"„{name}“ ({text(e['name'])}) ist ausgeblendet"})
         else:
             if not glb_info.ausgeblendet(n):
                 p.append({"ok": False, "text": f"„{name}“ ist nicht über KHR_node_visibility ausgeblendet"})
@@ -437,7 +443,7 @@ def _pruefen(e: dict, intakt: dict | None, gr, j, beilage_z: dict | None) -> lis
         kn = beilage_z.get("knoten")
         if kn and not any(nodes[i].get("name") == kn for g in gr for z, i in g["zustaende"].items() if z == e["name"]):
             p.append({"ok": None, "text": f"zustaende.json: Knoten „{kn}“ passt nicht zur GLB"})
-    elif e["name"] != "intakt" and e.get("art") != "extras":
+    elif e["name"] != (intakt or {}).get("name", "intakt") and e.get("art") != "extras":
         p.append({"ok": None, "text": "fehlt in beilagen/zustaende.json"})
     return p
 
@@ -462,8 +468,11 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
     so = {e["name"]: e for e in sonder_zustaende(j)}
     beilage, beilage_fehler = beilage_lesen(glb_pfad.parent)
     namen = _reihenfolge({z for g in gr for z in g["zustaende"]})
-    if (gr or so) and "intakt" not in namen:
+    grund = gr[0]["grund"] if gr else "intakt"
+    if (gr or so) and "intakt" not in namen and grund not in namen:
         namen = ["intakt"] + namen
+    elif grund in namen:                                       # Grundzustand zuerst (intakt bzw. z. B. „aus“)
+        namen = [grund] + [z for z in namen if z != grund]
     namen += [z for z in so if z not in namen]
     lods = []
     for lod, endung in LOD_DATEIEN[1:]:
@@ -499,7 +508,7 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
         objekt_netze = []
         if not nur_extras:
             for g in gr:
-                i = g["zustaende"].get(z, g["zustaende"].get("intakt"))
+                i = g["zustaende"].get(z, g["zustaende"].get(g.get("grund", "intakt")))
                 if i is not None:
                     objekt_netze += _unter_netze(j["nodes"], i, _welt(j["nodes"], i))
         tris = _dreiecke(j, bin_, objekt_netze)[1] if objekt_netze else tris
@@ -528,7 +537,7 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
             e["_extras_fehler"] = (so.get(z) or so["intakt"])["fehler"]
             e["_extras_leer"] = n_modell == 0
         zust.append(e)
-    intakt = next((e for e in zust if e["name"] == "intakt"), None)
+    intakt = next((e for e in zust if e["name"] == "intakt"), zust[0] if zust else None)
     for e in zust:
         e["pruefung"] = _pruefen(e, intakt, gr, j, b_zust.get(e["name"]) if beilage is not None else None)
         for f in e.pop("_extras_fehler", []):
