@@ -192,7 +192,8 @@ def main():
                 "datei": aus})
 
 
-try:
-    main()
-except Exception as e:
-    g.fehler_beenden(e)
+if __name__ == "__main__":   # Blender (--python) startet als __main__; Import für Tests ohne Lauf
+    try:
+        main()
+    except Exception as e:
+        g.fehler_beenden(e)
