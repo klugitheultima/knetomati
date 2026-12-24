@@ -18,8 +18,10 @@ def test_schaden_lesen_demo(tmp_path):
     assert d["objekte"] == [{"name": "Kiste", "zustaende": ["intakt", "beschaedigt", "platt", "zerbrochen"]}]
     assert d["beilage"] and d["quelle"] in ("eigen", "werkzeug")
     z = {e["name"]: e for e in d["zustaende"]}
-    # Dreiecke: ganzes sichtbares Modell (Budget je sichtbarem Zustand) – Kiste 12, Sockel 12, Rohr 12, Klappe 12
-    assert z["intakt"]["dreiecke"]["lod0"] == 48 and z["zerbrochen"]["dreiecke"]["lod0"] == 72
+    # Dreiecke wie in zustaende.json: nur die Zustandsknoten; dazu das ganze sichtbare Modell (Sockel, Rohr, Klappe je 12)
+    assert z["intakt"]["dreiecke"]["lod0"] == 12 and z["zerbrochen"]["dreiecke"]["lod0"] == 36
+    assert z["intakt"]["dreiecke_modell"]["lod0"] == 48 and z["zerbrochen"]["dreiecke_modell"]["lod0"] == 72
+    assert not any("zustaende.json nennt" in p["text"] for e in d["zustaende"] for p in e["pruefung"])
     # Höhe und Grundfläche: nur das Objekt mit Zuständen
     assert z["intakt"]["hoehe_max"] == pytest.approx(1.0) and z["beschaedigt"]["hoehe_max"] == pytest.approx(0.85)
     assert z["platt"]["hoehe_max"] == pytest.approx(0.2) and z["intakt"]["unterkante"] == pytest.approx(0.0)
@@ -51,6 +53,29 @@ def test_schaden_pruefungen_melden_fehler(tmp_path):
     texte = [p["text"] for p in z["zerbrochen"]["pruefung"] if p["ok"] is False]
     assert any("1,30" in t for t in texte) and any("Bruch_01 ↔ Bruch_02" in t for t in texte)
     assert any("fehlt in beilagen/zustaende.json" in p["text"] for p in z["platt"]["pruefung"])
+
+
+def test_schaden_werkzeug_wird_eingebunden(tmp_path, monkeypatch):
+    """Gibt es das Schaden-Werkzeug (core.dienste.schaden), kommen seine Gesamtprüfung und – ohne Beilage – sein
+    Kollisionsvorschlag dazu; ein Fehler darin kostet nur diese Ergänzung."""
+    import sys
+    import types
+    from core.dienste import pruefstand
+    g = demo_glb.pruefstand(tmp_path / "modell.glb", beilage=False)
+    w = types.ModuleType("core.dienste.schaden")
+    w.lesen = lambda glb: {"basis": {"name": "Kiste"}}
+    w.lod_dateien = lambda vd: {"lod0": g}
+    w.version_pruefen = lambda vd: {"ok": None, "punkte": [{"punkt": "Zustände: Ursprung", "ok": True, "text": "gleich"}]}
+    w.pruefen = lambda lods, daten, budget: w.version_pruefen(None)
+    w.messen = lambda lods: {"zustaende": [{"name": "platt", "kollision": [{"mitte": [0, 0.1, 0], "groesse": [1, 0.2, 1]}]}]}
+    monkeypatch.setitem(sys.modules, "core.dienste.schaden", w)
+    d = pruefstand.schaden_lesen(g)
+    assert d["quelle"] == "eigen+werkzeug" and d["pruefung_gesamt"] == [{"ok": True, "text": "Zustände: Ursprung: gleich"}]
+    platt = next(z for z in d["zustaende"] if z["name"] == "platt")
+    assert platt["kollision_vorschlag"] and platt["kollision"][0]["groesse"] == [1, 0.2, 1]
+    w.version_pruefen = lambda vd: 1 / 0
+    d = pruefstand.schaden_lesen(g)
+    assert d["quelle"] == "eigen" and "ZeroDivisionError" in d["werkzeug_fehler"] and len(d["zustaende"]) == 4
 
 
 def test_modell_ohne_zustaende(tmp_path):
@@ -156,7 +181,7 @@ def test_pruefstand_zustaende_wunsch_und_wiederherstellen(tmp_path):
         # Zustand umschalten: Knoten werden umgeblendet, Dreiecke im Viewer passen zur Prüfung
         ps.zustand_waehlen("platt")
         info = _js(a3, "JSON.stringify(viewer.schadenInfo())")
-        assert info["sichtbar"] == ["Kiste_platt"] and info["dreiecke"] == ps.eintrag("platt")["dreiecke"]["lod0"]
+        assert info["sichtbar"] == ["Kiste_platt"] and info["dreiecke"] == ps.eintrag("platt")["dreiecke_modell"]["lod0"]
         assert "Grundfläche größer" in " ".join(p["text"] for p in ps.eintrag()["pruefung"])
         assert "Höhe 0,20 m" in ps.kennzahl.text()
         ps.s_boxen.setChecked(True)

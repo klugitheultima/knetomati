@@ -9,9 +9,10 @@ Format: ``planung/technik/schadenszustaende_format.md``. Kurz:
 * Bruchstücke hängen als Kinder unter der Zustandsgruppe (``extras.bruchstueck``, ``extras.masse_anteil``).
 * Beilage ``beilagen/zustaende.json`` in der Version: je Zustand Dreiecke je LOD, Hülle, Höhe, Kollisionsboxen.
 
-``schaden_lesen`` ist die Schnittstelle, die der Prüfstand nutzt. Gibt es den Datendienst des Werkzeugs
-(``core.dienste.schadenszustaende``) mit ``prüfstand``-tauglicher Funktion, wird er bevorzugt; sonst liest dieses Modul
-selbst (dünne Lesefunktion nach dem Format). Das Ergebnis hat in beiden Fällen dieselbe Form.
+``schaden_lesen`` ist die Schnittstelle, die der Prüfstand nutzt. Dieses Modul liest selbst (dünne Lesefunktion nach
+dem Format, auch mehrere Objekte mit Zuständen je Modell) und zeigt je Zustand Dreiecke, Höhe und Prüfungen. Gibt es
+das Schaden-Werkzeug (``core.dienste.schaden``), kommen dessen Gesamtprüfung (alle LODs, Ursprung, Budget) und – ohne
+Beilage – sein Kollisionsvorschlag dazu.
 """
 from __future__ import annotations
 
@@ -157,6 +158,20 @@ def _dreiecke(j, bin_, netze) -> tuple[int, np.ndarray]:
             n += glb_info._dreiecke_prim(j, prim)
             alle.append(_tris_prim(j, bin_, prim, m))
     return n, (np.concatenate(alle) if alle else np.zeros((0, 3, 3)))
+
+
+def _objekt_dreiecke(j: dict, gr: list[dict], zustand: str) -> int:
+    """Dreiecke der Zustandsknoten (samt Kindern) aller Objekte im Zustand – Objekte ohne ihn zählen intakt."""
+    nodes = j.get("nodes", [])
+    n = 0
+    for g in gr:
+        i = g["zustaende"].get(zustand, g["zustaende"].get("intakt"))
+        if i is None:
+            continue
+        for k, _m in _unter_netze(nodes, i, np.eye(4)):
+            for prim in j["meshes"][nodes[k]["mesh"]].get("primitives", []):
+                n += glb_info._dreiecke_prim(j, prim)
+    return n
 
 
 def _auswahl(gr: list[dict], zustand: str) -> tuple[set[int], set[int]]:
@@ -330,11 +345,13 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
     zust = []
     for z in namen:
         zeigen, verst = _auswahl(gr, z)
-        n_tri, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
-        dreiecke = {"lod0": n_tri}
+        n_modell, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
+        dreiecke = {"lod0": _objekt_dreiecke(j, gr, z)}           # wie zustaende.json: nur die Zustandsknoten
+        modell = {"lod0": n_modell}                                # das ganze Modell, so wie es sichtbar ist
         for lod, jl, bl, grl in lods:
             zl, vl = _auswahl(grl, z)
-            dreiecke[lod] = _dreiecke(jl, bl, _sichtbare_netze(jl, zl, vl))[0]
+            dreiecke[lod] = _objekt_dreiecke(jl, grl, z)
+            modell[lod] = _dreiecke(jl, bl, _sichtbare_netze(jl, zl, vl))[0]
         # Hülle, Höhe und Grundfläche: nur die Objekte mit Zuständen (im gewählten Zustand), nicht das ganze Modell
         objekt_netze = []
         for g in gr:
@@ -352,7 +369,7 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
         e = {"name": z, "text": text(z), "knoten": [p for p in (_pfade(j["nodes"], _eltern(j["nodes"]))[g["zustaende"][z]]
                                                              for g in gr if z in g["zustaende"])],
              "objekte": sum(1 for g in gr if z in g["zustaende"]),
-             "dreiecke": dreiecke, "huelle": huelle,
+             "dreiecke": dreiecke, "dreiecke_modell": modell, "huelle": huelle,
              "hoehe_max": round(float(hi[1]), 4) if hi is not None else 0.0,
              "unterkante": round(float(lo[1]), 4) if lo is not None else None,
              "grundflaeche": [round(float(hi[0] - lo[0]), 4), round(float(hi[2] - lo[2]), 4)] if hi is not None else [0, 0],
@@ -371,38 +388,58 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
             "ursprung": (beilage or {}).get("ursprung"), "uebergaenge": (beilage or {}).get("uebergaenge") or []}
 
 
-def _sc1():
-    """Datendienst des Werkzeugs (paralleler Bau), falls vorhanden – sonst None."""
+def _werkzeug():
+    """Datendienst des Schaden-Werkzeugs (``core.dienste.schaden``: messen, pruefen, lod_dateien), falls vorhanden."""
     import importlib
-    for name in ("core.dienste.schadenszustaende", "core.dienste.schaeden", "core.dienste.schaden"):
-        try:
-            m = importlib.import_module(name)
-        except ImportError:
-            continue
-        f = getattr(m, "pruefstand_daten", None)
-        if callable(f):
-            return f
-    return None
+    try:
+        m = importlib.import_module("core.dienste.schaden")
+    except Exception:  # noqa: BLE001 – fehlt oder lässt sich nicht laden: dann nur die eigene Lesefunktion
+        return None
+    return m if all(callable(getattr(m, f, None)) for f in ("messen", "pruefen", "lod_dateien", "lesen")) else None
+
+
+def _mit_werkzeug(d: dict, glb_pfad: Path) -> dict:
+    """Ergänzt die eigene Sicht um die Gesamtprüfung des Werkzeugs (je LOD, Ursprung, Budget aus dem Manifest …) und,
+    falls die Beilage fehlt, um seinen Kollisionsvorschlag je Zustand."""
+    w = _werkzeug()
+    if w is None or not d.get("zustaende"):
+        return d
+    try:
+        if w.lesen(glb_pfad) is None:
+            return d
+        lods = w.lod_dateien(glb_pfad.parent) if glb_pfad.name == "modell.glb" else {"lod0": glb_pfad}
+        lods = lods if "lod0" in lods else {"lod0": glb_pfad}
+        if glb_pfad.name == "modell.glb" and callable(getattr(w, "version_pruefen", None)):
+            erg = w.version_pruefen(glb_pfad.parent)
+        else:
+            erg = w.pruefen(lods, beilage_lesen(glb_pfad.parent)[0], None)
+        d["pruefung_gesamt"] = [{"ok": p.get("ok"), "text": (f"{p['punkt']}: " if p.get("punkt") else "") + str(p.get("text", ""))}
+                                for p in erg.get("punkte", [])]
+        d["ok_gesamt"] = erg.get("ok")
+        if not d.get("beilage"):
+            vorschlag = {z["name"]: z.get("kollision") or [] for z in w.messen(lods).get("zustaende", [])}
+            for e in d["zustaende"]:
+                if not e.get("kollision") and vorschlag.get(e["name"]):
+                    e["kollision"] = vorschlag[e["name"]]
+                    e["kollision_vorschlag"] = True
+        d["quelle"] = "eigen+werkzeug"
+    except Exception as e:  # noqa: BLE001 – das Werkzeug ist eine Ergänzung, kein Muss
+        d["werkzeug_fehler"] = f"{type(e).__name__}: {e}"
+    return d
 
 
 def schaden_lesen(glb_pfad) -> dict:
     """Schadenszustände einer GLB (und ihrer Beilage) für den Prüfstand.
 
-    Rückgabe: {quelle, glb, zustaende: [{name, text, knoten: [pfad], objekte, dreiecke: {lod0, lod1?, lod2?},
+    Rückgabe: {quelle, glb, zustaende: [{name, text, knoten: [pfad], objekte, dreiecke: {lod0, lod1?, lod2?} (nur die
+    Zustandsknoten, wie in zustaende.json), dreiecke_modell: {…} (ganzes sichtbares Modell),
     huelle, hoehe_max, unterkante, grundflaeche: [B, T], bruchstuecke: [{knoten, name, masse_anteil, schwerpunkt,
     unterkante}], kollision: [{mitte, groesse, drehung_y}], pruefung: [{ok, text}], ok}], objekte, beilage,
-    beilage_fehler, ursprung, uebergaenge}. Ohne Zustände ist ``zustaende`` leer."""
+    beilage_fehler, ursprung, uebergaenge}. Ohne Zustände ist ``zustaende`` leer. Gibt es das Schaden-Werkzeug
+    (``core.dienste.schaden``), kommen ``pruefung_gesamt`` (seine Prüfpunkte über alle Zustände und LODs) und
+    ``ok_gesamt`` dazu; fehlt die Beilage, nimmt der Prüfstand seinen Kollisionsvorschlag (``kollision_vorschlag``)."""
     glb_pfad = Path(glb_pfad)
-    f = _sc1()
-    if f is not None:
-        try:
-            d = f(glb_pfad)
-            if isinstance(d, dict) and isinstance(d.get("zustaende"), list):
-                d.setdefault("quelle", "werkzeug")
-                return d
-        except Exception:  # noqa: BLE001 – dann eben die eigene Lesefunktion
-            pass
-    return _eigen_lesen(glb_pfad)
+    return _mit_werkzeug(_eigen_lesen(glb_pfad), glb_pfad)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

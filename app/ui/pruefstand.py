@@ -275,10 +275,21 @@ class PruefstandPanel(QWidget):
         d = z.get("dreiecke") or {}
         tri = " / ".join(_tausend(d[k]) for k in ("lod0", "lod1", "lod2") if d.get(k) is not None)
         gf = z.get("grundflaeche") or [0, 0]
+        dm = (z.get("dreiecke_modell") or {}).get("lod0")
         self.kennzahl.setText(f"{z.get('text', z['name'])}: {tri} Dreiecke{' (LOD0/1/2)' if len(d) > 1 else ''} · "
                               f"Höhe {_m(z.get('hoehe_max', 0))} · Grundfläche "
-                              + f"{gf[0]:.2f} × {gf[1]:.2f} m".replace(".", ","))
-        for p in z.get("pruefung", []):
+                              + f"{gf[0]:.2f} × {gf[1]:.2f} m".replace(".", ",")
+                              + (f"\nganzes Modell so sichtbar: {_tausend(dm)} Dreiecke" if dm and dm != d.get("lod0") else ""))
+        gesamt = self.daten.get("pruefung_gesamt") or []
+        liste = list(z.get("pruefung", []))
+        if gesamt:
+            liste += [{"ok": None, "text": "— Gesamtprüfung des Schaden-Werkzeugs (alle Zustände und LODs):", "kopf": True}] + gesamt
+        if z.get("kollision_vorschlag"):
+            liste.append({"ok": None, "text": "Kollisionsboxen: Vorschlag des Werkzeugs (keine beilagen/zustaende.json)"})
+        for p in liste:
+            if p.get("kopf"):
+                self.pruef_liste.addWidget(label(p["text"], "klein", wort=True))
+                continue
             ok = p.get("ok")
             farbe = FARBEN["ok"] if ok is True else (FARBEN["bad"] if ok is False else FARBEN["warn"])
             zl = QHBoxLayout()

@@ -259,15 +259,16 @@ def pruefstand(pfad: Path, beilage: bool = True) -> Path:
         bd.mkdir(exist_ok=True)
         box = {"mitte": [-1.5, 0.5, 0.5], "groesse": [1, 1, 1], "drehung_y": 0.0}
         (bd / "zustaende.json").write_text(json.dumps({
-            "format": 1, "ursprung": [0, 0, 0],
+            "format": 1, "ursprung": [-2, 0, 0],
             "zustaende": [
-                {"name": "intakt", "knoten": "Kiste", "dreiecke": {"lod0": 48}, "hoehe_max": 1.0, "kollision": [box]},
-                {"name": "beschaedigt", "knoten": "Kiste_beschaedigt", "dreiecke": {"lod0": 48}, "hoehe_max": 0.85,
+                {"name": "intakt", "knoten": "Kiste", "dreiecke": {"lod0": 12}, "hoehe_max": 1.0, "kollision": [box]},
+                {"name": "beschaedigt", "knoten": "Kiste_beschaedigt", "dreiecke": {"lod0": 12}, "hoehe_max": 0.85,
                  "kollision": [{**box, "mitte": [-1.5, 0.425, 0.5], "groesse": [1, 0.85, 1]}]},
-                {"name": "platt", "knoten": "Kiste_platt", "dreiecke": {"lod0": 48}, "hoehe_max": 0.2,
+                {"name": "platt", "knoten": "Kiste_platt", "dreiecke": {"lod0": 12}, "hoehe_max": 0.2,
                  "kollision": [{**box, "mitte": [-1.5, 0.1, 0.5], "groesse": [1.2, 0.2, 1.2]}]},
-                {"name": "zerbrochen", "knoten": "Kiste_zerbrochen", "dreiecke": {"lod0": 72}, "hoehe_max": 0.2,
+                {"name": "zerbrochen", "knoten": "Kiste_zerbrochen", "dreiecke": {"lod0": 36}, "hoehe_max": 0.2,
                  "kollision": [{"mitte": [-1.75, 0.1, 0.25], "groesse": [0.4, 0.2, 0.4], "drehung_y": 0.3}],
-                 "bruchstuecke": [{"knoten": "Kiste_zerbrochen/Bruch_01", "masse_anteil": 0.5}]}],
+                 "bruchstuecke": [{"knoten": f"Kiste_zerbrochen/Bruch_0{i}", "masse_anteil": a}
+                                  for i, a in ((1, 0.5), (2, 0.3), (3, 0.2))]}],
             "uebergaenge": [{"von": "intakt", "nach": "platt", "ausloeser": "ueberfahren"}]}, indent=1))
     return Path(pfad)
