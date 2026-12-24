@@ -209,6 +209,36 @@ def test_chat_fehler_stoeren_den_auftrag_nicht(monkeypatch):
     assert auftraege.status_setzen(p, a["id"], "freigegeben")["status"] == "freigegeben"
 
 
+def test_zusammengefuehrt_und_hinweis_ohne_statuswechsel():
+    """BF1: „zusammengefuehrt“ erscheint als „Zusammengeführt“; Verlaufseinträge mit hinweis: true sind Notizen –
+    kein neues „zurück“, kein Wunsch von Timo, nichts offen (live und bei der Übernahme)."""
+    p = _projekt()
+    a = auftraege.anlegen(p, {"titel": "Lok", "bereich": "b", "modell": "lok"})
+    b = auftraege.anlegen(p, {"titel": "Lok v3", "bereich": "b", "modell": "lok"})
+    auftraege.status_setzen(p, a["id"], "abnahme", "fertig")
+    auftraege.status_setzen(p, b["id"], "zurueck", "Schornstein höher", arten=["form"])
+    vor = len(chat.lesen(p))
+    auftraege.zusammenfuehren(p, a["id"], b["id"], "Abnahme von v2 zurückgenommen – weiter in Auftrag Lok v3",
+                              "Abnahme von v2 zurückgenommen: Der frühere Auftrag „Lok“ ist hier zusammengeführt")
+    neu = chat.lesen(p)[vor:]
+    assert len(neu) == 2
+    assert neu[0]["text"].startswith("🔗 Zusammengeführt – Lok\nAbnahme von v2 zurückgenommen")
+    assert neu[0]["status"] == "zusammengefuehrt" and neu[0]["von"] == "system"
+    h = neu[1]
+    assert h["von"] == "system" and h["art"] == "notiz" and "status" not in h and not h.get("braucht_antwort")
+    assert h["text"].startswith("📝 Hinweis – Lok v3\n") and h["schluessel"] == f"verlauf:{b['id']}:1"
+    assert [m["text"] for m in chat.offen(p)["an_ki"]] == ["Schornstein höher"]   # der Hinweis ist keine offene Frage
+    # Übernahme eines alten Verlaufs mit Hinweis-Eintrag (Status „zurueck“ nur als damaliger Stand)
+    chat.pfad(p).unlink()
+    (chat.chat_dir(p) / chat.UEBERNAHME_DATEI).unlink(missing_ok=True)
+    chat.uebernahme(p)
+    ms = chat.lesen(p)
+    hin = [m for m in ms if m["text"].startswith("📝 Hinweis")]
+    assert len(hin) == 1 and hin[0]["von"] == "system" and hin[0]["art"] == "notiz"
+    assert not any(m["von"] == "timo" and "zusammengeführt" in m["text"] for m in ms)
+    assert any(m["text"].startswith("🔗 Zusammengeführt – Lok") for m in ms)
+
+
 # ---------------------------------------------------------------------------------------------- Übernahme alter Verläufe
 def _alter_verlauf(p: str) -> dict:
     """Auftrag mit Verlauf wie vor dem Chat: direkt in auftrag.json geschrieben (ohne Hooks)."""

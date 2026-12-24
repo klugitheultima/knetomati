@@ -260,7 +260,9 @@ def hinweis_anhaengen(projekt_id: str, auftrag_id: str, notiz: str) -> dict:
         if her is not None and her <= DOPPEL_SPERRE_S:
             return a
     v.append({"zeit": d.jetzt(), "status": a.get("status", ""), "notiz": notiz, "hinweis": True})
-    return _speichern(p, a)
+    a = _speichern(p, a)
+    _chat("bei_hinweis", projekt_id, a)
+    return a
 
 
 # ---- Einlesen fremd abgelegter .md ------------------------------------------------------

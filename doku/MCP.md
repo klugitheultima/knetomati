@@ -38,7 +38,10 @@ detailgrad), `pose`, `antwort_auf` [ids], `frage`, `braucht_antwort`.
 
 Automatisch im Chat: jeder Wunsch beim „Nachbessern“ (eine Timo-Nachricht je Markierung bzw. Anmerkung, mit Bild der Stelle
 beim Markieren oder der Vorschau, Kategorie und Pose), neue Aufträge und Statuswechsel (freigegeben, in Arbeit,
-„vN liegt zur Abnahme“ mit Vorschaubild, bereitgestellt, verworfen, zurück), `auftrag_bearbeitung` („KI arbeitet daran“).
+„vN liegt zur Abnahme“ mit Vorschaubild, bereitgestellt, verworfen, zurück, „🔗 Zusammengeführt“), `auftrag_bearbeitung` („KI arbeitet daran“).
+Verlaufseinträge mit `hinweis: true` (Notiz ohne Statuswechsel, z. B. „… ist hier zusammengeführt“) erscheinen als
+„📝 Hinweis“ (`art: notiz`), nie als Wunsch oder neues „zurück“. Ein zusammengeführter Auftrag lebt im Auftrag
+`zusammengefuehrt_in` weiter; Wünsche zum Modell gehören in den führenden Auftrag.
 Eine Notiz, die du über den MCP-Server in den Verlauf schreibst, erscheint als KI-Nachricht. Den alten Verlauf aller
 Aufträge übernimmt die App beim ersten Start einmal (ohne Duplikate; die Aufträge bleiben unverändert).
 

@@ -559,6 +559,14 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
     notiz = str(eintrag.get("notiz") or "").strip()
     bezug = _auftrag_bezug(a)
     titel = a.get("titel") or a.get("id")
+    if eintrag.get("hinweis"):
+        # Notiz OHNE Statuswechsel (auftraege.hinweis_anhaengen, z. B. „… ist hier zusammengeführt“): „status“ ist dort
+        # nur der damals aktuelle Status – kein neues „zurück“, kein Wunsch von Timo, keine offene Frage.
+        if not notiz:
+            return None
+        von, name = ("ki", quelle.get("name") or "KI") if quelle.get("von") == "ki" else ("system", "")
+        return schreiben(projekt, von, f"📝 Hinweis – {titel}\n{notiz}", name=name, bezug=bezug, art="notiz",
+                         braucht_antwort=False, schluessel=schl, zeit=eintrag.get("zeit") if uebernahme else None)
     kopf = f"{STATUS_TEXT.get(status, status)} – {titel}"
     bilder, von, name, art, braucht = [], "system", "", "status", False
     if status == "abnahme" and not uebernahme:
@@ -604,6 +612,11 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
 def bei_status(projekt: str, a: dict, eintrag: dict) -> None:
     """Aufruf aus auftraege.status_setzen (nach dem Speichern)."""
     _still(lambda: status_nachricht(projekt, a, eintrag, len(a.get("verlauf") or []) - 1))
+
+
+def bei_hinweis(projekt: str, a: dict) -> None:
+    """Aufruf aus auftraege.hinweis_anhaengen (Verlaufseintrag mit ``hinweis: true``, ohne Statuswechsel)."""
+    _still(lambda: status_nachricht(projekt, a, (a.get("verlauf") or [{}])[-1], len(a.get("verlauf") or []) - 1))
 
 
 def angelegt_nachricht(projekt: str, a: dict, *, uebernahme: bool = False) -> dict | None:
