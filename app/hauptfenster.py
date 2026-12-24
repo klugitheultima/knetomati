@@ -456,6 +456,7 @@ class Hauptfenster(QMainWindow):
         for k, w in self.seiten.items():
             self.stapel.addWidget(w)
         self.seiten["auftraege"].ergebnis_ansehen.connect(self._ergebnis_ansehen)
+        self.seiten["auftraege"].in_werkstatt.connect(self.auftrag_in_werkstatt)
         # Von außen angelegt (KI/MCP): Projektliste, Entscheiden und Versionsleiste ebenfalls nachladen
         self.baum.von_aussen.connect(lambda: (self._projekte_laden(), self.seiten["abnahme"].neu(), self.seiten["ansicht"]._daten()))
         mitte.addWidget(self.stapel, 1)
@@ -776,6 +777,27 @@ class Hauptfenster(QMainWindow):
         n = (vs[0].get("versionen") or [None])[-1] if vs else None
         self.kontext.waehle(bereich, modell, n)
         self.zeige("ansicht")
+
+    def auftrag_in_werkstatt(self, bereich: str, modell: str, auftrag_id: str = "") -> bool:
+        """Auftrag in der Werkstatt öffnen: Modell wählen (fehlt es noch, wird es leer angelegt), Auftrag und Anhänge daneben zeigen."""
+        k = self.kontext
+        ok, md = kern.rufe("projekte.modell_pfad", k.projekt, bereich, modell)
+        if not ok:
+            kern.rufe("projekte.bereich_anlegen", k.projekt, bereich)
+            ok, mid = kern.rufe("projekte.modell_anlegen", k.projekt, bereich, modell)
+            if not ok or mid != modell:
+                self._meldung(f"Das Modell „{modell}“ zum Auftrag fehlt und konnte nicht angelegt werden: {mid}")
+                return False
+            self._meldung(f"Modell „{modell}“ war noch nicht angelegt – jetzt ist es da (noch leer).")
+            k.aktualisieren()
+            md = kern.wert("projekte.modell_pfad", k.projekt, bereich, modell)
+        vs = kern.wert("projekte.versionen_liste", md, standard=[])
+        wb = self.seiten["werkstatt"].werkbank
+        wb._auftrag_wunsch = ((k.projekt, bereich, modell), auftrag_id) if auftrag_id else None
+        merker.zuletzt_merken("zuletzt_modelle", f"{k.projekt}/{bereich}/{modell}")
+        k.waehle(bereich, modell, vs[-1] if vs else None)
+        self.zeige("werkstatt")
+        return True
 
     def _baum_modell(self, bereich, modell, version):
         """Baum-Klick auf ein Modell: In „Entscheiden“ wählt er es in der Übersicht aus und zeigt die Vorschau (andere Seiten bleiben, wie sie sind)."""

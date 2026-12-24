@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen, QPixmap, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
-                               QProgressBar, QScrollArea, QTextBrowser, QVBoxLayout, QWidget)
+                               QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
 from app import kern
 from app.theme import FARBEN, GROESSE, STATUS, etikett_stil, status_art, status_klasse
@@ -14,6 +14,8 @@ from app.ui.deko import STILE, Flaeche, alpha, organisch
 from app.ui.dialoge import NeuerAuftragDialog, _Dialog
 from app.ui.jobanzeige import AKTIV
 from app.ui.panel_stil import BildFeld, Hinweiskarte
+from app.ui import anhaenge as anhang_ui
+from app.ui.anhaenge import AnhangKacheln
 from app.ui import hovercard
 
 MIME = "application/x-knetomati-auftrag"
@@ -250,7 +252,7 @@ def md_aufbereiten(text: str) -> str:
 
 
 class _Karte(QFrame):
-    """Auftragskarte: Klick = wählen, Doppelklick = Ergebnis ansehen, Ziehen = in andere Spalte, Rechtsklick = Menü."""
+    """Auftragskarte: Klick = wählen, Doppelklick = öffnen (Werkstatt bzw. Ergebnis), Ziehen = in andere Spalte, Rechtsklick = Menü."""
 
     geklickt = Signal()
     doppelt = Signal()
@@ -417,6 +419,7 @@ class _BearbeitenDialog(_Dialog):
 class AuftraegeAnsicht(QWidget):
     ergebnis_ansehen = Signal(str, str)     # bereich, modell
     gehe_abnahme = ergebnis_ansehen         # alter Name
+    in_werkstatt = Signal(str, str, str)    # bereich, modell, auftrag_id – Auftrag in der Werkstatt öffnen
 
     def __init__(self, fenster, kontext):
         super().__init__()
@@ -433,11 +436,26 @@ class AuftraegeAnsicht(QWidget):
         self.suche.textChanged.connect(self.neu)
         self.b_neu = knopf("+ Neuer Auftrag", "primaer", self._neu)
         l.addWidget(zeile(self.titel, "|", self.suche, self.b_neu))
-        self.hinweis = label("Karten ziehen oder rechts anklicken, um den Status zu ändern. Doppelklick öffnet das Ergebnis.", "dim", wort=True)
+        self.hinweis = label("Karten ziehen oder rechts anklicken, um den Status zu ändern. Doppelklick öffnet das Ergebnis – "
+                            "oder, solange es noch keins gibt, den Auftrag in der Werkstatt.", "dim", wort=True)
         l.addWidget(self.hinweis)
-        self.spalten = QHBoxLayout()
+        # Tafel oben (scrollt bei vielen Karten), Detail unten – dazwischen ein Teiler, damit das Detail lesbar bleibt
+        self.tafel = QWidget()
+        self.spalten = QHBoxLayout(self.tafel)
+        self.spalten.setContentsMargins(0, 0, 0, 0)
         self.spalten.setSpacing(8)
-        l.addLayout(self.spalten)
+        tafel_scroll = QScrollArea()
+        tafel_scroll.setObjectName("auftrag_tafel")
+        tafel_scroll.setWidgetResizable(True)
+        tafel_scroll.setFrameShape(QFrame.NoFrame)
+        tafel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tafel_scroll.setWidget(self.tafel)
+        tafel_scroll.setMinimumHeight(260)
+        self.teiler = QSplitter(Qt.Vertical)
+        self.teiler.setObjectName("auftrag_teiler")
+        self.teiler.setChildrenCollapsible(False)
+        self.teiler.addWidget(tafel_scroll)
+        l.addWidget(self.teiler, 1)
         self.spaltenwidgets: list[_Spalte] = []
         for name, ziel, _stati, erkl in SPALTEN:
             sp = _Spalte(name, ziel, erkl)
@@ -452,6 +470,10 @@ class AuftraegeAnsicht(QWidget):
         self.d_titel = h2("")
         self.d_status = label("", "dim")
         self.d_ansehen = knopf("🧊 Ergebnis ansehen", "primaer", self._ansehen_gewaehlt)
+        self.d_werkstatt = knopf("🖐 In der Werkstatt öffnen", None, self._werkstatt_gewaehlt,
+                                 ("In der Werkstatt öffnen", "Wählt das Modell, zeigt Auftragsdaten und Anhänge daneben – "
+                                  "dort übernimmst du ein Referenzbild oder ziehst ein eigenes hinein."))
+        self.d_werkstatt.setObjectName("auftrag_werkstatt")
         self.d_bearbeiten = knopf("Bearbeiten", klick=self._bearbeiten)
         self.d_menue = knopf("Status ändern ▾")
         self.d_menue.clicked.connect(self._detail_menue)
@@ -459,7 +481,7 @@ class AuftraegeAnsicht(QWidget):
         self.d_verwerfen = knopf("Verwerfen", "gefahr", self._verwerfen)
         self.d_roh = knopf("Rohtext", checkbar=True, tip="Zwischen Steckbrief und dem Rohtext (auftrag.md) umschalten")
         self.d_roh.toggled.connect(self._roh)
-        self.detail.layout().addWidget(zeile(self.d_titel, self.d_status, "|", self.d_ansehen, self.d_bearbeiten, self.d_menue, self.d_roh))
+        self.detail.layout().addWidget(zeile(self.d_titel, self.d_status, "|", self.d_ansehen, self.d_werkstatt, self.d_bearbeiten, self.d_menue, self.d_roh))
         self.d_steck = Steckbrief()                              # Steckbrief (Standard)
         self.d_ansicht = QTextBrowser()                          # Markdown der auftrag.md (Knopf „Rohtext“)
         self.d_ansicht.setObjectName("auftrag_md")
@@ -468,12 +490,22 @@ class AuftraegeAnsicht(QWidget):
         self.d_ansicht.document().setDefaultStyleSheet(MD_CSS)
         self.d_ansicht.hide()
         self.detail.layout().addWidget(self.d_steck)
+        self.d_anh_titel = label("Anhänge – Doppelklick zum Ansehen (nur lesen)", "h3")
+        self.d_anh = AnhangKacheln(72)
+        self.d_anh.setFixedHeight(128)
+        self.d_anh.ansehen.connect(self._anhang_ansehen)
+        self.detail.layout().addWidget(self.d_anh_titel)
+        self.detail.layout().addWidget(self.d_anh)
         self.detail.layout().addWidget(self.d_ansicht, 1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.detail)
         scroll.setFrameShape(QFrame.NoFrame)
-        l.addWidget(scroll, 1)
+        scroll.setMinimumHeight(240)
+        self.detail_scroll = scroll
+        self.teiler.addWidget(scroll)
+        self.teiler.setStretchFactor(0, 3)
+        self.teiler.setStretchFactor(1, 2)
         self.leer = Hinweiskarte("📋", "Noch keine Aufträge", "Ein Auftrag sagt, was gebaut werden soll – mit Bild, Maßen und "
                                  "Wünschen. Du kannst auch einfach ein Bild ins Fenster ziehen: dann entsteht er von selbst.",
                                  "+ Ersten Auftrag anlegen", self._neu)
@@ -507,6 +539,10 @@ class AuftraegeAnsicht(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if not getattr(self, "_teiler_gesetzt", False):        # anfangs: Tafel etwa 60 %, Detail 40 % der Höhe
+            self._teiler_gesetzt = True
+            h = max(600, self.teiler.height())
+            self.teiler.setSizes([int(h * 0.6), int(h * 0.4)])
         self._wacht.start()
         self._pruefe_aussen()
 
@@ -541,6 +577,7 @@ class AuftraegeAnsicht(QWidget):
                 sp.inhalt.addWidget(c)
         self.leer.setVisible(not self._auftraege)
         self.detail.setVisible(bool(self._auftraege))
+        self.detail_scroll.setVisible(bool(self._auftraege))
         if self._auftraege and self.gewaehlt not in [a["id"] for a in self._auftraege]:
             self.gewaehlt = self._auftraege[0]["id"]
         self._markiere_auswahl()
@@ -595,6 +632,8 @@ class AuftraegeAnsicht(QWidget):
         meta.addWidget(m)
         absender = label(a.get("absender", ""), "klein")
         absender.setToolTip(f"Absender: {a.get('absender', '')}")
+        absender.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)    # lange Absender dürfen die Karte nicht verbreitern
+        absender.setMinimumWidth(10)                                         # (sonst wird der Titel falsch umbrochen und abgeschnitten)
         meta.addWidget(absender)
         if a.get("nacht"):
             meta.addWidget(label("🌙 Nacht", "klein"))
@@ -617,7 +656,7 @@ class AuftraegeAnsicht(QWidget):
         for w in f.findChildren(QWidget):
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)      # Maus-Ereignisse gehören der Karte
         f.geklickt.connect(lambda a=a: self._waehle(a))
-        f.doppelt.connect(lambda a=a: self._ansehen(a))
+        f.doppelt.connect(lambda a=a: self._oeffnen(a))
         f.menue.connect(lambda pos, a=a: self._menue(a, pos))
         return f
 
@@ -645,6 +684,30 @@ class AuftraegeAnsicht(QWidget):
     def _ansehen_gewaehlt(self):
         self._ansehen(self._auftrag())
 
+    def _oeffnen(self, a: dict):
+        """Doppelklick: Gibt es schon eine Version, das Ergebnis in 3D – sonst den Auftrag in der Werkstatt."""
+        if a and self._version_von(a)[0] is not None:
+            self._ansehen(a)
+        else:
+            self.in_werkstatt_oeffnen(a)
+
+    def in_werkstatt_oeffnen(self, a: dict | None):
+        if not a:
+            return False
+        if not (a.get("bereich") and a.get("modell")):
+            self.kontext.meldung.emit(f"„{a.get('titel', a['id'])}“ hat noch keinen Bereich bzw. kein Modell – "
+                                      "über „Bearbeiten“ oder deinen KI-Assistenten nachtragen.")
+            return False
+        self.gewaehlt = a["id"]
+        self.in_werkstatt.emit(a["bereich"], a["modell"], a["id"])
+        return True
+
+    def _werkstatt_gewaehlt(self):
+        self.in_werkstatt_oeffnen(self._auftrag())
+
+    def _anhang_ansehen(self, pfad):
+        self._anh_dialog = anhang_ui.zeige(self.window(), pfad)
+
     def _zeige_detail(self):
         a = self._auftrag()
         if a is None:
@@ -658,6 +721,11 @@ class AuftraegeAnsicht(QWidget):
         self.d_ansicht.setMarkdown(md_aufbereiten(roh))
         markdown_faerben(self.d_ansicht.document())
         self.d_ansehen.setVisible(self._version_von(a)[0] is not None)
+        self.d_werkstatt.setEnabled(bool(a.get("bereich") and a.get("modell")))
+        anh = kern.wert("auftraege.anhaenge", k.projekt, a["id"], standard=[]) if k.projekt else []
+        self.d_anh.setze(anh)
+        self.d_anh_titel.setVisible(bool(anh))
+        self.d_anh.setVisible(bool(anh))
         self.d_freigeben.setEnabled(a.get("status") in ("eingang", "zurueck"))
         self.d_verwerfen.setEnabled(a.get("status") not in ("verworfen", "bereitgestellt"))
 
@@ -667,10 +735,17 @@ class AuftraegeAnsicht(QWidget):
 
     # ---------- Status ändern ----------
     def _menue(self, a: dict, pos):
+        self.menue_fuer(a).exec(pos)
+
+    def menue_fuer(self, a: dict) -> QMenu:
+        """Rechtsklick-Menü einer Auftragskarte (auch für „Status ändern ▾“)."""
         m = QMenu(self)
         st = a.get("status")
         if self._version_von(a)[0] is not None:
             m.addAction("🧊 Ergebnis ansehen", lambda: self._ansehen(a))
+        if a.get("bereich") and a.get("modell"):
+            m.addAction("🖐 In der Werkstatt öffnen", lambda: self.in_werkstatt_oeffnen(a))
+        if not m.isEmpty():
             m.addSeparator()
         if st not in ("eingang", "zurueck", "in_arbeit"):
             m.addAction("↩ Zurück zur Bearbeitung", lambda: self.setze_status(a["id"], "zurueck"))
@@ -678,7 +753,7 @@ class AuftraegeAnsicht(QWidget):
             m.addAction("▶ Freigeben", lambda: self.setze_status(a["id"], "freigegeben"))
         if st != "verworfen":
             m.addAction("🗑 Verwerfen", lambda: self.setze_status(a["id"], "verworfen"))
-        m.exec(pos)
+        return m
 
     def _detail_menue(self):
         a = self._auftrag()

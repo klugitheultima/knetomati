@@ -16,6 +16,8 @@ from app.theme import FARBEN
 from app.hintergrund import Hintergrund
 from app.ui.bausteine import (Ablage, Optionen, Schritte, Segment, eigenschaft, h2, h3, karte, knopf, label, mit_mikro, rahmen, textfeld,
                               zeile)
+from app.ui.anhaenge import AnhangKacheln
+from app.ui import anhaenge as anhang_ui
 from app.ui.bildcanvas import BildCanvas
 from app.ui.dialoge import ImportDialog, ModellWahlDialog, UebergabeDialog
 from app.ui.hovercard import karte
@@ -243,7 +245,17 @@ class _Werkbank(QWidget):
         self.liste.setWordWrap(True)
         self.liste.setMinimumHeight(200)
         self.liste.currentItemChanged.connect(self._eingabe_gewaehlt)
+        self.liste.itemActivated.connect(self._eingabe_ansehen)
         links.layout().addWidget(self.liste, 1)
+        self.anh_titel = h3("Anhänge vom Auftrag")
+        links.layout().addWidget(self.anh_titel)
+        self.anh_hinweis = label("Doppelklick: ansehen · Rechtsklick: übernehmen", "klein", wort=True)
+        links.layout().addWidget(self.anh_hinweis)
+        self.anh = AnhangKacheln(36, mit_uebernehmen=True, liste=True)
+        self.anh.setMinimumHeight(150)
+        self.anh.ansehen.connect(self.anhang_ansehen)
+        self.anh.uebernehmen.connect(self.anhang_uebernehmen)
+        links.layout().addWidget(self.anh, 1)
         raster.addWidget(links)
 
         # --- Mitte: Werkzeugleiste + Bild
@@ -270,7 +282,10 @@ class _Werkbank(QWidget):
         self.canvas.farbe_aufgenommen.connect(self._farbe_aufgenommen)
         canvas_rahmen = rahmen("buehne", "v", 0, (0, 0, 0, 0))
         canvas_rahmen.layout().addWidget(self.canvas, 1)
-        mitte.addWidget(canvas_rahmen, 1)
+        self.mitte_stapel = QStackedWidget()                          # 0: Leinwand · 1: „Noch keine Version“ mit nächsten Schritten
+        self.mitte_stapel.addWidget(canvas_rahmen)
+        self.mitte_stapel.addWidget(self._baue_leerzustand())
+        mitte.addWidget(self.mitte_stapel, 1)
         unten = rahmen("leiste_u", "h", 6, (10, 6, 6, 6))
         self.ansicht_hinweis = label("Mausrad zoomt · Mitte oder Leertaste + Ziehen verschiebt", "klein", wort=True)
         unten.layout().addWidget(self.ansicht_hinweis, 1)
@@ -297,6 +312,7 @@ class _Werkbank(QWidget):
         rl.setContentsMargins(0, 0, 8, 0)
         rl.setSpacing(8)
 
+        rl.addWidget(self._baue_auftrag_karte())                     # welches Modell, welcher Auftrag – immer sichtbar
         self.opt = rahmen("karte2", "v", 6, (12, 10, 12, 12))        # Werkzeug-Karte: ändert sich mit dem gewählten Werkzeug
         self.opt_titel = label("", "h2")
         self.opt.layout().addWidget(self.opt_titel)
@@ -383,6 +399,10 @@ class _Werkbank(QWidget):
         raster.addWidget(aussen)
 
         self._laedt = False
+        self._auftrag: dict | None = None
+        self._auftrag_wunsch: tuple | None = None    # ((projekt, bereich, modell), auftrag_id) – aus „In der Werkstatt öffnen“
+        self._anh_liste: list[dict] = []
+        self._anh_dialog = None
         self._speicher_timer = QTimer(self)
         self._speicher_timer.setSingleShot(True)
         self._speicher_timer.setInterval(400)
@@ -531,6 +551,269 @@ class _Werkbank(QWidget):
         self._frei_status.connect(self._frei_status_setzen)
         return w
 
+    def _baue_auftrag_karte(self) -> QWidget:
+        """Kopf rechts: welches Modell gerade offen ist und – falls vorhanden – der Auftrag dazu (Titel, Maße, Budget, Beschreibung)."""
+        k = rahmen("karte2", "v", 4, (12, 10, 12, 12))
+        k.setObjectName("werkstatt_auftrag")
+        self.a_ort = label("", "klein", wort=True)
+        k.layout().addWidget(self.a_ort)
+        self.a_titel = label("", "h2", wort=True)
+        k.layout().addWidget(self.a_titel)
+        self.a_status = label("", "dim", wort=True)
+        k.layout().addWidget(self.a_status)
+        self.a_daten = QWidget()
+        g = QGridLayout(self.a_daten)
+        g.setContentsMargins(0, 2, 0, 0)
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(2)
+        g.setColumnStretch(1, 1)
+        self.a_werte = {}
+        for i, (schl, name) in enumerate((("masse", "Maße"), ("budget", "Budget"), ("absender", "Von"))):
+            g.addWidget(label(name, "dim"), i, 0, Qt.AlignTop)
+            w = label("", "fett", wort=True)
+            self.a_werte[schl] = w
+            g.addWidget(w, i, 1)
+        k.layout().addWidget(self.a_daten)
+        self.a_beschr = QPlainTextEdit()
+        self.a_beschr.setObjectName("werkstatt_auftrag_text")
+        self.a_beschr.setReadOnly(True)
+        self.a_beschr.setFixedHeight(150)
+        karte(self.a_beschr, "Beschreibung aus dem Auftrag", "Nur zum Lesen. Ändern geht unter „Aufträge“ → Bearbeiten.")
+        k.layout().addWidget(self.a_beschr)
+        self.b_a_frei = knopf("▶ Freigeben", "primaer", self.auftrag_freigeben,
+                              ("Auftrag freigeben", "Gibt den Auftrag zum Kneten bzw. Bauen frei."))
+        self.b_a_liste = knopf("📋 Zum Auftrag", klick=self._zum_auftrag,
+                               tip=("Zum Auftrag", "Zeigt den Auftrag in der Auftragstafel."))
+        self.a_knoepfe = zeile(self.b_a_frei, self.b_a_liste, "|")
+        k.layout().addWidget(self.a_knoepfe)
+        self.auftrag_karte = k
+        return k
+
+    def _baue_leerzustand(self) -> QWidget:
+        """Statt einer leeren Fläche: „Noch keine Version“ mit den nächsten Schritten."""
+        aussen = QScrollArea()
+        aussen.setObjectName("werkstatt_leer")
+        aussen.setWidgetResizable(True)
+        aussen.setFrameShape(QFrame.NoFrame)
+        innen = QWidget()
+        aussen.setWidget(innen)
+        h = QHBoxLayout(innen)
+        h.addStretch(1)
+        kk = rahmen("karte", "v", 6, (26, 18, 26, 20))
+        kk.setMaximumWidth(640)
+        h.addWidget(kk, 3, Qt.AlignVCenter)
+        h.addStretch(1)
+        l = kk.layout()
+        self.leer_titel = label("Noch keine Version", "titel_gross")
+        l.addWidget(self.leer_titel)
+        self.leer_text = label("", "text", wort=True)
+        l.addWidget(self.leer_text)
+
+        self._leer_koepfe = {}
+        self._leer_reihe = []                           # (Überschrift, Titel) – nummeriert wird, was gerade sichtbar ist
+
+        def schritt(nr, titel, text):
+            kopf = label(f"{nr}  {titel}", "h3")
+            l.addWidget(kopf)
+            self._leer_reihe.append((kopf, titel))
+            t = label(text, "dim", wort=True)
+            l.addWidget(t)
+            self._leer_koepfe[t] = kopf                # Überschrift wird mit ihrem Text zusammen ein-/ausgeblendet
+            return t
+
+        self.leer_s1 = schritt("①", "Referenzbild übernehmen", "Ein Bild aus den Anhängen wird eine Kopie in quellen/ und die Eingabe "
+                                                             "zum Kneten. Der Anhang selbst bleibt unverändert.")
+        self.b_leer_ref = knopf("🖼  Referenzbild übernehmen ▾", "primaer")
+        self.b_leer_ref.setObjectName("leer_referenz")
+        self.b_leer_ref.setMenu(QMenu(self.b_leer_ref))
+        l.addWidget(self.b_leer_ref)
+        kopf2 = label("②  Eigenes Bild hineinziehen", "h3")
+        l.addWidget(kopf2)
+        self._leer_reihe.append((kopf2, "Eigenes Bild hineinziehen"))
+        self.leer_ablage = Ablage("⬇ <b>Foto, Skizze oder Zeichnung hierher ziehen</b><br><small>oder klicken zum Auswählen · Strg+V fügt ein</small>")
+        self.leer_ablage.setMinimumHeight(70)
+        self.leer_ablage.dateien.connect(self._import)
+        self.leer_ablage.geklickt.connect(self._waehle)
+        l.addWidget(self.leer_ablage)
+        self.leer_s3 = schritt("③", "Bestands-GLB ansehen oder übernehmen",
+                               "Vorhandene Modelle aus den Anhängen in 3D ansehen oder als Vergleich/Quelle (fremd_asset) ins Modell kopieren.")
+        self.b_leer_glb = knopf("🧊  In 3D ansehen ▾")
+        self.b_leer_glb.setObjectName("leer_glb_ansehen")
+        self.b_leer_glb.setMenu(QMenu(self.b_leer_glb))
+        self.b_leer_glb_nehmen = knopf("⬇  Als Vergleich übernehmen ▾")
+        self.b_leer_glb_nehmen.setObjectName("leer_glb_nehmen")
+        self.b_leer_glb_nehmen.setMenu(QMenu(self.b_leer_glb_nehmen))
+        self.leer_glb_zeile = zeile(self.b_leer_glb, self.b_leer_glb_nehmen, "|")
+        l.addWidget(self.leer_glb_zeile)
+        self.leer_s4 = schritt("④", "Auftrag freigeben", "")
+        self.b_leer_frei = knopf("▶ Auftrag freigeben", None, self.auftrag_freigeben)
+        self.b_leer_frei.setObjectName("leer_freigeben")
+        l.addWidget(self.b_leer_frei)
+        return aussen
+
+    # ---------- Auftrag und Anhänge ----------
+    def zeige_auftrag(self, auftrag_id: str):
+        """Merkt sich, welcher Auftrag zum gewählten Modell gezeigt werden soll (sonst sucht die Werkbank selbst)."""
+        k = self.kontext
+        self._auftrag_wunsch = ((k.projekt, k.bereich, k.modell), auftrag_id)
+        self.neu_laden()
+
+    def _finde_auftrag(self) -> dict | None:
+        k = self.kontext
+        if not (k.projekt and k.bereich and k.modell):
+            return None
+        if self._auftrag_wunsch and self._auftrag_wunsch[0] == (k.projekt, k.bereich, k.modell):
+            a = kern.wert("auftraege.lade", k.projekt, self._auftrag_wunsch[1], standard=None)
+            if a:
+                return a
+        return kern.wert("auftraege.zum_modell", k.projekt, k.bereich, k.modell, standard=None)
+
+    def _auftrag_zeigen(self, mj: dict, versionen: list, hat_bild: bool):
+        from app.ui.ansicht_auftraege import STATUS_NAME, WEG_LANG, budget_text, masse_zeilen
+        k = self.kontext
+        a = self._auftrag
+        name = mj.get("name") or k.modell
+        self.auftrag_karte.setVisible(bool(k.modell))
+        self.a_ort.setText(f"Modell {name} · Bereich {k.bereich}" + (f" · v{versionen[-1]}" if versionen else " · noch keine Version"))
+        if a is None:
+            self.a_titel.setText(name)
+            self.a_status.setText("Kein Auftrag zu diesem Modell.")
+        else:
+            self.a_titel.setText(a.get("titel", a["id"]))
+            self.a_status.setText(f"Auftrag · {STATUS_NAME.get(a.get('status', ''), a.get('status', ''))} · "
+                                  f"{WEG_LANG.get(a.get('weg', ''), a.get('weg', ''))}")
+            self.a_werte["masse"].setText("\n".join(masse_zeilen(a)) or "keine Maße vorgegeben")
+            self.a_werte["budget"].setText(budget_text(a, k.budgets().get(a.get("bereich", ""))))
+            self.a_werte["absender"].setText(a.get("absender") or "–")
+            text = (a.get("beschreibung") or "").strip() or "Keine Beschreibung."
+            if self.a_beschr.toPlainText() != text:
+                self.a_beschr.setPlainText(text)
+        for w in (self.a_daten, self.a_beschr, self.a_knoepfe):
+            w.setVisible(a is not None)
+        darf = a is not None and a.get("status") in ("eingang", "zurueck")
+        self.b_a_frei.setEnabled(darf)
+        self.b_leer_frei.setEnabled(darf)
+        # Anhänge links
+        anh = kern.wert("auftraege.anhaenge", k.projekt, a["id"], standard=[]) if a else []
+        self._anh_liste = anh
+        self.anh.setze(anh)
+        for w in (self.anh_titel, self.anh_hinweis, self.anh):
+            w.setVisible(bool(anh))
+        # Leerzustand in der Mitte
+        bilder = [x for x in anh if x["art"] == "bild"]
+        glbs = [x for x in anh if x["art"] == "3d"]
+        self.leer_titel.setText("Noch keine Version" if not versionen else "Noch kein Eingabebild")
+        if a is not None:
+            self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch "
+                                   f"{'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'}. So geht es weiter:")
+        else:
+            self.leer_text.setText(f"Zu „{name}“ gibt es noch {'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'}. "
+                                   "Zieh ein Bild hinein, dann kann geknetet werden.")
+        self._menue_fuellen(self.b_leer_ref, bilder, self.anhang_uebernehmen, "🖼")
+        self._menue_fuellen(self.b_leer_glb, glbs, self.anhang_ansehen, "🧊")
+        self._menue_fuellen(self.b_leer_glb_nehmen, glbs, self.anhang_uebernehmen, "⬇")
+        for w in (self.leer_s1, self._leer_koepfe[self.leer_s1], self.b_leer_ref):
+            w.setVisible(a is not None)
+        self.leer_s1.setText("Ein Bild aus den Anhängen wird eine Kopie in quellen/ und die Eingabe zum Kneten. Der Anhang selbst "
+                             "bleibt unverändert." if bilder else "In den Anhängen ist kein Bild.")
+        for w in (self.leer_s3, self._leer_koepfe[self.leer_s3], self.leer_glb_zeile):
+            w.setVisible(bool(glbs))
+        for w in (self.leer_s4, self._leer_koepfe[self.leer_s4], self.b_leer_frei):
+            w.setVisible(a is not None)
+        if a is not None:
+            if a.get("weg") == "skript":
+                self.leer_s4.setText("Weg „Skript“: Nach dem Freigeben baut dein KI-Assistent das Modell mit Blender "
+                                     "(sag ihm „Prüf den Auftrag …“). Das Programm startet das nicht selbst.")
+                self.b_leer_frei.setText("▶ Freigeben – bauen lassen")
+            else:
+                self.leer_s4.setText("Freigegebene KI-Aufträge mit Bild knetet das Programm von selbst, sobald die Grafikkarte frei ist.")
+                self.b_leer_frei.setText("▶ Freigeben – kneten lassen")
+            if not darf:
+                self.leer_s4.setText(f"Der Auftrag steht schon auf „{STATUS_NAME.get(a.get('status', ''), a.get('status', ''))}“.")
+        nr = 0
+        for kopf, titel in self._leer_reihe:
+            if not kopf.isHidden():
+                kopf.setText(f"{'①②③④⑤'[nr]}  {titel}")
+                nr += 1
+        self.mitte_stapel.setCurrentIndex(0 if (hat_bild or not k.modell) else 1)
+
+    @staticmethod
+    def _menue_fuellen(b, eintraege: list[dict], aktion, symbol: str):
+        m = b.menu()
+        m.clear()
+        for x in eintraege:
+            m.addAction(f"{symbol}  {x['datei']}", lambda p=x["pfad"]: aktion(p))
+        b.setEnabled(bool(eintraege))
+
+    def anhang_ansehen(self, pfad):
+        """Anhang (oder GLB-Quelle) nur ansehen: Bild, 3D oder Text in einem eigenen Fenster."""
+        self._anh_dialog = anhang_ui.zeige(self.window(), pfad)
+        return self._anh_dialog
+
+    def _eingabe_ansehen(self, item):
+        """Doppelklick auf eine Eingabe: 3D-Quellen (GLB) im Viewer zeigen; Bilder sind ja schon auf der Leinwand."""
+        if item is not None and Path(item.data(Qt.UserRole)).suffix.lower() in (".glb", ".gltf"):
+            self.anhang_ansehen(item.data(Qt.UserRole))
+
+    def anhang_uebernehmen(self, pfad) -> Path | None:
+        """Bild bzw. GLB aus den Anhängen als Quelle ins Modell kopieren (über den normalen Import, Original bleibt).
+
+        Bilder werden gleich zur Eingabe. Schon übernommene Dateien werden nicht doppelt kopiert."""
+        import json
+        from core.dienste.lizenzen import PROJEKT
+        k = self.kontext
+        md = k.modell_dir()
+        if md is None:
+            return None
+        p = Path(pfad)
+        bild = p.suffix.lower() in BILD
+        ziel = None
+        try:
+            for q in json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8")):
+                if q.get("original") == str(p) and (md / "quellen" / q.get("datei", "")).is_file():
+                    ziel = md / "quellen" / q["datei"]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        neu = ziel is None
+        if neu:
+            ok, e = kern.rufe("import_dateien.importieren", k.projekt, k.bereich, k.modell, str(p),
+                              "ki_eingabe" if bild else "fremd_asset", None, "auftrag", PROJEKT)
+            if not ok:
+                k.meldung.emit("Übernehmen nicht möglich: " + str(e))
+                return None
+            ziel = md / "quellen" / e["datei"]
+        if bild:
+            kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"eingabe": ziel.name})
+            self._pfad = None
+        k.aktualisieren()
+        if bild:
+            self._waehle_quelle(ziel)
+        k.meldung.emit((f"„{p.name}“ ist jetzt die Eingabe" if bild else f"„{p.name}“ liegt als Vergleich in den Quellen")
+                       + ("." if neu else " (war schon übernommen)."))
+        protokoll.log(f"Anhang übernommen: {p.name} -> {ziel.name}")
+        return ziel
+
+    def auftrag_freigeben(self):
+        k, a = self.kontext, self._auftrag
+        if a is None or a.get("status") not in ("eingang", "zurueck"):
+            return False
+        ok, w = kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "freigegeben", "in der Werkstatt freigegeben")
+        if not ok:
+            k.meldung.emit(str(w))
+            return False
+        k.meldung.emit(f"„{a.get('titel', a['id'])}“ → Freigegeben" + (" – dein KI-Assistent kann jetzt bauen." if a.get("weg") == "skript" else ""))
+        k.aktualisieren()
+        return True
+
+    def _zum_auftrag(self):
+        if self._auftrag is None:
+            return
+        s = self.fenster.seiten.get("auftraege") if hasattr(self.fenster, "seiten") else None
+        if s is not None:
+            s.gewaehlt = self._auftrag["id"]
+            s.neu()
+        self.fenster.zeige("auftraege")
+
     # ---------- Pinsel / Regler ----------
     def _pinsel_groesse(self, v: int):
         self.pinsel_wert.setText(f"{v} px")
@@ -654,6 +937,12 @@ class _Werkbank(QWidget):
             else:
                 self.canvas.bild = type(self.canvas.bild)()
                 self.canvas.update()
+        # Auftrag, Anhänge und – ohne Bild – der Zustand „Noch keine Version“
+        hat_bild = any(Path(self.liste.item(i).data(Qt.UserRole)).suffix.lower() in BILD for i in range(self.liste.count()))
+        self.liste.setVisible(self.liste.count() > 0)          # leer: Platz für die Anhänge
+        versionen = kern.wert("projekte.versionen_liste", md, standard=[]) if md is not None else []
+        self._auftrag = self._finde_auftrag()
+        self._auftrag_zeigen(mj, versionen, hat_bild)
 
     def _eingabe_gewaehlt(self, item, _=None):
         if item is None:

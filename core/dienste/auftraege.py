@@ -290,3 +290,57 @@ def einlesen(projekt_id: str) -> int:
             _speichern(p, a)
             n += 1
     return n
+
+
+# ---- Anhänge und Zuordnung Auftrag <-> Modell (nur lesen) ---------------------------------
+
+ANHANG_BILD = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+ANHANG_3D = {".glb", ".gltf"}
+ANHANG_TEXT = {".md", ".txt", ".json", ".toml", ".csv"}
+# Je früher in dieser Liste, desto eher gilt ein Auftrag als „der“ Auftrag eines Modells
+_AKTIV = ("in_arbeit", "freigegeben", "zurueck", "eingang", "abnahme", "bereitgestellt")
+
+
+def ordner(projekt_id: str, auftrag_id: str) -> Path:
+    """Ordner des Auftrags (mit auftrag.json, auftrag.md und anhaenge/)."""
+    return _finde(projekt_id, auftrag_id)
+
+
+def anhang_art(pfad) -> str:
+    """„bild“, „3d“, „text“ oder „sonst“ – entscheidet, wie ein Anhang angezeigt wird."""
+    e = Path(pfad).suffix.lower()
+    return "bild" if e in ANHANG_BILD else "3d" if e in ANHANG_3D else "text" if e in ANHANG_TEXT else "sonst"
+
+
+def anhaenge(projekt_id: str, auftrag_id: str) -> list[dict]:
+    """Alle Dateien in anhaenge/ des Auftrags: [{datei, pfad, art, bytes}].
+
+    Reihenfolge wie im Feld „anhaenge“ des Auftrags, danach weitere Dateien im Ordner (alphabetisch).
+    Liest nur – an den Anhängen wird nie etwas geändert."""
+    p = _finde(projekt_id, auftrag_id)
+    ad = p / "anhaenge"
+    if not ad.is_dir():
+        return []
+    a = d.json_lesen(p / "auftrag.json", {})
+    da = {f.name: f for f in ad.iterdir() if f.is_file() and not f.name.startswith(".")}
+    reihe = [n for n in (a.get("anhaenge") or []) if n in da]
+    reihe += sorted(n for n in da if n not in reihe)
+    out = []
+    for n in reihe:
+        f = da[n]
+        try:
+            groesse = f.stat().st_size
+        except OSError:
+            groesse = 0
+        out.append({"datei": n, "pfad": str(f), "art": anhang_art(f), "bytes": groesse})
+    return out
+
+
+def zum_modell(projekt_id: str, bereich_id: str, modell_id: str) -> dict | None:
+    """Der Auftrag, der zu einem Modell gehört: der laufende/offene zuerst, bei Gleichstand der neueste. Sonst None."""
+    passend = [a for a in liste(projekt_id) if a.get("bereich") == bereich_id and a.get("modell") == modell_id
+               and a.get("status") in _AKTIV]
+    if not passend:
+        return None
+    passend.sort(key=lambda a: (-_AKTIV.index(a.get("status")), a.get("erstellt", "")))
+    return passend[-1]
