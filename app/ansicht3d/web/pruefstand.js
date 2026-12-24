@@ -142,9 +142,14 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
 
   return {
     api,
-    geladen(modell) {
+    // ruhe: Pfade aus zustaende.ruhe_verbergen (Regelsatz des Projekts) – gehen vor der eigenen Erkennung
+    geladen(modell, ruhe) {
       boxen = null; aktuell = 'intakt'; planSichtbar = []; gruppen = sammeln(modell);
       sonder = [];
+      if (modell && ruhe && ruhe.length) {
+        ruhe.forEach(p => { const o = findeKnoten(modell, p); if (o) { sonder.push([o, 'regel']); zeigen(o, false); } });
+        return;
+      }
       // nur der oberste Knoten zählt (Netze mit mehreren Teilen heißen im Viewer „Zerstoert_1“ … – das sind Kinder)
       const drin = new Set();
       if (modell) modell.traverse(o => {

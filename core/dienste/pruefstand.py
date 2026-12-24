@@ -608,55 +608,120 @@ def schaden_lesen(glb_pfad) -> dict:
     return _mit_werkzeug(_werkzeug_plaene(_eigen_lesen(glb_pfad), glb_pfad), glb_pfad)
 
 
+def _tiefe(p: str) -> int:
+    return str(p).count("/")
+
+
+def _sc1_plaene(glb_pfad: Path) -> tuple[list[dict], dict | None]:
+    """Zustände aus den Schnittstellen des Schaden-Werkzeugs (SC1), umgerechnet auf Sichtbarkeitspläne für den Viewer:
+
+    - ``zustaende.schaden_zustaende`` (unser Format, Chips mit zustand/zeigen/verbergen),
+    - ``zustaende.kennzeichen_zustaende`` (Kennzeichen nach dem Regelsatz des Projekts). SC1 meint „alles ein, dann die
+      Unterbäume in ``verbergen`` aus“ – der Viewer schaltet nur, was im Plan steht. Darum steht in ``zeigen`` jeder
+      Kennzeichen-Knoten, der in diesem Zustand nicht verborgen ist. Bauphasen heißen hier ``phase_<id>`` wie in
+      ``sonder_zustaende``.
+
+    Rückgabe ``(liste, ruhe_plan)``: ``liste`` = [{zustand, name, plan, quelle: schaden|kennzeichen}], ``ruhe_plan`` =
+    Plan des Grundzustands nach ``zustaende.ruhe_verbergen`` (None ohne Kennzeichen)."""
+    from core.dienste import zustaende as zst
+    out: list[dict] = []
+    for c in zst.schaden_zustaende(glb_pfad) or []:
+        if isinstance(c, dict) and c.get("zustand") and isinstance(c.get("zeigen"), list) \
+                and isinstance(c.get("verbergen"), list):
+            out.append({"zustand": str(c["zustand"]), "name": str(c.get("name") or text(str(c["zustand"]))),
+                        "plan": {"zeigen": [str(x) for x in c["zeigen"]], "verbergen": [str(x) for x in c["verbergen"]]},
+                        "quelle": "schaden"})
+    kz = [c for c in (zst.kennzeichen_zustaende(glb_pfad) or []) if isinstance(c, dict) and c.get("zustand")
+          and isinstance(c.get("verbergen"), list)]
+    if not kz:
+        return out, None
+    ruhe = [str(x) for x in (zst.ruhe_verbergen(glb_pfad) or [])]
+    alle = set(ruhe) | {str(x) for c in kz for x in (c.get("zeigen") or []) + c["verbergen"]}
+
+    def plan(verbergen):
+        v = [str(x) for x in verbergen]
+        return {"zeigen": sorted(alle - set(v), key=lambda p: (_tiefe(p), p)), "verbergen": v}
+    for c in kz:
+        z = str(c["zustand"])
+        z = f"phase_{z}" if c.get("gruppe") == "phase" else z
+        out.append({"zustand": z, "name": str(c.get("name") or text(z)), "plan": plan(c["verbergen"]),
+                    "quelle": "kennzeichen"})
+    return out, plan(ruhe)
+
+
+def _plan_messen(j: dict, bin_, plan: dict, grund: set[int] | None = None) -> dict:
+    """Dreiecke, Hülle, Höhe und Grundfläche des ganzen sichtbaren Modells unter einem Plan (Knotenpfade)."""
+    pf = _pfade(j.get("nodes", []), _eltern(j.get("nodes", [])))
+    nach_pfad = {p: i for i, p in pf.items()}
+    zeigen = {nach_pfad[p] for p in plan["zeigen"] if p in nach_pfad}
+    verst = ((grund or set()) | {nach_pfad[p] for p in plan["verbergen"] if p in nach_pfad}) - zeigen
+    n, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
+    lo, hi = (tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)) if len(tris) else (None, None)
+    return {"dreiecke": n, "huelle": {"min": lo.round(4).tolist(), "max": hi.round(4).tolist()} if lo is not None else None,
+            "hoehe_max": round(float(hi[1]), 4) if hi is not None else 0.0,
+            "unterkante": round(float(lo[1]), 4) if lo is not None else None,
+            "grundflaeche": [round(float(hi[0] - lo[0]), 4), round(float(hi[2] - lo[2]), 4)] if hi is not None else [0, 0]}
+
+
 def _werkzeug_plaene(d: dict, glb_pfad: Path) -> dict:
-    """Sichtbarkeitspläne aus ``schaden.chips`` (Einträge mit zustand, zeigen, verbergen), sobald das Werkzeug Zustände
-    aus extras/Knotennamen kennt: Sie gehen vor den eigenen Plänen für dieselben Zustände; Zustände, die nur das
-    Werkzeug kennt, kommen dazu. Ohne Werkzeug bleibt alles bei der eigenen Erkennung (``sonder_zustaende``)."""
-    import importlib
+    """Sichtbarkeitspläne aus SC1s Schnittstellen (``_sc1_plaene``): Sie gehen vor den eigenen Plänen für dieselben
+    Zustände über extras (bei Kennzeichen samt Grundzustand und neu gemessenen Zahlen); Zustände, die nur das Werkzeug
+    kennt, kommen dazu. Unser eigenes Format schaltet der Viewer selbst. Ohne Werkzeugdaten bleibt alles bei der eigenen
+    Erkennung (``sonder_zustaende``) – der Rückfall, solange ein Projekt keinen Regelsatz hat."""
     try:
-        chips = importlib.import_module("core.dienste.schaden").chips
-        liste = [c for c in (chips(glb_pfad) or []) if isinstance(c, dict) and c.get("zustand")
-                 and isinstance(c.get("zeigen"), list) and isinstance(c.get("verbergen"), list)]
+        liste, ruhe_plan = _sc1_plaene(glb_pfad)
     except Exception:  # noqa: BLE001 – kein Werkzeug oder keine Chips: eigene Pläne
         return d
     if not liste:
         return d
     try:
         j, bin_ = gg._chunks(glb_pfad)
-        pf = _pfade(j.get("nodes", []), _eltern(j.get("nodes", [])))
-        nach_pfad = {p: i for i, p in pf.items()}
         eintraege = {e["name"]: e for e in d.get("zustaende", [])}
+        # wie im Viewer: ohne Regelsatz sind Wrack, Schaden-Zusatz, Gerüst und Betriebsteile im Grundzustand aus
+        grund = set() if ruhe_plan else {i for i, n in enumerate(j.get("nodes", [])) if _sonder_art(n) not in (None, "phase")}
+
+        def uebernehmen(e: dict, plan: dict, quelle: str, name: str | None = None):
+            e["plan"], e["plan_quelle"] = plan, "werkzeug"
+            if quelle == "kennzeichen":
+                e["plan_herkunft"] = "kennzeichen"
+                if name:
+                    e["text"] = name
+                m = _plan_messen(j, bin_, plan)
+                e["dreiecke"] = {**(e.get("dreiecke") or {}), "lod0": m["dreiecke"]}
+                e["dreiecke_modell"] = {**(e.get("dreiecke_modell") or {}), "lod0": m["dreiecke"]}
+                e.update({k: m[k] for k in ("huelle", "hoehe_max", "unterkante", "grundflaeche")})
+
         neu = []
         for c in liste:
-            z = str(c["zustand"])
-            plan = {"zeigen": [str(x) for x in c["zeigen"]], "verbergen": [str(x) for x in c["verbergen"]]}
+            z, plan = c["zustand"], c["plan"]
             e = eintraege.get(z)
             if e is not None:
                 if e.get("art") == "extras":        # unser Format schaltet der Viewer selbst – nur die extras-Pläne
-                    e["plan"], e["plan_quelle"] = plan, "werkzeug"
+                    uebernehmen(e, plan, c["quelle"], c["name"])
                 continue
-            zeigen = {nach_pfad[p] for p in plan["zeigen"] if p in nach_pfad}
-            # wie im Viewer: Wrack, Schaden-Zusatz, Gerüst und Betriebsteile sind im Grundzustand ausgeblendet
-            grund = {i for i, n in enumerate(j.get("nodes", [])) if _sonder_art(n) not in (None, "phase")}
-            verst = (grund | {nach_pfad[p] for p in plan["verbergen"] if p in nach_pfad}) - zeigen
-            n, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
-            lo, hi = (tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)) if len(tris) else (None, None)
-            neu.append({"name": z, "text": str(c.get("name") or text(z)), "knoten": plan["zeigen"], "objekte": 1,
-                        "dreiecke": {"lod0": n}, "dreiecke_modell": {"lod0": n},
-                        "huelle": {"min": lo.round(4).tolist(), "max": hi.round(4).tolist()} if lo is not None else None,
-                        "hoehe_max": round(float(hi[1]), 4) if hi is not None else 0.0,
-                        "unterkante": round(float(lo[1]), 4) if lo is not None else None,
-                        "grundflaeche": [round(float(hi[0] - lo[0]), 4), round(float(hi[2] - lo[2]), 4)] if hi is not None else [0, 0],
+            m = _plan_messen(j, bin_, plan, grund)
+            neu.append({"name": z, "text": c["name"], "knoten": plan["zeigen"] if c["quelle"] != "kennzeichen"
+                        else [p for p in plan["zeigen"] if p not in (ruhe_plan or {}).get("zeigen", [])],
+                        "objekte": 1, "dreiecke": {"lod0": m["dreiecke"]}, "dreiecke_modell": {"lod0": m["dreiecke"]},
+                        **{k: m[k] for k in ("huelle", "hoehe_max", "unterkante", "grundflaeche")},
                         "bruchstuecke": [], "kollision": [], "plan": plan, "plan_quelle": "werkzeug", "art": "extras",
-                        "pruefung": [{"ok": None, "text": "Zustand aus dem Schaden-Werkzeug"}], "ok": True})
+                        **({"plan_herkunft": "kennzeichen"} if c["quelle"] == "kennzeichen" else {}),
+                        "pruefung": [{"ok": None, "text": "Zustand aus dem Schaden-Werkzeug" if c["quelle"] != "kennzeichen"
+                                      else "Zustand nach dem Regelsatz des Projekts"}], "ok": True})
+        if ruhe_plan is not None:                 # Grundzustand nach dem Regelsatz des Projekts
+            e0 = eintraege.get("intakt")
+            if e0 is not None and e0.get("art", "extras") == "extras" and "plan" in e0:
+                uebernehmen(e0, ruhe_plan, "kennzeichen")
         if neu:
             if not d.get("zustaende"):
+                rp = ruhe_plan or {"zeigen": sorted({p for x in neu for p in x["plan"]["verbergen"]}
+                                                    - {p for x in neu for p in x["plan"]["zeigen"]}),
+                                   "verbergen": sorted({p for x in neu for p in x["plan"]["zeigen"]})}
+                m = _plan_messen(j, bin_, rp, grund)
                 d["zustaende"] = [{"name": "intakt", "text": "intakt", "knoten": [], "objekte": 0,
-                                   "dreiecke": {"lod0": 0}, "dreiecke_modell": {"lod0": 0}, "huelle": None, "hoehe_max": 0.0,
-                                   "unterkante": None, "grundflaeche": [0, 0], "bruchstuecke": [], "kollision": [],
-                                   "plan": {"zeigen": sorted({p for x in neu for p in x["plan"]["verbergen"]}
-                                                             - {p for x in neu for p in x["plan"]["zeigen"]}),
-                                            "verbergen": sorted({p for x in neu for p in x["plan"]["zeigen"]})},
+                                   "dreiecke": {"lod0": m["dreiecke"]}, "dreiecke_modell": {"lod0": m["dreiecke"]},
+                                   **{k: m[k] for k in ("huelle", "hoehe_max", "unterkante", "grundflaeche")},
+                                   "bruchstuecke": [], "kollision": [], "plan": rp, "plan_quelle": "werkzeug",
                                    "art": "extras", "pruefung": [], "ok": True}]
             d["zustaende"] += neu
         d["plaene_werkzeug"] = True

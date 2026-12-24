@@ -217,6 +217,8 @@ def kennzeichenmodell(pfad: Path, art: str = "extras") -> Path:
         {"name": "Marker", "translation": [3, 0, 0]},
     ]
     b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 2, 5, 6, 7]}], "nodes": nodes, "meshes": k})
+    return Path(pfad)
+
 
 def pruefstand(pfad: Path, beilage: bool = True) -> Path:
     """Prüfstand-Demo: eine Kiste mit Schadenszuständen (intakt, beschädigt, platt, zerbrochen mit drei Bruchstücken)

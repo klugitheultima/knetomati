@@ -139,7 +139,12 @@ markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, pu
 #   Zustände auch über extras/Knotennamen (sonder_zustaende(j)): damage_only (+ replaces) bzw. „Zerstoert“/„Destroyed“
 #   → zerstoert, „Damage“ → beschaedigt (zusätzlich), phase_id/„Phase_<id>“ → phase_<id> (mit build_only/„Geruest“),
 #   state_only + state → eigener Betriebszustand. Je Zustand plan = {zeigen, verbergen} (Knotenpfade), Dreiecke je
-#   sichtbarem Zustand. Liefert schaden.chips() Einträge mit zustand/zeigen/verbergen, gehen dessen Pläne vor.
+#   sichtbarem Zustand. Vorrang haben SC1s Schnittstellen: zustaende.schaden_zustaende (Chips mit zustand/zeigen/
+#   verbergen) und – hat das Projekt einen Regelsatz [konventionen.zustaende] – zustaende.kennzeichen_zustaende samt
+#   Grundzustand aus zustaende.ruhe_verbergen (plan_herkunft "kennzeichen", Namen und Dreiecke wie SC1). Die eigene
+#   Erkennung ist nur der Rückfall ohne Regelsatz. Schadenszustände gibt es nur im Prüfstand, nicht als Chips der
+#   allgemeinen Zustandsleiste (zustaende.ermitteln ohne mit_schaden).
+#   Viewer in Ruhe: Ansicht3D übergibt zustaende.ruhe_verbergen an viewer.laden(url, behalten, ruhe); leer = eigene Erkennung.
 #   Eigene Zustandsnamen im Format (z. B. aus/aktiv): der sichtbare Basisknoten ist der Grundzustand.
 # Viewer (app/ansicht3d/web): pruefstand.js schadenSetzen(z, plan) · ego.js egoStart/egoStopp/egoSetzen(pos, ziel)/
 #   egoInfo – Ego-Kamera 1,7 m, WASD/Pfeile 1,5 m/s (Umschalt ×3), Esc zurück; Python: Ansicht3D.ego(an), ego_setzen

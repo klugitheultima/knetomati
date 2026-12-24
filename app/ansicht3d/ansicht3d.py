@@ -266,7 +266,18 @@ class Ansicht3D(QWidget):
         self._lieferant.glb = self._glb
         self._lieferant.zaehler += 1
         behalten = "true" if self._kamera_behalten else "false"
-        return f"viewer.laden('knet://app/modell.glb?v={self._lieferant.zaehler}', {behalten})"
+        return f"viewer.laden('knet://app/modell.glb?v={self._lieferant.zaehler}', {behalten}, {json.dumps(self._ruhe())})"
+
+    def _ruhe(self) -> list[str]:
+        """Knotenpfade, die in Ruhe aus sein müssen (Zustandskennzeichen nach dem Regelsatz des Projekts:
+        zustaende.ruhe_verbergen). Leer: der Viewer blendet nach seiner eigenen Erkennung aus (Wrack, Gerüst, Betrieb)."""
+        if self._glb is None:
+            return []
+        try:
+            from app import kern
+            return list(kern.wert("zustaende.ruhe_verbergen", self._glb, standard=[]) or [])
+        except Exception:  # noqa: BLE001 – nur eine Hilfe beim Anzeigen
+            return []
 
     def _js_markiert(self, text: str):
         try:

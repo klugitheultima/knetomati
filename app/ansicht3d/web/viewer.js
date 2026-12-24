@@ -167,7 +167,8 @@ function einpassen(richtung = null, behalten = false) {
 
 const api = {
   // behalten: Blickrichtung der Kamera beibehalten (Versionen vergleichen: Drehungen bleiben sichtbar)
-  laden(url, behalten = false) {
+  // ruhe: Knotenpfade, die in Ruhe aus sein müssen (Zustandskennzeichen nach dem Regelsatz des Projekts, aus Python)
+  laden(url, behalten = false, ruhe = null) {
     if (!renderer) return;
     meldung('Lade …');
     new GLTFLoader().load(url, gltf => {
@@ -175,7 +176,7 @@ const api = {
       if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
       kollisionMarkieren(modell); laubkartenAnpassen(modell);
-      if (pst) pst.geladen(modell);
+      if (pst) pst.geladen(modell, ruhe);
       if (bew) bew.geladen(gltf, modell);
       if (zust) zust.geladen('a', modell, gltf.animations);     // gewählter Zustand gilt auch für die neue Version
       if (mass) { szene.remove(mass); mass = null; }

@@ -16,7 +16,7 @@ def test_schaden_lesen_demo(tmp_path):
     d = pruefstand.schaden_lesen(demo_glb.pruefstand(tmp_path / "modell.glb"))
     assert [z["name"] for z in d["zustaende"]] == ["intakt", "beschaedigt", "platt", "zerbrochen"]
     assert d["objekte"] == [{"name": "Kiste", "zustaende": ["intakt", "beschaedigt", "platt", "zerbrochen"]}]
-    assert d["beilage"] and d["quelle"] in ("eigen", "werkzeug")
+    assert d["beilage"] and d["quelle"] in ("eigen", "werkzeug", "eigen+werkzeug")   # mit SC1s schaden.py: +werkzeug
     z = {e["name"]: e for e in d["zustaende"]}
     # Dreiecke wie in zustaende.json: nur die Zustandsknoten; dazu das ganze sichtbare Modell (Sockel, Rohr, Klappe je 12)
     assert z["intakt"]["dreiecke"]["lod0"] == 12 and z["zerbrochen"]["dreiecke"]["lod0"] == 36
@@ -187,15 +187,15 @@ def test_eigene_zustandsnamen_mit_grundzustand(tmp_path):
 def test_zustaende_plaene_vom_werkzeug(tmp_path, monkeypatch):
     """Kennt das Schaden-Werkzeug Zustände über extras (chips mit zeigen/verbergen), gehen seine Pläne vor; Zustände,
     die nur das Werkzeug kennt, kommen dazu. Unser eigenes Format bleibt beim Viewer."""
-    import sys
     import types
     from core.dienste import pruefstand
+    from core.dienste import zustaende
     g = demo_glb.extras_zustaende(tmp_path / "modell.glb")
-    w = types.ModuleType("core.dienste.schaden")
+    w = types.SimpleNamespace()
     w.chips = lambda glb: [
         {"zustand": "zerstoert", "name": "Zerstört", "zeigen": ["Zerstoert"], "verbergen": ["Phase_Unten", "Phase_Oben"]},
         {"zustand": "ruine", "name": "Ruine", "zeigen": ["Geruest"], "verbergen": ["Phase_Oben"]}]
-    monkeypatch.setitem(sys.modules, "core.dienste.schaden", w)
+    monkeypatch.setattr(zustaende, "schaden_zustaende", lambda glb: w.chips(glb))   # SC1-Schnittstelle
     d = pruefstand.schaden_lesen(g)
     z = {e["name"]: e for e in d["zustaende"]}
     assert d["plaene_werkzeug"] and z["zerstoert"]["plan_quelle"] == "werkzeug"
@@ -206,6 +206,43 @@ def test_zustaende_plaene_vom_werkzeug(tmp_path, monkeypatch):
     w.chips = lambda glb: [{"zustand": "platt", "zeigen": ["Kiste_platt"], "verbergen": ["Kiste"]}]
     d = pruefstand.schaden_lesen(demo_glb.pruefstand(tmp_path / "k.glb", beilage=False))
     assert "plan" not in next(e for e in d["zustaende"] if e["name"] == "platt")
+
+
+@pytest.fixture
+def _regelsatz():
+    """Regelsatz für Zustandskennzeichen wie in projekt.toml (SC1, tests/test_kennzeichen.py); danach wieder aus."""
+    from core.dienste import kennzeichen
+    from tests.test_kennzeichen import REGELN
+    kennzeichen.regeln_setzen(REGELN)
+    yield REGELN
+    kennzeichen.regeln_setzen(None)
+
+
+def test_kennzeichen_des_projekts_gehen_vor(tmp_path, _regelsatz):
+    """Hat das Projekt einen Regelsatz, kommen Pläne, Namen und Zahlen aus SC1s Schnittstellen
+    (zustaende.kennzeichen_zustaende / ruhe_verbergen) – die eigene Erkennung ist nur der Rückfall."""
+    from core.dienste import kennzeichen, pruefstand, zustaende
+    g = demo_glb.extras_zustaende(tmp_path / "modell.glb")
+    d = pruefstand.schaden_lesen(g)
+    z = {e["name"]: e for e in d["zustaende"]}
+    assert list(z) == ["intakt", "besetzt", "phase_unten", "phase_oben", "zerstoert"]
+    assert all(e.get("plan_herkunft") == "kennzeichen" for e in z.values())
+    assert z["intakt"]["plan"]["verbergen"] == zustaende.ruhe_verbergen(g)
+    sc1 = {c["id"]: c for c in zustaende.kennzeichen_zustaende(g)}
+    for name, kid in (("besetzt", "kennzeichen:betrieb:besetzt"), ("zerstoert", "kennzeichen:schaden:zerstoert"),
+                      ("phase_unten", "kennzeichen:phase:unten"), ("phase_oben", "kennzeichen:phase:oben")):
+        assert z[name]["dreiecke"]["lod0"] == sc1[kid]["dreiecke"], name
+        assert z[name]["text"] == sc1[kid]["name"]
+    assert "Geruest" in z["phase_unten"]["plan"]["zeigen"]          # SC1: alles ein, nur „verbergen“ aus
+    # eigener Regelsatz mit einem Zustand, den die eigene Erkennung nicht kennt
+    kennzeichen.regeln_setzen(_regelsatz + [{"id": "fahne", "knoten": "anschluss_a", "art": "schaden", "zustand": "markiert"}])
+    d = pruefstand.schaden_lesen(g)
+    assert "markiert" in [e["name"] for e in d["zustaende"]]
+    # ohne Regelsatz: Rückfall auf die eigene Erkennung (gleiche Zustände, eigene Pläne)
+    kennzeichen.regeln_setzen([])
+    d = pruefstand.schaden_lesen(g)
+    assert [e["name"] for e in d["zustaende"]] == ["intakt", "besetzt", "phase_unten", "phase_oben", "zerstoert"]
+    assert not any(e.get("plan_herkunft") for e in d["zustaende"])
 
 
 def _fenster(tmp_path, glb_fabrik, name="Kiste"):
@@ -399,6 +436,37 @@ def test_pruefstand_zustaende_ueber_extras_im_viewer(tmp_path):
         assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 36, 3)
         s.schublade.schliessen()
         assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 36, 3)
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)
+
+
+def test_viewer_ruhe_nach_regelsatz_des_projekts(tmp_path, _regelsatz):
+    """In Ruhe blendet der Viewer genau zustaende.ruhe_verbergen aus: Ein Regelsatz ohne Gerüst-Regel lässt das Gerüst
+    stehen (die eigene Erkennung hätte es ausgeblendet); der Prüfstand schaltet nach den Plänen des Regelsatzes."""
+    from tests.test_gui import warte
+    from core.dienste import kennzeichen
+    kennzeichen.regeln_setzen([r for r in _regelsatz if r["id"] != "geruest"])
+    f, vd = _fenster(tmp_path, demo_glb.extras_zustaende, "Haus")
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps = s.ansicht, s.pruefstand
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15)
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 48, 5)   # mit Gerüst
+        assert _js(a3, "JSON.stringify(viewer.schadenInfo())")["sonder"] == 2                       # Fahne, Wrack
+        s.pruefstand_starten()
+        for name in ("zerstoert", "besetzt", "intakt"):
+            ps.zustand_waehlen(name)
+            assert ps.eintrag(name).get("plan_herkunft") == "kennzeichen"
+            assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"]
+                         == ps.eintrag(name)["dreiecke"]["lod0"], 3), name
     finally:
         f.close()
         f.deleteLater()
