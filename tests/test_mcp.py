@@ -34,7 +34,8 @@ def test_initialize_und_liste():
                      "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle",
                      "wach_halten", "wach_freigeben", "nachtbetrieb_status", "auftrag_bearbeitung",
                      "schaden_erzeugen", "zustaende_pruefen", "grundriss_pruefen",
-                     "paket_bauen", "pakete_exportieren", "paket_pruefen"}
+                     "paket_bauen", "pakete_exportieren", "paket_pruefen",
+                     "ki_anmelden", "chat_lesen", "chat_schreiben", "chat_offen", "chat_warten"}
     assert not any("abnehm" in n for n in namen)
     assert "error" in rpc("quatsch")
 

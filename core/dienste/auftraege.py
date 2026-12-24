@@ -162,7 +162,9 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
         a["notiz"] = daten["teile_fehler"]
     p = wurzel / f"{date.today().isoformat()}_{aid}"
     (p / "anhaenge").mkdir(parents=True, exist_ok=True)
-    return _speichern(p, a)
+    _speichern(p, a)
+    _chat("bei_anlegen", projekt_id, a)
+    return a
 
 
 def lade(projekt_id: str, auftrag_id: str) -> dict:
@@ -199,7 +201,18 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
     a.setdefault("verlauf", []).append(eintrag)
     if notiz:
         a["notiz"] = notiz
-    return _speichern(p, a)
+    _speichern(p, a)
+    _chat("bei_status", projekt_id, a, eintrag)
+    return a
+
+
+def _chat(fn: str, *args, **kw) -> None:
+    """Statuswechsel/neuer Auftrag auch in den Werkstatt-Chat (core/dienste/chat.py). Fehler dort stören nie den Auftrag."""
+    try:
+        from core.dienste import chat
+        getattr(chat, fn)(*args, **kw)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _teile_text(t: str) -> list[str]:
@@ -515,15 +528,20 @@ def bearbeitung_setzen(projekt_id: str, auftrag_id: str, wer: str, bis=None) -> 
             raise ValueError(f"„bis“ ist keine ISO-Zeit: {bis}")
     else:
         bis_t = None
-    return aendern(projekt_id, auftrag_id,
-                   bearbeitung={"wer": str(wer).strip(), "seit": nb._iso(t), "bis": nb._iso(bis_t) if bis_t else None})
+    a = aendern(projekt_id, auftrag_id,
+                bearbeitung={"wer": str(wer).strip(), "seit": nb._iso(t), "bis": nb._iso(bis_t) if bis_t else None})
+    _chat("bei_bearbeitung", projekt_id, a)
+    return a
 
 
 def bearbeitung_beenden(projekt_id: str, auftrag_id: str) -> dict:
     p = _finde(projekt_id, auftrag_id)
     a = d.json_lesen(p / "auftrag.json")
-    a.pop("bearbeitung", None)
-    return _speichern(p, a)
+    hatte = bool(a.pop("bearbeitung", None))
+    _speichern(p, a)
+    if hatte:
+        _chat("bei_bearbeitung", projekt_id, a, fertig=True)
+    return a
 
 
 _FERTIG = ("abnahme", "bereitgestellt", "verworfen", "zusammengefuehrt")

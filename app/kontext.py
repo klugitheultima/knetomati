@@ -17,6 +17,7 @@ class Kontext(QObject):
     gehe_zu = Signal(str)                 # Ansicht wechseln
     status_neu = Signal(dict)             # GPU/ComfyUI/Platte (alle paar Sekunden)
     job_ereignis = Signal(dict)           # Ereignis der Warteschlange (im GUI-Thread)
+    chat_gesendet = Signal(dict)          # Wünsche aus „Nachbessern“ stehen im Chat (bezug) – Chat-Leiste klappt auf
 
     def __init__(self):
         super().__init__()

@@ -524,6 +524,14 @@ def male_icon(p: QPainter, art: str, mitte: QPointF, groesse: float, farbe: QCol
             pfad.moveTo(kn[a]); pfad.lineTo(kn[b])
         for q in kn:
             pfad.addEllipse(q, s * .13, s * .13)
+    elif art == "einstellungen":                  # Zahnrad
+        import math
+        pfad.addEllipse(P(0, 0), s * .32, s * .32)
+        pfad.addEllipse(P(0, 0), s * .62, s * .62)
+        for i in range(8):
+            w = i * math.pi / 4
+            pfad.moveTo(P(math.cos(w) * s * .62, math.sin(w) * s * .62))
+            pfad.lineTo(P(math.cos(w) * s * .95, math.sin(w) * s * .95))
     else:                                         # chat: Sprechblase
         pfad.moveTo(P(-s * .9, -s * .3))
         pfad.cubicTo(P(-s * .9, -s * .95), P(s * .9, -s * .95), P(s * .9, -s * .3))

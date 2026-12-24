@@ -27,7 +27,10 @@ Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitu
 Baust du einen Auftrag selbst (Weg „skript“), melde es mit auftrag_bearbeitung(projekt, auftrag_id, wer) – Timo sieht es
 in der Werkstatt; fertig=true trägt dich wieder aus.
 Nachtbetrieb: Arbeitest du länger (auch nachts), setze wach_halten(wer, bis) – sonst schaltet sich der Rechner aus, sobald
-die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird."""
+die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird.
+Werkstatt-Chat (Modellbau-KI): ki_anmelden(name, art) → chat_offen (Wünsche von Timo mit Bild der Stelle, offene
+Rückfragen) → umsetzen → chat_schreiben(text, projekt, bezug, antwort_auf=[ids]) → chat_warten (blockiert, bis Neues kommt).
+Rückfragen an Timo mit chat_schreiben(frage=true). Statuswechsel der Aufträge erscheinen automatisch im Chat."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -52,6 +55,14 @@ _TEILE = {"type": "array", "items": {"type": "object"},
                          "material, kollision: einfach|genau|null, extras {} (freie Knoten-extras), ursprung [x,y,z] (Knotenlage fester Teile), "
                          "verbinden (Baustein ins Eltern-Mesh), drehung_lokal ([x,y,z,w] | [rx,ry,rz] Grad | {achse, winkel_rad}: absolute "
                          "lokale Grunddrehung/Ruhepose)}. Name als Knotenpfad „A/B/C“ setzt die Eltern, „/A“ = oberste Ebene. Meter, Y oben. Siehe doku/MCP.md „Baugruppen“."}
+
+
+_BEZUG = {"type": "object", "description": "Worauf sich die Nachricht bezieht: {bereich, modell, version, auftrag, markierung}. "
+          "Mit modell zeigt die App oben ein klickbares Schild „modell vN“, das das Modell in 3D öffnet.",
+          "properties": {"bereich": _S, "modell": _S, "version": {"type": ["integer", "string"]}, "auftrag": _S,
+                         "markierung": {"type": "integer"}}}
+_PROJEKT_CHAT = {"type": "string", "description": "Projekt-ID; ohne Angabe der allgemeine Chat (chat_lesen/chat_schreiben) "
+                 "bzw. alle Chats (chat_offen/chat_warten)"}
 
 
 _RUNDUM_PARAM = {"type": "object", "description": "Stitch-Parameter überschreiben, z. B. {\"fov\": 196, \"naht\": 4, "
@@ -197,6 +208,34 @@ TOOLS = [
               "bis": {"type": ["string", "number", "null"], "description": "ISO-Zeit (z. B. 2026-12-25T06:00) oder Minuten; null = offen"}},
              ["wer"]), False),
     ("wach_freigeben", "Eigene Wach-Sperre wieder lösen (Arbeit fertig).", _schema({"wer": _S}, ["wer"]), False),
+    ("ki_anmelden", "Als Modellbau-KI anmelden (Herzschlag). Timo sieht in der App „🟢 <name> verbunden – zuletzt aktiv vor …“. "
+     "Jeder weitere Aufruf hält die Anmeldung frisch; chat_warten ebenso. Liefert die Zahl offener Nachrichten.",
+     _schema({"name": {"type": "string", "description": "Anzeigename, z. B. „Claude Code (Modellbau)“"},
+              "art": {"type": "string", "enum": ["claude-code", "codex", "sonstige"]}}, ["name"]), False),
+    ("chat_lesen", "Werkstatt-Chat lesen (wie ein Messenger: Timo, KI, Spiel, System). Ergebnis: Nachrichten mit nr, id, zeit, von, "
+     "name, text, bezug, bilder_pfade, antwort_auf, frage; dazu letzte_nr als Lesezeiger für „seit“.",
+     _schema({"projekt": _PROJEKT_CHAT, "seit": {"type": ["integer", "string"], "description": "nur Nachrichten mit nr > seit (oder ISO-Zeit)"},
+              "modell": _S, "bereich": _S, "auftrag": _S,
+              "von": {"type": "string", "enum": ["timo", "ki", "spiel", "system"]},
+              "grenze": {"type": "integer", "description": "nur die letzten n (Standard 50)"},
+              "bilder": {"type": "boolean", "description": "Bilder der Nachrichten mitschicken (höchstens 6)"}}, []), True),
+    ("chat_schreiben", "Nachricht in den Werkstatt-Chat schreiben (als KI). antwort_auf = IDs der Nachrichten, die damit beantwortet "
+     "sind (dann zählen sie in chat_offen nicht mehr); frage=true markiert eine Rückfrage an Timo. Bilder als Dateipfade "
+     "(werden verkleinert in den Chat kopiert).",
+     _schema({"projekt": _PROJEKT_CHAT, "text": _S, "bezug": _BEZUG,
+              "bilder": {"type": "array", "items": {"type": "string"}},
+              "antwort_auf": {"type": "array", "items": {"type": "string"}},
+              "frage": {"type": "boolean"},
+              "von": {"type": "string", "enum": ["ki", "spiel"], "description": "Standard ki"}}, ["text"]), False),
+    ("chat_offen", "Was wartet: Timo-Nachrichten ohne Antwort (an_ki – z. B. Wünsche aus „Nachbessern“ mit Bild der Stelle, "
+     "Kategorie und Pose) und eigene Rückfragen, die Timo noch nicht beantwortet hat (fragen_an_timo). Ohne projekt: alle "
+     "Chats. Beantwortet ist ein Wunsch durch chat_schreiben(antwort_auf=[id]) oder markierung_erledigt.",
+     _schema({"projekt": _PROJEKT_CHAT, "bilder": {"type": "boolean", "description": "Bilder mitschicken (Standard ja, höchstens 6)"}}, []), True),
+    ("chat_warten", "Blockiert, bis im Chat etwas Neues steht (nicht von der KI selbst) oder der Timeout um ist – ohne "
+     "Dauerabfrage. Rückgabe: neu (Nachrichten mit projekt), stand ({projekt: nr} für den nächsten Aufruf als seit), timeout.",
+     _schema({"projekt": _PROJEKT_CHAT,
+              "timeout": {"type": "number", "description": "Sekunden (Standard 50, höchstens 900; Codex: tool_timeout_sec beachten)"},
+              "seit": {"type": "object", "description": "Lesezeiger {projekt-ID oder \"\" für allgemein: nr} aus dem letzten stand"}}, []), True),
     ("nachtbetrieb_status", "Nachtbetrieb: an/aus, worauf gewartet wird (Jobs, Freigaben, Wach-Sperren mit gilt/grund), "
      "Bilanz der Nacht und letzte Prüfung der App.", _schema({}, []), True),
 ]
@@ -476,6 +515,8 @@ def call_tool(name: str, args: dict) -> dict:
             if a.get("fertig"):
                 return _text(auftraege.bearbeitung_beenden(a["projekt"], a["auftrag_id"]))
             return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis")))
+        if name == "ki_anmelden" or name.startswith("chat_"):
+            return _chat(name, a)
         if name in ("wach_halten", "wach_freigeben", "nachtbetrieb_status"):
             from core.dienste import nachtbetrieb
             if name == "wach_halten":           # pid dieses Servers: endet die KI-Sitzung, gilt die Sperre nicht mehr
@@ -497,6 +538,90 @@ def call_tool(name: str, args: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         return _fehler(f"{type(e).__name__}: {e}")
+
+
+_KI: dict = {}               # Anmeldung dieser Sitzung (ki_anmelden): name, art
+
+
+def _ki_name() -> str:
+    from core.dienste import chat
+    return _KI.get("name") or (chat.QUELLE.get("name") if chat.QUELLE.get("von") == "ki" else "") or "KI"
+
+
+def _bilder_anhaengen(teile: list, msgs: list[dict], hoechstens: int = 6) -> None:
+    import base64
+    n = 0
+    for m in reversed(msgs):
+        for p in m.get("bilder_pfade") or []:
+            if n >= hoechstens:
+                return
+            try:
+                from core.dienste import vorbereitung
+                daten = vorbereitung.bild_klein(p)
+            except Exception:  # noqa: BLE001
+                try:
+                    daten = Path(p).read_bytes()
+                except OSError:
+                    continue
+            teile.append({"type": "text", "text": f"Bild zu Nachricht {m.get('id')} ({Path(p).name}):"})
+            teile.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(daten).decode()})
+            n += 1
+
+
+def _chat(name: str, a: dict) -> dict:
+    from core.dienste import chat, ki_verbindung
+    projekt = a.get("projekt") or None
+    if name == "ki_anmelden":
+        s = ki_verbindung.melden(name=a["name"], art=a.get("art"), modellbau=True)
+        _KI.update(name=s["name"], art=s["art"])
+        if _ALS_SERVER:
+            chat.QUELLE.update({"von": "ki", "name": s["name"]})
+        offen = {p or "": len(chat.offen(p)["an_ki"]) for p in chat.chats()}
+        return _text({"angemeldet": s, "offen_an_ki": {k: v for k, v in offen.items() if v},
+                      "hinweis": "Weiter mit chat_offen; danach chat_warten in einer Schleife."})
+    if name == "chat_lesen":
+        filt = {k: a[k] for k in ("modell", "bereich", "auftrag", "von") if a.get(k)}
+        msgs = [chat.mit_pfaden(projekt, m) for m in chat.lesen(projekt, a.get("seit"), filt, int(a.get("grenze") or 50))]
+        teile = [{"type": "text", "text": json.dumps({"projekt": projekt, "letzte_nr": chat.letzte_nr(projekt),
+                                                      "nachrichten": msgs}, ensure_ascii=False, indent=2)}]
+        if a.get("bilder"):
+            _bilder_anhaengen(teile, msgs)
+        return {"content": teile}
+    if name == "chat_schreiben":
+        von = a.get("von") or "ki"
+        if von not in ("ki", "spiel"):
+            raise ValueError("von: ki oder spiel")
+        m = chat.schreiben(projekt, von, a.get("text", ""), name=_ki_name() if von == "ki" else "Spiel",
+                           bilder=[str(Path(b).expanduser()) for b in a.get("bilder") or []], bezug=a.get("bezug"),
+                           antwort_auf=a.get("antwort_auf"), frage=bool(a.get("frage")), braucht_antwort=False)
+        return _text(m)
+    if name == "chat_offen":
+        liste = [projekt] if projekt else chat.chats()
+        out, alle_msgs = {}, []
+        for p in liste:
+            o = chat.offen(p)
+            if o["an_ki"] or o["fragen_an_timo"]:
+                out[p or ""] = {k: [chat.mit_pfaden(p, m) for m in v] for k, v in o.items()}
+                alle_msgs += out[p or ""]["an_ki"]
+        teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
+        if a.get("bilder", True):
+            _bilder_anhaengen(teile, alle_msgs)
+        return {"content": teile}
+    if name == "chat_warten":
+        timeout = max(0.0, min(float(a.get("timeout") or 50), 900.0))
+        seit = a.get("seit")
+        if isinstance(seit, dict):
+            seit = {str(k): int(v) for k, v in seit.items()}
+        puls = (lambda: ki_verbindung.melden(wartet=True)) if _ALS_SERVER else None
+        if puls:
+            puls()
+        try:
+            erg = chat.warten([projekt] if projekt else None, timeout, seit, herzschlag=puls)
+        finally:
+            if _ALS_SERVER:
+                ki_verbindung.melden(wartet=False)
+        return _text(erg)
+    return _fehler(f"Unbekanntes Werkzeug: {name}")
 
 
 def _rundum(name: str, a: dict) -> dict:
@@ -522,6 +647,22 @@ def _rundum(name: str, a: dict) -> dict:
     return _fehler(f"Unbekanntes Werkzeug: {name}")
 
 
+_ALS_SERVER = False          # nur als eigener Prozess (main): Herzschlag schreiben und als „ki“ in den Chat
+
+
+def _herzschlag(client: str | None = None) -> None:
+    """KI-Verbindung melden (core/dienste/ki_verbindung.py); die App zeigt daraus „verbunden – zuletzt aktiv vor …“."""
+    if not _ALS_SERVER:
+        return
+    try:
+        from core.dienste import chat, ki_verbindung
+        s = ki_verbindung.melden(client=client) if client is not None else ki_verbindung.melden()
+        if not chat.QUELLE.get("name"):
+            chat.QUELLE["name"] = s.get("name") or "KI"
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def handle(msg: dict):
     """Eine JSON-RPC-Nachricht verarbeiten; None für Benachrichtigungen."""
     mid = msg.get("id")
@@ -530,6 +671,7 @@ def handle(msg: dict):
         return None
     if methode == "initialize":
         ver = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL_DEFAULT
+        _herzschlag(client=((msg.get("params") or {}).get("clientInfo") or {}).get("name") or "")
         res = {"protocolVersion": ver, "capabilities": {"tools": {}},
                "serverInfo": {"name": "knetomati", "version": VERSION}, "instructions": INSTRUCTIONS}
     elif methode == "ping":
@@ -538,6 +680,7 @@ def handle(msg: dict):
         res = {"tools": tools()}
     elif methode == "tools/call":
         p = msg.get("params") or {}
+        _herzschlag()
         res = call_tool(p.get("name", ""), p.get("arguments") or {})
     else:
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Methode unbekannt: {methode}"}}
@@ -545,6 +688,13 @@ def handle(msg: dict):
 
 
 def main() -> None:
+    global _ALS_SERVER
+    _ALS_SERVER = True
+    try:
+        from core.dienste import chat
+        chat.QUELLE.update({"von": "ki", "name": ""})   # Notizen im Auftragsverlauf kommen von der KI
+    except Exception:  # noqa: BLE001
+        pass
     for zeile in sys.stdin:
         zeile = zeile.strip()
         if not zeile:
@@ -556,6 +706,11 @@ def main() -> None:
         if antwort is not None:
             sys.stdout.write(json.dumps(antwort, ensure_ascii=False) + "\n")
             sys.stdout.flush()
+    try:
+        from core.dienste import ki_verbindung
+        ki_verbindung.abmelden()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 if __name__ == "__main__":

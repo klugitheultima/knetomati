@@ -20,7 +20,9 @@ from app.ui.ansicht_abnahme import AbnahmeAnsicht
 from app.ui.entscheidung import wartende_versionen
 from app.ui.ansicht_auftraege import AuftraegeAnsicht
 from app.ui.ansicht_projekt import ProjektAnsicht
-from app.ui.ansicht_sonstige import BibliothekAnsicht, ChatAnsicht, WissenAnsicht
+from app.ui.ansicht_einstellungen import EinstellungenAnsicht
+from app.ui.ansicht_sonstige import BibliothekAnsicht, WissenAnsicht
+from app.ui.chat import LEISTE_SEITEN, ChatAnsicht, ChatLeiste
 from app.ui.ansicht_werkstatt import WerkstattAnsicht
 from app.ui.bausteine import Pille, Schalter, knopf, label
 from app.ui.deko import (CYAN, Flaeche, LogoWidget, MAGENTA, MeshHintergrund, ORANGE, alpha, glow, male_icon, organisch)
@@ -33,10 +35,13 @@ from app.ui.ueberlagerung import AblageEbene, Befehlspalette, Konfetti, KuerzelU
 
 ANSICHTEN = [("auftraege", "📋", "Aufträge"), ("werkstatt", "🖐️", "Werkstatt"), ("ansicht", "🧊", "3D-Ansicht"),
              ("abnahme", "✅", "Entscheiden"), ("projekt", "📁", "Projekt &\nDateien"), ("bibliothek", "📦", "Bibliothek"),
-             ("wissen", "🧠", "Wissen"), ("chat", "💭", "Chat\nspäter")]
+             ("wissen", "🧠", "Wissen"), ("chat", "💭", "Chat")]
+# Unten in der Navigation, abgesetzt: Einstellungen (KI-Verbindung)
+EINSTELLUNGEN = ("einstellungen", "⚙", "Einstel-\nlungen")
 SEITEN_TEXT = {"auftraege": "Alle Aufträge als Tafel", "werkstatt": "Bild vorbereiten und kneten", "ansicht": "Ergebnis in 3D ansehen",
                "abnahme": "Fertige Modelle annehmen oder nachbessern", "projekt": "Projektordner, Spiel verbinden, neues Projekt",
-               "bibliothek": "Alle Modelle als Kacheln", "wissen": "Notizen und Projektwissen durchsuchen", "chat": "kommt später"}
+               "bibliothek": "Alle Modelle als Kacheln", "wissen": "Notizen und Projektwissen durchsuchen", "chat": "Werkstatt-Chat mit der Modellbau-KI",
+               "einstellungen": "KI-Verbindung einrichten: MCP-Befehle, Startauftrag, Status"}
 
 MIN_BREITE = 1184          # Navigation 84 + Seiteninhalt mind. 1064 + Ränder; Projektbaum klappt darunter von selbst zu
 BAUM_AB = 1500
@@ -337,6 +342,7 @@ class Hauptfenster(QMainWindow):
         self.kontext.projekt_geaendert.connect(lambda p: self._combo_setze(p))
         self._warteschlange_starten(warteschlange_fabrik)
         self._projekte_laden(erste=True)
+        self._chat_einrichten()
         self._fusszeile()
         from app import nachtbetrieb
         self.nachtbetrieb = nachtbetrieb.einrichten(self, autostart)
@@ -434,13 +440,19 @@ class Hauptfenster(QMainWindow):
         nl.setSpacing(2)
         self.nav = {}
         for i, (key, sym, text) in enumerate(ANSICHTEN):
-            b = NavKnopf(key, sym, text, spaeter=(key == "chat"))
+            b = NavKnopf(key, sym, text)
             b.clicked.connect(lambda _=False, k=key: self.zeige(k))
             tasten = f"Strg+{i + 1}" if i < 7 else ""
             hovercard.karte(b, text.replace("\n", " ").replace("& ", "& "), SEITEN_TEXT.get(key, ""), tasten)
             nl.addWidget(b)
             self.nav[key] = b
         nl.addStretch(1)
+        key, sym, text = EINSTELLUNGEN
+        b = NavKnopf(key, sym, text)
+        b.clicked.connect(lambda _=False, k=key: self.zeige(k))
+        hovercard.karte(b, "Einstellungen", SEITEN_TEXT[key])
+        nl.addWidget(b)
+        self.nav[key] = b
         mitte.addWidget(nav, 0, Qt.AlignTop)
         self.baum = Projektbaum(self.kontext)
         self.baum.dateien.connect(lambda p: self.importieren(p, self.kontext.bereich, self.kontext.modell))
@@ -452,7 +464,8 @@ class Hauptfenster(QMainWindow):
             "auftraege": AuftraegeAnsicht(self, self.kontext), "werkstatt": WerkstattAnsicht(self, self.kontext),
             "ansicht": Ansicht3DSeite(self, self.kontext), "abnahme": AbnahmeAnsicht(self, self.kontext),
             "projekt": ProjektAnsicht(self, self.kontext), "bibliothek": BibliothekAnsicht(self, self.kontext),
-            "wissen": WissenAnsicht(self, self.kontext), "chat": ChatAnsicht(self, self.kontext)}
+            "wissen": WissenAnsicht(self, self.kontext), "chat": ChatAnsicht(self, self.kontext),
+            "einstellungen": EinstellungenAnsicht(self, self.kontext)}
         for k, w in self.seiten.items():
             self.stapel.addWidget(w)
         self.seiten["auftraege"].ergebnis_ansehen.connect(self._ergebnis_ansehen)
@@ -460,6 +473,10 @@ class Hauptfenster(QMainWindow):
         # Von außen angelegt (KI/MCP): Projektliste, Entscheiden und Versionsleiste ebenfalls nachladen
         self.baum.von_aussen.connect(lambda: (self._projekte_laden(), self.seiten["abnahme"].neu(), self.seiten["ansicht"]._daten()))
         mitte.addWidget(self.stapel, 1)
+        # Chat-Leiste rechts (nur Werkstatt, 3D-Ansicht, Entscheiden): liegt neben der Seite, verdeckt also nichts
+        self.chat_leiste = ChatLeiste(self, self.kontext)
+        self.chat_leiste.hide()
+        mitte.addWidget(self.chat_leiste)
 
         # Fußzeile: Warteschlange mit Stufen, Fortschritt und Restzeit
         fuss = Warteleiste()
@@ -739,6 +756,9 @@ class Hauptfenster(QMainWindow):
         self.nav[key].setChecked(True)
         self.navleiste.gehe_zu(self.nav[key])
         self._baum_fuer_seite(key)
+        if hasattr(self, "chat_leiste"):
+            self.chat_leiste.setVisible(key in LEISTE_SEITEN)
+            self.chat_leiste.aktualisieren()
         protokoll.log(f"Ansicht: {key}")
 
     def _baum_fuer_seite(self, key: str):
@@ -818,21 +838,108 @@ class Hauptfenster(QMainWindow):
         a = kern.wert("auftraege.liste", k.projekt, standard=[]) if k.projekt else []
         self.nav["auftraege"].zahl = sum(1 for x in a if x.get("status") in ("eingang", "freigegeben", "zurueck"))
         self.nav["abnahme"].zahl = len(wartende_versionen(k))
+        self.nav["chat"].zahl = self.chat_ungelesen()
         for b in self.nav.values():
             b.update()
+
+    # ---------- Werkstatt-Chat ----------
+    def _chat_einrichten(self):
+        """Übernahme alter Auftragsverläufe (einmal je Projekt), Zeitgeber für neue Nachrichten, Nachbessern → Leiste."""
+        ok, w = kern.rufe("chat.uebernahme_alle")
+        if ok and any(w.values()):
+            protokoll.log(f"Chat: Verlauf übernommen {w}")
+        self._chat_sig = None
+        self._timer_chat = QTimer(self)
+        self._timer_chat.setInterval(1500)
+        self._timer_chat.timeout.connect(self.chat_pruefen)
+        self._timer_chat.start()
+        self.kontext.projekt_geaendert.connect(lambda _p: self._chat_projekt())
+        self.kontext.auswahl_geaendert.connect(lambda: self.chat_leiste.aktualisieren() if self.chat_leiste.isVisible() else None)
+        self.kontext.chat_gesendet.connect(self._chat_gesendet)
+        self.pille_mcp.mousePressEvent = lambda e: self.zeige("einstellungen")
+        self.pille_mcp.setCursor(Qt.PointingHandCursor)
+        self.chat_pruefen()
+
+    def _chat_projekt(self):
+        if self.kontext.projekt and kern.wert("chat.uebernahme_noetig", self.kontext.projekt, standard=False):
+            kern.rufe("chat.uebernahme", self.kontext.projekt)
+        self._chat_sig = None
+        self.chat_pruefen()
+
+    def chat_ungelesen(self) -> int:
+        p = self.kontext.projekt or None
+        n = kern.wert("chat.ungelesen", p, standard=0) or 0
+        return n + ((kern.wert("chat.ungelesen", None, standard=0) or 0) if p else 0)
+
+    def chat_pruefen(self):
+        """Alle 1,5 s: Hat sich eine Chat-Datei geändert (App oder MCP)? Nur dann neu lesen. Dazu der KI-Status oben."""
+        sig = []
+        for p in {self.kontext.projekt or None, None}:
+            try:
+                st = kern.wert("chat.pfad", p, standard=None)
+                st = st.stat() if st is not None and st.exists() else None
+                sig.append((p, st.st_size, st.st_mtime_ns) if st else (p, None))
+                g = kern.wert("chat.chat_dir", p, standard=None)
+                gs = (g / "chat_gelesen.json").stat() if g is not None and (g / "chat_gelesen.json").exists() else None
+                sig.append(gs.st_mtime_ns if gs else None)
+            except OSError:
+                sig.append((p, None))
+        st = kern.wert("ki_verbindung.status", standard=None)
+        if st:
+            self.pille_mcp.setze(("KI: " + st["kurz"]) if st["verbunden"] else "KI: keine verbunden", "ok" if st["verbunden"] else "dim")
+            self.pille_mcp.setToolTip(st["text"] + "\nKlick: Einstellungen → KI-Verbindung")
+        sig = tuple(sorted(sig, key=str))
+        if sig == self._chat_sig:
+            return
+        self._chat_sig = sig
+        self._badges()
+        self.seiten["chat"].aktualisieren()
+        if self.chat_leiste.isVisible():
+            self.chat_leiste.aktualisieren()
+
+    def chat_ziel(self) -> tuple | None:
+        """(Bereich, Modell, Version) für die Chat-Leiste: in „Entscheiden“ die gewählte Kachel, sonst die Auswahl."""
+        k = self.kontext
+        if self.aktuelle_ansicht() == "abnahme":
+            g = getattr(self.seiten["abnahme"], "_gewaehlt", None)
+            if g:
+                return (g[0], g[1], None)
+        return (k.bereich, k.modell, k.version) if k.modell else None
+
+    def _chat_gesendet(self, bezug: dict):
+        """Nach „Nachbessern“: Leiste aufklappen und beim geschickten Modell bleiben (nach dem Sprung zum nächsten)."""
+        if bezug.get("modell"):
+            QTimer.singleShot(0, lambda: self.chat_leiste.anheften(bezug.get("bereich", ""), bezug["modell"], bezug.get("version")))
+        self._chat_sig = None
+        QTimer.singleShot(0, self.chat_pruefen)
+
+    def chat_modell_oeffnen(self, bezug: dict):
+        """Klick aufs Schild „modell vN“: Modell (in dieser Version) in der 3D-Ansicht öffnen."""
+        k = self.kontext
+        if bezug.get("projekt") and bezug["projekt"] != k.projekt:
+            k.setze_projekt(bezug["projekt"])
+        mo = bezug.get("modell")
+        treffer = [(b, m) for b, _bn, mid, m in k.modelle_flach() if mid == mo and (not bezug.get("bereich") or b == bezug["bereich"])]
+        if not treffer:
+            self._meldung(f"Das Modell „{mo}“ gibt es (in diesem Projekt) nicht mehr.")
+            return
+        b, m = treffer[0]
+        vs = m.get("versionen") or []
+        n = bezug.get("version") if bezug.get("version") in vs else (vs[-1] if vs else None)
+        k.waehle(b, mo, n)
+        self.zeige("ansicht" if n is not None else "werkstatt")
 
     # ---------- Befehlspalette, Kürzel, Tour, Erfolg ----------
     def _befehle(self) -> list[dict]:
         """Alles, was die Befehlspalette (Strg+K) findet: Seiten, Aktionen, Modelle des aktiven Projekts."""
         b = []
-        for i, (key, sym, text) in enumerate(ANSICHTEN):
-            if key == "chat":
-                continue
+        for i, (key, sym, text) in enumerate(ANSICHTEN + [EINSTELLUNGEN]):
             b.append({"id": f"seite:{key}", "titel": text.replace("\n", " "), "unter": SEITEN_TEXT.get(key, ""), "symbol": sym,
-                      "art": "Seite", "kuerzel": f"Strg+{i + 1}", "aktion": lambda k=key: self.zeige(k),
+                      "art": "Seite", "kuerzel": f"Strg+{i + 1}" if i < 7 else "", "aktion": lambda k=key: self.zeige(k),
                       "stichworte": {"ansicht": "3d modell drehen ergebnis", "abnahme": "abnehmen annehmen prüfen",
                                      "werkstatt": "bild kneten pinsel markieren", "auftraege": "tafel liste",
-                                     "projekt": "ordner spiel godot neues projekt"}.get(key, "")})
+                                     "projekt": "ordner spiel godot neues projekt", "chat": "nachrichten ki fragen antworten",
+                                     "einstellungen": "ki verbindung mcp claude codex startauftrag"}.get(key, "")})
         aktionen = [
             ("neues_modell", "🖼️", "Bild hineinholen – neues Modell", "Bild auswählen und daraus ein Modell kneten", "Strg+I",
              self._bild_holen, "import datei bild neu kneten"),

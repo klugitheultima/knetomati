@@ -1,0 +1,662 @@
+"""Werkstatt-Chat: EIN Nachrichtenverlauf je Projekt (plus ein allgemeiner ohne Projekt), wie ein Messenger.
+
+Speicherung (kein Qt, keine Datenbank):
+
+* ``projekte/<id>/chat.jsonl`` bzw. ``daten/chat/chat.jsonl`` (allgemein): eine Nachricht pro Zeile, nur anhängen.
+  Geschrieben wird unter einer Sperre (``chat.jsonl.lock``, flock), damit App und MCP-Server gleichzeitig schreiben
+  dürfen. Leser brauchen keine Sperre: eine halb geschriebene letzte Zeile wird übersprungen.
+* ``chat_bilder/``: Bilder der Nachrichten (Kopien, verkleinert), im Eintrag relativ zum Chat-Ordner.
+* ``chat_gelesen.json``: Lesestand von Timo (``bis_nr`` + einzelne ``ids``).
+
+Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
+modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
+arten, pose, status, schluessel}``. ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
+``schluessel`` macht automatische Einträge (Statuswechsel, Übernahme des Auftragsverlaufs) eindeutig – derselbe
+Schlüssel wird nie zweimal geschrieben.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from core import pfade
+from core.dienste import _datei as d
+
+try:                                   # Linux/macOS; anderswo ohne Dateisperre (dort läuft die App nicht)
+    import fcntl
+except ImportError:                    # pragma: no cover
+    fcntl = None
+
+VON = ("timo", "ki", "spiel", "system")
+ARTEN = ("nachricht", "wunsch", "status", "notiz")
+DATEI = "chat.jsonl"
+BILDER = "chat_bilder"
+GELESEN = "chat_gelesen.json"
+BILD_KANTE = 768                       # Bilder werden auf höchstens so viele Pixel verkleinert abgelegt
+BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+# Wer schreibt, wenn automatische Einträge entstehen (Statuswechsel …)? Die App: „system“.
+# Der MCP-Server setzt beim Start {"von": "ki", "name": …} – Notizen der KI im Verlauf werden dann KI-Nachrichten.
+QUELLE: dict = {"von": "system", "name": ""}
+
+STATUS_TEXT = {
+    "eingang": "📥 Neuer Auftrag", "freigegeben": "▶ Freigegeben", "in_arbeit": "⚙ In Arbeit",
+    "abnahme": "🔍 Liegt zur Abnahme", "bereitgestellt": "📦 Bereitgestellt", "zurueck": "↩ Zurück zur Bearbeitung",
+    "verworfen": "🗑 Verworfen",
+}
+# Notizen, die das Programm selbst schreibt (kein Inhalt von Timo/KI): stehen nur klein unter dem Statuswechsel
+_FLOSKELN = ("in der oberfläche", "in der werkstatt", "in der 3d-ansicht", "automatisch abgeholt", "schnellstart",
+             "schnellauftrag", "über mcp freigegeben", "fertig", "farben neu zuordnen", "änderungswünsche")
+
+
+# ---------------------------------------------------------------------------------------------- Pfade
+def chat_dir(projekt: str | None = None) -> Path:
+    """Ordner des Chats: der Projektordner, ohne Projekt ``daten/chat``."""
+    if projekt:
+        from core.dienste import projekte
+        return projekte.projekt_pfad(projekt)
+    return pfade.daten() / "chat"
+
+
+def pfad(projekt: str | None = None) -> Path:
+    return chat_dir(projekt) / DATEI
+
+
+def bild_pfad(projekt: str | None, rel: str) -> Path:
+    """Absoluter Pfad eines Nachrichtenbildes (``rel`` wie in ``bilder`` gespeichert; absolute Pfade bleiben)."""
+    p = Path(rel)
+    return p if p.is_absolute() else chat_dir(projekt) / p
+
+
+def chats() -> list[str | None]:
+    """Alle Chats, die es gibt oder geben kann: None (allgemein) und jedes Projekt."""
+    from core.dienste import projekte
+    return [None] + [p["id"] for p in projekte.liste()]
+
+
+# ---------------------------------------------------------------------------------------------- Sperre
+@contextmanager
+def _sperre(ordner: Path):
+    ordner.mkdir(parents=True, exist_ok=True)
+    f = open(ordner / (DATEI + ".lock"), "a+")
+    try:
+        if fcntl is not None:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        finally:
+            f.close()
+
+
+# ---------------------------------------------------------------------------------------------- Lesen (mit Zwischenspeicher)
+_cache: dict[str, tuple[int, int, list[dict]]] = {}      # Pfad -> (Bytes gelesen, inode, Nachrichten)
+
+
+def _zeilen(text: str) -> list[dict]:
+    out = []
+    for z in text.splitlines():
+        z = z.strip()
+        if not z:
+            continue
+        try:
+            m = json.loads(z)
+        except ValueError:
+            continue                    # kaputte/halbe Zeile (Absturz beim Schreiben): überspringen
+        if isinstance(m, dict) and m.get("id"):
+            out.append(m)
+    return out
+
+
+def alle(projekt: str | None = None) -> list[dict]:
+    """Alle Nachrichten in Dateireihenfolge (Kopien). Liest nur neu angehängte Bytes nach."""
+    p = pfad(projekt) if projekt is None or _projekt_da(projekt) else None
+    if p is None or not p.is_file():
+        return []
+    schl = str(p)
+    try:
+        st = p.stat()
+    except OSError:
+        return []
+    alt = _cache.get(schl)
+    if alt and alt[1] == st.st_ino and alt[0] <= st.st_size:
+        gelesen, _, msgs = alt
+        if gelesen < st.st_size:
+            with open(p, "rb") as f:
+                f.seek(gelesen)
+                neu = f.read()
+            ende = neu.rfind(b"\n") + 1          # nur vollständige Zeilen übernehmen
+            msgs = msgs + _zeilen(neu[:ende].decode("utf-8", "replace"))
+            _cache[schl] = (gelesen + ende, st.st_ino, msgs)
+    else:
+        roh = p.read_bytes()
+        ende = roh.rfind(b"\n") + 1
+        msgs = _zeilen(roh[:ende].decode("utf-8", "replace"))
+        _cache[schl] = (ende, st.st_ino, msgs)
+    return [dict(m) for m in _cache[schl][2]]
+
+
+def _projekt_da(projekt: str) -> bool:
+    try:
+        chat_dir(projekt)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def letzte_nr(projekt: str | None = None) -> int:
+    ms = alle(projekt)
+    return max((int(m.get("nr") or 0) for m in ms), default=0)
+
+
+# ---------------------------------------------------------------------------------------------- Schreiben
+def _bild_ablegen(ordner: Path, quelle: Path, mid: str, i: int) -> str:
+    """Bild verkleinert (PNG/JPEG) nach chat_bilder/ kopieren; Rückgabe relativer Pfad."""
+    ziel_dir = ordner / BILDER
+    ziel_dir.mkdir(parents=True, exist_ok=True)
+    endung = quelle.suffix.lower() if quelle.suffix.lower() in BILD_ENDUNGEN else ".png"
+    try:
+        from PIL import Image
+        with Image.open(quelle) as im:
+            im.load()
+            if max(im.size) > BILD_KANTE:
+                im.thumbnail((BILD_KANTE, BILD_KANTE))
+            if endung in (".jpg", ".jpeg"):
+                ziel = ziel_dir / f"{mid}_{i}.jpg"
+                im.convert("RGB").save(ziel, quality=88)
+            else:
+                ziel = ziel_dir / f"{mid}_{i}.png"
+                im.save(ziel)
+    except Exception:  # noqa: BLE001 – kein Pillow/kein Bild: unverändert kopieren
+        ziel = ziel_dir / f"{mid}_{i}{endung}"
+        shutil.copyfile(quelle, ziel)
+    return f"{BILDER}/{ziel.name}"
+
+
+def _neue_id() -> str:
+    return datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
+
+
+def _nummer(v):
+    s = str(v).strip().lower().lstrip("v")
+    return int(s) if s.isdigit() else v
+
+
+def _normal_bezug(projekt: str | None, bezug: dict | None) -> dict:
+    b = {}
+    for k in ("projekt", "bereich", "modell", "version", "auftrag", "markierung"):
+        v = (bezug or {}).get(k)
+        if v not in (None, ""):
+            b[k] = _nummer(v) if k in ("version", "markierung") else str(v)
+    if projekt:
+        b["projekt"] = projekt
+    return b
+
+
+def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilder=None, bezug: dict | None = None,
+              art: str = "nachricht", antwort_auf=None, frage: bool = False, braucht_antwort: bool | None = None,
+              arten=None, pose: dict | None = None, status: str | None = None, schluessel: str | None = None,
+              zeit: str | None = None, gelesen: bool = False) -> dict | None:
+    """Eine Nachricht anhängen. Rückgabe: die Nachricht – oder None, wenn ``schluessel`` schon vorkommt.
+
+    ``bilder``: Pfade zu Bilddateien; sie werden verkleinert nach ``chat_bilder/`` kopiert (fehlende werden ausgelassen).
+    ``braucht_antwort`` (Standard: Timo-Nachrichten ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
+    ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe)."""
+    if von not in VON:
+        raise ValueError(f"Unbekannter Absender: {von} (erlaubt: {', '.join(VON)})")
+    if art not in ARTEN:
+        raise ValueError(f"Unbekannte Art: {art}")
+    text = str(text or "").strip()
+    if not text and not bilder:
+        raise ValueError("Leere Nachricht")
+    ordner = chat_dir(projekt)
+    mid = _neue_id()
+    m = {"id": mid, "zeit": zeit or d.jetzt(), "von": von, "name": str(name or "").strip(), "text": text, "art": art}
+    b = _normal_bezug(projekt, bezug)
+    if b:
+        m["bezug"] = b
+    if antwort_auf:
+        m["antwort_auf"] = [str(x) for x in ([antwort_auf] if isinstance(antwort_auf, str) else antwort_auf)]
+    if frage:
+        m["frage"] = True
+    if braucht_antwort is None:
+        braucht_antwort = von == "timo"
+    if braucht_antwort:
+        m["braucht_antwort"] = True
+    if arten:
+        from core.dienste.auftraege import arten_normal
+        if arten_normal(arten):
+            m["arten"] = arten_normal(arten)
+    if isinstance(pose, dict) and pose:
+        m["pose"] = {k: v for k, v in pose.items() if k in ("id", "name", "art", "clip", "zeit", "stelle") and v is not None}
+    if status:
+        m["status"] = status
+    if schluessel:
+        m["schluessel"] = str(schluessel)
+    with _sperre(ordner):
+        vorhanden = alle(projekt)
+        if schluessel and any(x.get("schluessel") == schluessel for x in vorhanden):
+            return None
+        rel = []
+        for i, q in enumerate(bilder or [], 1):
+            q = Path(str(q)).expanduser()
+            if q.is_file():
+                try:
+                    rel.append(_bild_ablegen(ordner, q, mid, i))
+                except OSError:
+                    pass
+        if rel:
+            m["bilder"] = rel
+        if not m["text"] and not rel:
+            raise ValueError("Leere Nachricht (Bilder nicht gefunden)")
+        m["nr"] = max((int(x.get("nr") or 0) for x in vorhanden), default=0) + 1
+        p = ordner / DATEI
+        zeile = (json.dumps(m, ensure_ascii=False) + "\n").encode("utf-8")
+        with open(p, "ab") as f:
+            if f.tell() > 0:                       # letzte Zeile unvollständig (Absturz)? Erst Zeilenende schreiben
+                with open(p, "rb") as r:
+                    r.seek(-1, os.SEEK_END)
+                    if r.read(1) != b"\n":
+                        zeile = b"\n" + zeile
+            f.write(zeile)
+            f.flush()
+            os.fsync(f.fileno())
+        if gelesen:
+            _gelesen_eintragen(ordner, [mid])
+    return dict(m, bilder_pfade=[str(ordner / r) for r in rel]) if rel else m
+
+
+# ---------------------------------------------------------------------------------------------- Lesestand (Timo)
+def _lesestand(ordner: Path) -> dict:
+    try:
+        s = json.loads((ordner / GELESEN).read_text(encoding="utf-8"))
+        return {"bis_nr": int(s.get("bis_nr") or 0), "ids": [str(x) for x in s.get("ids") or []]}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"bis_nr": 0, "ids": []}
+
+
+def _gelesen_eintragen(ordner: Path, ids: list[str] | None = None, bis_nr: int | None = None) -> None:
+    """Aufruf nur unter der Sperre. Hält die Liste klein: alles bis zur ersten Lücke wandert in ``bis_nr``."""
+    s = _lesestand(ordner)
+    neu = set(s["ids"]) | set(ids or [])
+    bis = max(s["bis_nr"], int(bis_nr or 0))
+    msgs = _cache_fuer(ordner)
+    nr_von = {m["id"]: int(m.get("nr") or 0) for m in msgs}
+    for m in sorted(msgs, key=lambda x: int(x.get("nr") or 0)):
+        n = int(m.get("nr") or 0)
+        if n <= bis:
+            continue
+        if m["id"] in neu or m.get("von") == "timo":
+            bis = n
+        else:
+            break
+    neu = sorted(i for i in neu if nr_von.get(i, bis + 1) > bis)
+    d.json_schreiben(ordner / GELESEN, {"bis_nr": bis, "ids": neu})
+
+
+def _cache_fuer(ordner: Path) -> list[dict]:
+    p = ordner / DATEI
+    if not p.is_file():
+        return []
+    alle_projekt = None
+    try:
+        if ordner.resolve() != (pfade.daten() / "chat").resolve():
+            alle_projekt = ordner.name
+    except OSError:
+        pass
+    return alle(alle_projekt)
+
+
+def ist_gelesen(m: dict, stand: dict) -> bool:
+    return m.get("von") == "timo" or int(m.get("nr") or 0) <= stand["bis_nr"] or m.get("id") in stand["ids"]
+
+
+def lesestand(projekt: str | None = None) -> dict:
+    try:
+        return _lesestand(chat_dir(projekt))
+    except FileNotFoundError:
+        return {"bis_nr": 0, "ids": []}
+
+
+def gelesen_setzen(projekt: str | None = None, ids=None, alle_bis: int | None = None) -> None:
+    """Nachrichten als von Timo gelesen markieren: einzelne ``ids`` oder alles bis Nummer ``alle_bis``."""
+    ordner = chat_dir(projekt)
+    with _sperre(ordner):
+        _gelesen_eintragen(ordner, list(ids or []), alle_bis)
+
+
+def ungelesen(projekt: str | None = None, filt: dict | None = None) -> int:
+    """Nachrichten an Timo (von KI, Spiel, System), die er noch nicht gesehen hat."""
+    stand = lesestand(projekt)
+    return sum(1 for m in lesen(projekt, filt=filt) if not ist_gelesen(m, stand))
+
+
+# ---------------------------------------------------------------------------------------------- Abfragen
+def passt(m: dict, filt: dict | None) -> bool:
+    """Filter: {modell, bereich, auftrag, von, art}. Leere Werte zählen nicht."""
+    if not filt:
+        return True
+    b = m.get("bezug") or {}
+    for k in ("modell", "bereich", "auftrag"):
+        if filt.get(k) and b.get(k) != filt[k]:
+            return False
+    if filt.get("von"):
+        vs = [filt["von"]] if isinstance(filt["von"], str) else list(filt["von"])
+        if m.get("von") not in vs:
+            return False
+    if filt.get("art") and m.get("art") != filt["art"]:
+        return False
+    return True
+
+
+def lesen(projekt: str | None = None, seit=None, filt: dict | None = None, grenze: int | None = None,
+          sortiert: bool = True) -> list[dict]:
+    """Nachrichten eines Chats; ``seit`` = Nummer (nur neuere) oder ISO-Zeit; ``grenze`` = nur die letzten n.
+    Sortiert nach Zeit (übernommene alte Verläufe stehen damit an ihrer Stelle), bei gleicher Zeit nach Nummer."""
+    ms = alle(projekt)
+    if seit not in (None, ""):
+        if isinstance(seit, (int, float)) or str(seit).isdigit():
+            ms = [m for m in ms if int(m.get("nr") or 0) > int(seit)]
+        else:
+            ms = [m for m in ms if str(m.get("zeit", "")) > str(seit)]
+    ms = [m for m in ms if passt(m, filt)]
+    if sortiert:
+        ms.sort(key=lambda m: (_zeitwert(m.get("zeit")), int(m.get("nr") or 0)))
+    if grenze:
+        ms = ms[-int(grenze):]
+    return ms
+
+
+def _zeitwert(z) -> float:
+    try:
+        t = datetime.fromisoformat(str(z))
+        return (t if t.tzinfo else t.astimezone()).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
+    """{"an_ki": Timo-Nachrichten ohne Antwort, "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
+
+    Beantwortet ist eine Timo-Nachricht, wenn eine spätere KI-Nachricht sie in ``antwort_auf`` nennt oder ihre
+    3D-Markierung (bezug.version + bezug.markierung) erledigt ist. Eine KI-Frage (``frage: true``) ist beantwortet,
+    wenn eine Timo-Nachricht sie in ``antwort_auf`` nennt."""
+    ms = lesen(projekt, filt=filt)
+    beantwortet_ki = {x for m in ms if m.get("von") == "ki" for x in m.get("antwort_auf") or []}
+    beantwortet_timo = {x for m in ms if m.get("von") == "timo" for x in m.get("antwort_auf") or []}
+    an_ki = [m for m in ms if m.get("von") == "timo" and m.get("braucht_antwort") and m["id"] not in beantwortet_ki
+             and not _markierung_erledigt(projekt, m)]
+    fragen = [m for m in ms if m.get("von") == "ki" and m.get("frage") and m["id"] not in beantwortet_timo]
+    return {"an_ki": an_ki, "fragen_an_timo": fragen}
+
+
+def _markierung_erledigt(projekt: str | None, m: dict) -> bool:
+    b = m.get("bezug") or {}
+    if not (projekt and b.get("bereich") and b.get("modell") and b.get("version") and b.get("markierung")):
+        return False
+    try:
+        from core.dienste import projekte, versionen
+        vd = projekte.version_pfad(projekt, b["bereich"], b["modell"], int(b["version"]))
+        return any(x.get("nr") == int(b["markierung"]) and x.get("erledigt") for x in versionen.markierungen_lesen(vd))
+    except (FileNotFoundError, ValueError, OSError):
+        return False
+
+
+def mit_pfaden(projekt: str | None, m: dict) -> dict:
+    """Nachricht mit absoluten Bildpfaden (für MCP)."""
+    if m.get("bilder"):
+        m = dict(m, bilder_pfade=[str(bild_pfad(projekt, b)) for b in m["bilder"]])
+    if projekt and "projekt" not in m:
+        m = dict(m, projekt=projekt)
+    return m
+
+
+def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | None = None, nicht_von=("ki",),
+           schlaf: float = 0.5, herzschlag=None) -> dict:
+    """Blockiert, bis in einem der Chats eine neue Nachricht (nicht von ``nicht_von``) steht, höchstens ``timeout`` s.
+
+    Kein Dauerlesen: geprüft wird alle ``schlaf`` s nur Größe/Zeitstempel der Dateien (os.stat); gelesen wird erst,
+    wenn sich etwas geändert hat. ``seit`` = {projekt_oder_"": nr}; ohne Angabe gilt der Stand beim Aufruf.
+    ``herzschlag``: Funktion, die währenddessen etwa alle 20 s aufgerufen wird (KI bleibt „verbunden“).
+    Rückgabe {"neu": [Nachrichten mit projekt], "stand": {projekt: nr}, "timeout": bool}."""
+    liste = list(projekte_) if projekte_ else chats()
+    schl = lambda p: p or ""  # noqa: E731
+    stand = {schl(p): int((seit or {}).get(schl(p), letzte_nr(p))) for p in liste}
+
+    def signatur():
+        out = {}
+        for p in liste:
+            try:
+                st = pfad(p).stat()
+                out[schl(p)] = (st.st_size, st.st_mtime_ns)
+            except (OSError, FileNotFoundError):
+                out[schl(p)] = None
+        return out
+
+    ende = time.monotonic() + max(0.0, float(timeout))
+    letzte_sig = None
+    letzter_puls = time.monotonic()
+    while True:
+        sig = signatur()
+        if sig != letzte_sig:
+            letzte_sig = sig
+            neu = []
+            for p in liste:
+                for m in lesen(p, seit=stand[schl(p)], sortiert=False):
+                    if m.get("von") not in (nicht_von or ()):
+                        neu.append(mit_pfaden(p, m))
+            if neu:
+                for p in liste:
+                    stand[schl(p)] = max([stand[schl(p)]] + [int(m.get("nr") or 0) for m in alle(p)])
+                return {"neu": neu, "stand": stand, "timeout": False}
+        if time.monotonic() >= ende:
+            return {"neu": [], "stand": stand, "timeout": True}
+        if herzschlag and time.monotonic() - letzter_puls > 20:
+            letzter_puls = time.monotonic()
+            try:
+                herzschlag()
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(min(schlaf, max(0.01, ende - time.monotonic())))
+
+
+# ---------------------------------------------------------------------------------------------- Automatische Einträge
+def _still(fn):
+    """Chat-Einträge sind Beiwerk: ein Fehler darf den eigentlichen Vorgang (Status setzen …) nie stören."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        print(f"Chat: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def _ist_floskel(notiz: str) -> bool:
+    n = (notiz or "").strip().lower()
+    return not n or n.startswith(_FLOSKELN)
+
+
+def _auftrag_bezug(a: dict) -> dict:
+    return {"bereich": a.get("bereich") or None, "modell": a.get("modell") or None, "auftrag": a.get("id")}
+
+
+def _neueste_version(projekt: str, a: dict):
+    """(Nummer, Vorschaubild) der neuesten Version des Auftragsmodells, sonst (None, None)."""
+    try:
+        from core.dienste import projekte
+        md = projekte.modell_pfad(projekt, a.get("bereich", ""), a.get("modell", ""))
+    except (FileNotFoundError, ValueError, OSError):
+        return None, None
+    vs = projekte.versionen_liste(md)
+    if not vs:
+        return None, None
+    n = vs[-1]
+    return n, vorschaubild(md / "versionen" / f"v{n}")
+
+
+def vorschaubild(vd: Path) -> Path | None:
+    """Erstes Vorschaubild einer Version (vorschau/*.png, Zustandsbilder zuletzt)."""
+    v = Path(vd) / "vorschau"
+    if not v.is_dir():
+        return None
+    bilder = sorted((p for p in v.iterdir() if p.suffix.lower() in BILD_ENDUNGEN), key=lambda p: (p.name.startswith("zustand"), p.name))
+    return bilder[0] if bilder else None
+
+
+def _kuerzlich_wuensche(projekt: str, a: dict, sek: int = 180) -> int:
+    grenze = time.time() - sek
+    return sum(1 for m in lesen(projekt, filt={"modell": a.get("modell")}, sortiert=False)
+               if m.get("art") == "wunsch" and m.get("von") == "timo" and _zeitwert(m.get("zeit")) >= grenze)
+
+
+def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle: dict | None = None,
+                     uebernahme: bool = False) -> dict | None:
+    """Ein Eintrag im Verlauf eines Auftrags (Statuswechsel) als Chat-Nachricht. Schlüssel ``verlauf:<auftrag>:<index>``:
+    Live-Eintrag und spätere Übernahme ergeben nie zwei Nachrichten."""
+    quelle = quelle or QUELLE
+    status = eintrag.get("status", "")
+    notiz = str(eintrag.get("notiz") or "").strip()
+    bezug = _auftrag_bezug(a)
+    titel = a.get("titel") or a.get("id")
+    kopf = f"{STATUS_TEXT.get(status, status)} – {titel}"
+    bilder, von, name, art, braucht = [], "system", "", "status", False
+    if status == "abnahme" and not uebernahme:
+        n, bild = _neueste_version(projekt, a)
+        if n is not None:
+            bezug["version"] = n
+            kopf = f"🔍 v{n} liegt zur Abnahme – {titel}"
+            if bild:
+                bilder = [bild]
+    text = kopf
+    if notiz:
+        if quelle.get("von") == "ki" and not _ist_floskel(notiz):
+            von, name, art, text = "ki", quelle.get("name") or "KI", "notiz", f"{notiz}\n\n({kopf})"
+        elif status == "zurueck" and not _ist_floskel(notiz):
+            if not uebernahme and _kuerzlich_wuensche(projekt, a):
+                text = f"↩ Zurück an die KI – {titel} (Wünsche siehe oben)"
+            else:
+                von, name, art, braucht, text = "timo", "Timo", "wunsch", not uebernahme, notiz
+        elif status in ("in_arbeit",) and not uebernahme and _kuerzlich_wuensche(projekt, a):
+            pass
+        elif not _ist_floskel(notiz):
+            text = f"{kopf}\n{notiz}"
+    if eintrag.get("arten"):
+        from core.dienste.auftraege import arten_normal
+        arten = arten_normal(eintrag["arten"])
+    else:
+        arten = None
+    return schreiben(projekt, von, text, name=name, bilder=bilder, bezug=bezug, art=art, status=status, arten=arten,
+                     braucht_antwort=braucht, schluessel=f"verlauf:{a.get('id')}:{index}",
+                     zeit=eintrag.get("zeit") if uebernahme else None, gelesen=uebernahme)
+
+
+def bei_status(projekt: str, a: dict, eintrag: dict) -> None:
+    """Aufruf aus auftraege.status_setzen (nach dem Speichern)."""
+    _still(lambda: status_nachricht(projekt, a, eintrag, len(a.get("verlauf") or []) - 1))
+
+
+def angelegt_nachricht(projekt: str, a: dict, *, uebernahme: bool = False) -> dict | None:
+    absender = str(a.get("absender") or "").strip()
+    von = "timo" if absender.lower() in ("", "timo") else ("system" if absender.lower() in ("programm", "fremd") else "ki")
+    text = f"📥 Neuer Auftrag: {a.get('titel') or a.get('id')}"
+    if a.get("beschreibung"):
+        text += "\n" + str(a["beschreibung"]).strip()
+    return schreiben(projekt, von, text, name=("Timo" if von == "timo" else absender), bezug=_auftrag_bezug(a),
+                     art="status", status="eingang", braucht_antwort=False, schluessel=f"angelegt:{a.get('id')}",
+                     zeit=a.get("erstellt") if uebernahme else None, gelesen=uebernahme)
+
+
+def bei_anlegen(projekt: str, a: dict) -> None:
+    _still(lambda: angelegt_nachricht(projekt, a))
+
+
+def bei_bearbeitung(projekt: str, a: dict, fertig: bool = False) -> None:
+    """auftraege.bearbeitung_setzen/-beenden: „KI arbeitet daran“ bzw. „fertig“."""
+    def tun():
+        b = a.get("bearbeitung") or {}
+        wer = b.get("wer") or QUELLE.get("name") or "KI"
+        if fertig:
+            text = f"✓ Bearbeitung beendet – {a.get('titel') or a.get('id')}"
+            schl = None
+        else:
+            text = f"🛠 KI arbeitet daran: {wer} – {a.get('titel') or a.get('id')}"
+            schl = f"bearbeitung:{a.get('id')}:{b.get('seit')}"
+        return schreiben(projekt, "system", text, bezug=_auftrag_bezug(a), art="status",
+                         status="bearbeitung_ende" if fertig else "bearbeitung", schluessel=schl)
+    _still(tun)
+
+
+# ---------------------------------------------------------------------------------------------- Übernahme alter Verläufe
+UEBERNAHME_DATEI = "chat_uebernahme.json"
+
+
+def uebernahme(projekt: str) -> int:
+    """Den bisherigen Verlauf aller Aufträge eines Projekts in den Chat übernehmen (einmal; wiederholbar ohne Duplikate).
+
+    Liest nur aus auftraege/ – an den Aufträgen ändert sich nichts. Übernommene Nachrichten tragen ihre alte Zeit und
+    gelten als gelesen. Rückgabe: Zahl der neuen Nachrichten."""
+    from core.dienste import auftraege
+    neu = 0
+    for a in auftraege.liste(projekt):
+        if angelegt_nachricht(projekt, a, uebernahme=True):
+            neu += 1
+        for i, e in enumerate(a.get("verlauf") or []):
+            if not isinstance(e, dict):
+                continue
+            if status_nachricht(projekt, a, e, i, quelle={"von": "system"}, uebernahme=True):
+                neu += 1
+    ordner = chat_dir(projekt)
+    d.json_schreiben(ordner / UEBERNAHME_DATEI, {"zeit": d.jetzt(), "neu": neu, "version": 1})
+    return neu
+
+
+def uebernahme_noetig(projekt: str) -> bool:
+    try:
+        return not (chat_dir(projekt) / UEBERNAHME_DATEI).is_file()
+    except FileNotFoundError:
+        return False
+
+
+def uebernahme_alle(nur_neue: bool = True) -> dict:
+    """Übernahme für alle Projekte (beim ersten Start der App). ``nur_neue``: Projekte mit Merker auslassen."""
+    from core.dienste import projekte
+    out = {}
+    for p in projekte.liste():
+        pid = p["id"]
+        if nur_neue and not uebernahme_noetig(pid):
+            continue
+        out[pid] = _still(lambda pid=pid: uebernahme(pid)) or 0
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- Hilfen für die Anzeige
+def zeit_kurz(iso: str, jetzt: datetime | None = None) -> str:
+    """„14:03“ heute, „gestern 14:03“, sonst „24.12. 14:03“."""
+    try:
+        t = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return ""
+    t = t if t.tzinfo else t.astimezone()
+    jetzt = jetzt or datetime.now().astimezone()
+    t = t.astimezone(jetzt.tzinfo)
+    if t.date() == jetzt.date():
+        return t.strftime("%H:%M")
+    if t.date() == (jetzt - timedelta(days=1)).date():
+        return "gestern " + t.strftime("%H:%M")
+    return t.strftime("%d.%m. %H:%M")
+
+
+def schild(m: dict) -> str:
+    """Kurzes Modell-Schild „pipe_stack v2“ (leer ohne Modellbezug)."""
+    b = m.get("bezug") or {}
+    if not b.get("modell"):
+        return ""
+    return b["modell"] + (f" v{b['version']}" if b.get("version") else "")

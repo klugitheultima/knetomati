@@ -1184,13 +1184,15 @@ class AbnahmeAnsicht(QWidget):
     def _neu_kneten(self):
         v, z = self._ziel()
         folge = self._folge(v) if v else None
-        if v is not None and entscheidung.neu_kneten(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten()):
+        if v is not None and entscheidung.neu_kneten(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten(),
+                                                        {"alle_versionen": True}):
             self._nach_entscheidung(v, "Nachbessern geschickt", folge)
 
     def _ki(self):
         v, z = self._ziel()
         folge = self._folge(v) if v else None
-        if v is not None and entscheidung.ki_beauftragen(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten()):
+        if v is not None and entscheidung.ki_beauftragen(z, self._meld, self._nachbessern_text, self._nachbessern_menue.chips.arten(),
+                                                            {"alle_versionen": True}):
             self._nach_entscheidung(v, "Nachbessern geschickt", folge)
 
     def beginnen(self):

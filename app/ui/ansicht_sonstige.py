@@ -270,28 +270,3 @@ class WissenAnsicht(QWidget):
         if pd:
             (pd / "wissen").mkdir(exist_ok=True)
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(pd / "wissen")))
-
-
-class ChatAnsicht(QWidget):
-    def __init__(self, fenster, kontext):
-        super().__init__()
-        l = QVBoxLayout(self)
-        l.setAlignment(Qt.AlignCenter)
-        box = QFrame()
-        box.setProperty("rolle", "leerbox")
-        box.setObjectName("leerbox")
-        box.setMaximumWidth(560)
-        v = QVBoxLayout(box)
-        v.setContentsMargins(30, 30, 30, 30)
-        sym = label("💭", "symbol_gross")
-        sym.setAlignment(Qt.AlignCenter)
-        v.addWidget(sym)
-        t = label("Chat – kommt später", "h1")
-        t.setAlignment(Qt.AlignCenter)
-        v.addWidget(t)
-        text = label("Hier kann später direkt mit einer KI gesprochen werden: ohne API über die vorhandenen Anmeldungen "
-                     "(Claude Code, Codex) oder Ollama im Netz, mit API über einen eigenen Schlüssel.\n\n"
-                     "Bis dahin steuert die KI das Programm von außen (MCP).", "dim", wort=True)
-        text.setAlignment(Qt.AlignCenter)
-        v.addWidget(text)
-        l.addWidget(box, 0, Qt.AlignCenter)

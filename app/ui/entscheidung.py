@@ -414,9 +414,87 @@ def wieder_aufnehmen(k, meld):
     meld("Wieder aufgenommen.", True)
 
 
-def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
+# ---------------------------------------------------------------------------------------------- Wünsche in den Chat
+WUNSCHBILDER = "wunschbilder"          # <version>/wunschbilder/m<nr>.png: Blick auf die Stelle beim Markieren (3D-Ansicht)
+_gepostet = False                      # hat der laufende Nachbessern-Vorgang die Wünsche schon in den Chat geschrieben?
+
+
+def wunschbild(vd: Path | None, m: dict | None = None) -> Path | None:
+    """Bild zu einem Wunsch: Aufnahme beim Markieren, sonst das Vorschaubild der Version."""
+    if vd is None:
+        return None
+    if m is not None:
+        p = vd / WUNSCHBILDER / f"m{m.get('nr')}.png"
+        if p.is_file():
+            return p
+    return kern.wert("chat.vorschaubild", vd, standard=None)
+
+
+def wuensche_in_chat(k, weg: str, text: str = "", arten=None, wuensche: dict | None = None) -> int:
+    """Beim Nachbessern: jeder Wunsch (Markierung bzw. freie Anmerkung) wird eine eigene Timo-Nachricht im Werkstatt-Chat –
+    mit Kategorie, Bild der Stelle (bzw. Vorschau) und Pose. ``weg``: „ki“ (die KI soll antworten), „neu_kneten“, „farben“.
+
+    ``wuensche`` = {"marken": [...], "frei": str, "frei_arten": [...], "alle_versionen": bool}; ohne Angabe gilt der Stand
+    auf der Platte (offene Markierungen + Anmerkung der Version). Rückgabe: Zahl der Nachrichten."""
+    global _gepostet
+    _gepostet = True
+    from app.ui.aenderung_chips import normal
+    w = wuensche or {}
+    a = auftrag_zum_modell(k)
+    basis = {"bereich": k.bereich, "modell": k.modell, "auftrag": a["id"] if a else None}
+    braucht = weg == "ki"
+    md = k.modell_dir()
+    if w.get("alle_versionen") and md is not None:
+        quellen = []
+        for n in kern.wert("projekte.versionen_liste", md, standard=[]):
+            vd = md / "versionen" / f"v{n}"
+            man = kern.wert("versionen.manifest_lesen", vd, standard={})
+            if man.get("status") == "abgenommen":
+                continue
+            quellen.append((n, vd, offene_markierungen(vd), (man.get("anmerkung") or "").strip(), man.get("anmerkung_arten")))
+    else:
+        vd = k.version_dir()
+        marken = [m for m in (w["marken"] if w.get("marken") is not None else offene_markierungen(vd)) if not m.get("erledigt")]
+        frei = (w["frei"] if w.get("frei") is not None else anmerkung(vd)).strip()
+        quellen = [(k.version, vd, marken, frei, w.get("frei_arten"))]
+    n_msg = 0
+    for n, vd, marken, frei, frei_arten in quellen:
+        for m in marken:
+            bild = wunschbild(vd, m)
+            t = (m.get("text") or "").strip()
+            if ist_allgemein(m):
+                t = "(allgemein, fürs ganze Modell) " + t
+            ok, _w = kern.rufe("chat.schreiben", k.projekt, "timo", t, name="Timo", bilder=[bild] if bild else [],
+                               bezug={**basis, "version": n, "markierung": m.get("nr")}, art="wunsch",
+                               arten=normal(m.get("arten")) or normal(arten), pose=m.get("pose"), braucht_antwort=braucht)
+            n_msg += 1 if ok else 0
+        if frei:
+            bild = wunschbild(vd)
+            ok, _w = kern.rufe("chat.schreiben", k.projekt, "timo", frei, name="Timo", bilder=[bild] if bild else [],
+                               bezug={**basis, "version": n}, art="wunsch", arten=normal(frei_arten) or normal(arten),
+                               braucht_antwort=braucht)
+            n_msg += 1 if ok else 0
+    if not n_msg and text.strip():
+        vd = k.version_dir()
+        bild = wunschbild(vd)
+        ok, _w = kern.rufe("chat.schreiben", k.projekt, "timo", text.strip(), name="Timo", bilder=[bild] if bild else [],
+                           bezug={**basis, "version": k.version}, art="wunsch", arten=normal(arten), braucht_antwort=braucht)
+        n_msg += 1 if ok else 0
+    if weg != "ki":
+        was = "nur die Farben werden neu zugeordnet" if weg == "farben" else "wird neu geknetet"
+        kern.rufe("chat.schreiben", k.projekt, "system", f"🔁 Nachbessern: {k.modell} v{k.version} – {was} (ohne KI-Sitzung).",
+                  bezug={**basis, "version": k.version}, art="status", status="nachbessern")
+    try:
+        k.chat_gesendet.emit({**basis, "version": k.version})
+    except (AttributeError, RuntimeError, TypeError):
+        pass
+    return n_msg
+
+
+def ki_beauftragen(k, meld, text: str, arten=None, wuensche: dict | None = None) -> bool:
     """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang).
-    ``arten`` (z. B. ["oberflaeche"]) steht im Auftrag und in seinem Verlauf – die KI sieht so, was sie ändern soll."""
+    ``arten`` (z. B. ["oberflaeche"]) steht im Auftrag und in seinem Verlauf – die KI sieht so, was sie ändern soll.
+    Jeder Wunsch steht außerdem als eigene Nachricht im Werkstatt-Chat (``wuensche_in_chat``)."""
     from app.ui.aenderung_chips import kurztext, normal
     vd = k.version_dir()
     if vd is None:
@@ -425,6 +503,7 @@ def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
         meld("Schreib erst auf, was besser werden soll: eine Markierung am Modell oder eine Anmerkung.", False)
         return False
     arten = normal(arten)
+    wuensche_in_chat(k, "ki", text, arten, wuensche)        # vor dem Statuswechsel: der Chat fasst ihn dann kurz zusammen
     kern.rufe("versionen.manifest_aendern", vd, status="zurueck", anmerkung=text, **({"anmerkung_arten": arten} if arten else {}))
     kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"status": "zurueck"})
     a = auftrag_zum_modell(k)
@@ -448,7 +527,12 @@ def ki_beauftragen(k, meld, text: str, arten=None) -> bool:
     protokoll.log(f"Nachbessern per KI: {k.projekt}/{aid}")
     merke_weggeschickt(k)
     k.aktualisieren()
-    meld(f"Zurückgegeben. Sag deiner KI-Session: „Prüf den Auftrag {aid} im Projekt {k.projekt_name()}“.", True)
+    st = kern.wert("ki_verbindung.status", standard={}) or {}
+    if st.get("verbunden"):
+        meld(f"Zurückgegeben – deine Wünsche stehen im Chat. {st.get('kurz', 'Die KI')} ist verbunden und holt sie ab.", True)
+    else:
+        meld(f"Zurückgegeben – deine Wünsche stehen im Chat. Gerade ist keine KI verbunden; sie warten dort "
+             f"(oder sag einer KI-Sitzung: „Prüf den Auftrag {aid} im Projekt {k.projekt_name()}“).", True)
     return True
 
 
@@ -558,9 +642,15 @@ def knet_werte(k, man: dict) -> dict:
     return {"aufloesung": int(aufl), "max_dreiecke": int(tris) if tris else None}
 
 
-def neu_kneten(k, meld, text: str, arten=None) -> bool:
-    """Wie ``_neu_kneten`` (siehe dort); bei Erfolg wartet die Version nicht mehr auf Timo (merke_weggeschickt)."""
-    ok = _neu_kneten(k, meld, text, arten)
+def neu_kneten(k, meld, text: str, arten=None, wuensche: dict | None = None) -> bool:
+    """Wie ``_neu_kneten`` (siehe dort); bei Erfolg wartet die Version nicht mehr auf Timo (merke_weggeschickt).
+    Die Wünsche stehen danach im Werkstatt-Chat (ohne KI-Antwort nötig, außer der Weg führt doch zur KI)."""
+    global _gepostet
+    from app.ui.aenderung_chips import nur_oberflaeche
+    _gepostet = False
+    ok = _neu_kneten(k, meld, text, arten, wuensche)
+    if ok and not _gepostet:
+        wuensche_in_chat(k, "farben" if nur_oberflaeche(arten) else "neu_kneten", text, arten, wuensche)
     if ok:
         merke_weggeschickt(k)
         _alte_abnahmen_zusammenfuehren(k)
@@ -576,7 +666,7 @@ def _alte_abnahmen_zusammenfuehren(k):
                   f"Nachbessern von v{k.version}")
 
 
-def _neu_kneten(k, meld, text: str, arten=None) -> bool:
+def _neu_kneten(k, meld, text: str, arten=None, wuensche: dict | None = None) -> bool:
     """„Nachbessern → neu kneten“, abhängig von der Version, auf der nachgebessert wird.
 
     Normale Version: neuer Knetlauf (Eingabebild der Version, neuer Seed, Auflösung/Budget der Version);
@@ -595,7 +685,7 @@ def _neu_kneten(k, meld, text: str, arten=None) -> bool:
     if rumpf and "teile" in arten:
         def meld_ki(t, ok=True):
             meld((TEILE_HINWEIS + " " + t) if ok else t, ok)
-        return ki_beauftragen(k, meld_ki, text or "Teile der Baugruppe ändern (teile.json anpassen).", arten)
+        return ki_beauftragen(k, meld_ki, text or "Teile der Baugruppe ändern (teile.json anpassen).", arten, wuensche)
     if nur_oberflaeche(arten):
         return nur_farben_neu(k, meld, text, rumpf)
     text = ("Änderungswünsche" + (f" ({kurztext(arten)})" if arten else "") + ": " + text) if text else ""

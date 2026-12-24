@@ -1368,6 +1368,11 @@ class Ansicht3DSeite(QWidget):
     def _wunschtext(self) -> str:
         return entscheidung.wunsch_text(None, self.anmerkung.toPlainText(), self._marken)
 
+    def _wuensche(self) -> dict:
+        """Wünsche, wie sie gerade zu sehen sind (die Anmerkung ist evtl. noch nicht gespeichert) – für den Chat."""
+        frei = self.anmerkung.toPlainText()
+        return {"marken": list(self._marken), "frei": frei, "frei_arten": self.anmerkung_arten.arten() if frei.strip() else []}
+
     def _abnehmen(self):
         folge = self._folge()
         if entscheidung.abnehmen(self.kontext, self._bestaetigen, self._meld, self.offene_wuensche(), self.anmerkung.toPlainText()):
@@ -1398,7 +1403,7 @@ class Ansicht3DSeite(QWidget):
     def _ki_beauftragen(self):
         """Schickt die Wünsche als Auftrag an die KI-Session (Status „zurück“ bzw. neuer Auftrag im Eingang) – danach weiter wie bei „Passt so“."""
         folge = self._folge()
-        if entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten()):
+        if entscheidung.ki_beauftragen(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten(), self._wuensche()):
             self._nach_entscheidung("Nachbessern geschickt", folge)
 
     # ---------- nach der Abnahme ----------
@@ -1529,6 +1534,7 @@ class Ansicht3DSeite(QWidget):
         if not ok:
             k.meldung.emit("Markierung nicht gespeichert: " + str(w))
             return
+        self._wunschbild_aufnehmen(vd, w)
         self.neu_text.clear()
         self.neu_arten.leeren()
         self._neu_punkt = None
@@ -1536,6 +1542,18 @@ class Ansicht3DSeite(QWidget):
         self.neu_box.hide()
         self.b_markieren.setChecked(False)
         self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+
+    def _wunschbild_aufnehmen(self, vd: Path, marke: dict):
+        """Blick auf die Stelle beim Markieren als Bild merken (<version>/wunschbilder/m<nr>.png) – es geht beim
+        Nachbessern mit in den Chat. Ohne 3D (kein WebGL) bleibt es beim Vorschaubild der Version."""
+        if not isinstance(marke, dict) or marke.get("nr") is None:
+            return
+        try:
+            ziel = vd / entscheidung.WUNSCHBILDER / f"m{marke['nr']}.png"
+            ziel.parent.mkdir(parents=True, exist_ok=True)
+            self.ansicht.bild_speichern(ziel)
+        except OSError:
+            pass
 
     def _zeige_wuensche(self, liste):
         self._marken = list(liste or [])
@@ -1837,7 +1855,7 @@ class Ansicht3DSeite(QWidget):
     def _neu_kneten(self):
         """Neu kneten / nur Farben / Teile an die KI – danach weiter zum nächsten wartenden Modell wie bei „Passt so“."""
         folge = self._folge()
-        if entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten()):
+        if entscheidung.neu_kneten(self.kontext, self._meld, self._wunschtext(), self._nachbessern_arten(), self._wuensche()):
             self._nach_entscheidung("Nachbessern geschickt", folge)
 
     # ---------- Anpassen ----------
