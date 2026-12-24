@@ -132,6 +132,7 @@ Mehr: `planung/technik/baugruppen.md`.
 4. **Ergebnis prüfen:** `modell_lesen` / `modell_info` für die neue Version, `version_bewerten` für die Prüfliste.
    Wünsche aus dem **Prüfstand** (3D-Ansicht) tragen zusätzlich `zustand` (Schadenszustand, z. B. `platt`), `pose`
    (`quelle: "pruefstand"`, Gelenkstellungen `gelenke` oder `clip` + `zeit`) und `bild` (Bildausschnitt, Pfad relativ
-   zum Versionsordner). Der Wunsch gilt für genau diesen Zustand bzw. diese Stellung.
+   zum Versionsordner). Der Wunsch gilt für genau diesen Zustand bzw. diese Stellung. `kamera.ego = true` heißt: in
+   der Ego-Kamera gesetzt, `kamera.pos` ist die Augenposition (1,7 m über dem Boden).
 5. **Markierungen abhaken:** erledigte mit `markierung_erledigt` und kurzer Notiz.
 6. **Timo melden:** Ergebnis zusammenfassen und zur Abnahme in der App bitten (Status „abnahme“).

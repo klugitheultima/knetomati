@@ -49,6 +49,7 @@ projekte/<projekt_id>/
                                 #   pose?: {id, name, art, clip?, stelle?, zeit?, gelenke?, quelle?}}]  (pose fehlt = Ruhe)
                                 #   aus dem Prüfstand zusätzlich: zustand? (Schadenszustand, fehlt = intakt),
                                 #   pose.quelle = "pruefstand", bild? ("markierungen/wunsch_….png", relativ zur Version)
+                                #   kamera.ego = true: in der Ego-Kamera gesetzt (pos = Auge, 1,7 m über dem Boden)
       markierungen/*.png        # Bildausschnitte der Prüfstand-Wünsche
       beilagen/zustaende.json   # Schadenszustände (Format: planung schadenszustaende_format.md), Kollisionsboxen
       vorschau/*.png
@@ -133,7 +134,16 @@ manifest_schreiben(version_dir, daten) ; manifest_lesen(version_dir) -> dict
 markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera, arten=None, pose=None,
                                                              zustand=None, bild=None) -> dict
 # pruefstand.py: schaden_lesen(glb) -> {zustaende: [{name, dreiecke{lod0,lod1?,lod2?}, huelle, hoehe_max, unterkante,
-#   grundflaeche, bruchstuecke, kollision, pruefung: [{ok, text}], ok}], objekte, beilage, …}; pose_aus_stand, pose_text
+#   grundflaeche, bruchstuecke, kollision, pruefung: [{ok, text}], ok, plan?, art?}], objekte, beilage,
+#   extras_zustaende, …}; pose_aus_stand, pose_text
+#   Zustände auch über extras/Knotennamen (sonder_zustaende(j)): damage_only (+ replaces) bzw. „Zerstoert“/„Destroyed“
+#   → zerstoert, „Damage“ → beschaedigt (zusätzlich), phase_id/„Phase_<id>“ → phase_<id> (mit build_only/„Geruest“),
+#   state_only + state → eigener Betriebszustand. Je Zustand plan = {zeigen, verbergen} (Knotenpfade), Dreiecke je
+#   sichtbarem Zustand. Liefert schaden.chips() Einträge mit zustand/zeigen/verbergen, gehen dessen Pläne vor.
+#   Eigene Zustandsnamen im Format (z. B. aus/aktiv): der sichtbare Basisknoten ist der Grundzustand.
+# Viewer (app/ansicht3d/web): pruefstand.js schadenSetzen(z, plan) · ego.js egoStart/egoStopp/egoSetzen(pos, ziel)/
+#   egoInfo – Ego-Kamera 1,7 m, WASD/Pfeile 1,5 m/s (Umschalt ×3), Esc zurück; Python: Ansicht3D.ego(an), ego_setzen
+# Prüfstand-Overlays: PruefstandPanel.overlay_hinzu(widget) (Abschnitt „Ansicht und Overlays“, z. B. Grundriss)
 # gelenke.py: lesen(glb, aus_clips=True) – auch Sockel mit extras yaw_/pitch_min_deg/max_deg und Teile, die nur in
 #   Clips bewegt werden (Achse und Bereich aus den Clips, grenzen_quelle "clip")
 # zustaende.py: ermitteln(glb) -> {zustaende, gelenke, haupt, clips, clip_ende} (Ruhe + markante Stellung je Clip bzw.
