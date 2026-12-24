@@ -139,12 +139,12 @@ def test_zustaende_ueber_extras_und_knotennamen(tmp_path):
     assert list(z) == ["intakt", "besetzt", "phase_unten", "phase_oben", "zerstoert"]
     assert d["extras_zustaende"] == list(z) and d["objekte"] == []
     assert {k: e["dreiecke"]["lod0"] for k, e in z.items()} == \
-        {"intakt": 36, "besetzt": 48, "phase_unten": 24, "phase_oben": 48, "zerstoert": 24}
+        {"intakt": 36, "besetzt": 48, "phase_unten": 24, "phase_oben": 48, "zerstoert": 36}
     assert z["intakt"]["plan"]["verbergen"] == ["Phase_Oben/Fahne", "Geruest", "Zerstoert"]
     assert z["zerstoert"]["plan"]["zeigen"] == ["Phase_Unten", "Phase_Oben", "Zerstoert"]       # Sockel bleibt stehen
     assert set(z["zerstoert"]["plan"]["verbergen"]) == {"Phase_Oben/Wand", "Phase_Oben/Dach", "Phase_Oben/Fahne", "Geruest"}
     assert z["phase_unten"]["text"] == "Bau: Sockel" and "Geruest" in z["phase_unten"]["plan"]["zeigen"]
-    assert z["intakt"]["hoehe_max"] == pytest.approx(3.5) and z["zerstoert"]["hoehe_max"] == pytest.approx(1.0)
+    assert z["intakt"]["hoehe_max"] == pytest.approx(3.5) and z["zerstoert"]["hoehe_max"] == pytest.approx(1.5)
     assert all(e["ok"] for e in z.values())
     assert not any("zustaende.json" in p["text"] for e in z.values() for p in e["pruefung"])
     assert pruefstand.text("phase_oben") == "Bauphase oben" and pruefstand.text("zerstoert") == "zerstört"
@@ -396,7 +396,7 @@ def test_pruefstand_zustaende_ueber_extras_im_viewer(tmp_path):
         ps.zustand_waehlen("intakt")
         s._springe(versionen.markierungen_lesen(vd)[0])
         assert ps.zustand == "zerstoert"
-        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 24, 3)
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 36, 3)
         s.schublade.schliessen()
         assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["dreiecke"] == 36, 3)
     finally:
@@ -425,15 +425,15 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         orbit = _js(a3, "JSON.stringify(viewer.kameraInfo())")
         assert s.b_ego.text() == "👁 Ego"
         s.b_ego.click()
-        assert s.ego_aktiv() and s.b_ego.isChecked()
+        assert s.ego_aktiv() and s.b_ego.isChecked() and "WASD" in s.info.text()
         e = _js(a3, "JSON.stringify(viewer.egoInfo())")
-        assert e["aktiv"] and e["pos"] == pytest.approx([2.0, 1.7, -2.0], abs=1e-3) and e["yaw"] == pytest.approx(0)
+        assert e["aktiv"] and e["pos"] == pytest.approx([2.0, 1.7, -3.2], abs=1e-3) and e["yaw"] == pytest.approx(0)
         assert e["ziel"][2] > e["pos"][2]                                     # Blick nach +Z, aufs Modell
         assert _js(a3, "JSON.stringify(viewer.kameraInfo())")["ego"] is True
         # 1 s vorwärts: 1,5 m
         e = _js(a3, "viewer.egoTaste('KeyW', true); const a = viewer.egoSchritt(1); viewer.egoTaste('KeyW', false); "
                     "JSON.stringify(a)")
-        assert e["pos"][2] == pytest.approx(-0.5, abs=1e-3) and e["pos"][1] == pytest.approx(1.7, abs=1e-3)
+        assert e["pos"][2] == pytest.approx(-1.7, abs=1e-3) and e["pos"][1] == pytest.approx(1.7, abs=1e-3)
         # Wunsch hier in der Ego-Ansicht: echter Klick in die Bildmitte (auf die Wand)
         s.pruefstand_starten()
         assert ps.b_ego.isChecked()
@@ -455,11 +455,11 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         w = versionen.markierungen_lesen(vd)[0]
         assert w["kamera"]["ego"] is True and w["zustand"] == "besetzt"
         assert w["kamera"]["pos"] == pytest.approx(e["pos"], abs=1e-3)
-        assert "in der Ego-Ansicht, Auge bei x 2,0 / y 1,7 / z -0,5 m" in entscheidung.wunsch_text(vd)
+        assert "in der Ego-Ansicht, Auge bei x 2,0 / y 1,7 / z -1,7 m" in entscheidung.wunsch_text(vd)
         # mit Umschalt 3× so schnell ins Haus: dort steht man auf dem Sockel (0,3 m); D = rechts (−X), umsehen
         e = _js(a3, "viewer.egoTaste('ArrowUp', true); viewer.egoTaste('ShiftLeft', true); const b = viewer.egoSchritt(0.8); "
                     "viewer.egoTaste('ArrowUp', false); viewer.egoTaste('ShiftLeft', false); JSON.stringify(b)")
-        assert e["pos"][2] == pytest.approx(3.1, abs=1e-3) and e["fuss"] == pytest.approx(0.3, abs=1e-3)
+        assert e["pos"][2] == pytest.approx(1.9, abs=1e-3) and e["fuss"] == pytest.approx(0.3, abs=1e-3)
         assert e["pos"][1] == pytest.approx(2.0, abs=1e-3)
         e = _js(a3, "viewer.egoTaste('KeyD', true); const c = viewer.egoSchritt(1); viewer.egoTaste('KeyD', false); "
                     "JSON.stringify(c)")
@@ -470,7 +470,7 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         _js(a3, "window.dispatchEvent(new KeyboardEvent('keydown', {code: 'Escape', key: 'Escape'})); 1")
         assert warte(lambda: not s.ego_aktiv(), 3) and not s.b_ego.isChecked() and not ps.b_ego.isChecked()
         k = _js(a3, "JSON.stringify(viewer.kameraInfo())")
-        assert "ego" not in k and k["pos"] == pytest.approx(orbit["pos"], abs=1e-3)
+        assert "ego" not in k and k["pos"] == pytest.approx(orbit["pos"], abs=1e-3) and "WASD" not in s.info.text()
         # Wunsch anklicken: Ego-Kamera wieder an derselben Augenposition, Zustand „besetzt“
         ps.zustand_waehlen("intakt")
         s._springe(w)

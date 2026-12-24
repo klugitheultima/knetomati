@@ -284,7 +284,8 @@ def extras_zustaende(pfad: Path) -> Path:
               b.kasten((0, 3, 0), (4, 3.5, 4)),        # 2 Dach (12)
               b.kasten((-0.5, 0, -0.5), (4.5, 4, 4.5)),  # 3 Gerüst
               b.kasten((1.9, 3.5, 1.9), (2.1, 5, 2.1)),  # 4 Fahne
-              b.kasten((-0.5, 0, -0.5), (5, 1, 5))]      # 5 Wrack (breiter, flach)
+              {"primitives": b.kasten((-0.5, 0, -0.5), (5, 1, 5))["primitives"]       # 5 Wrack (breiter, flach) aus
+                             + b.kasten((1, 1, 1), (2, 1.5, 2))["primitives"]}]   #   zwei Teilen (im Viewer: Kinder)
     nodes = [
         {"name": "Phase_Unten", "children": [1], "extras": {"phase_id": "unten", "phase_name": "Sockel", "phase_start": 0.0}},
         {"name": "Sockel", "mesh": 0},

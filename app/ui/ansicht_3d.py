@@ -736,6 +736,7 @@ class Ansicht3DSeite(QWidget):
             self.b_ego.blockSignals(False)
         if getattr(self, "pruefstand", None) is not None:
             self.pruefstand.ego_zeigen(self._ego)
+        self._hilfezeile()
         self._ps_stand = None
         self._pruefstand_stand_pruefen()
 
@@ -832,8 +833,13 @@ class Ansicht3DSeite(QWidget):
         if not ok:
             self.info.setText("3D nicht verfügbar – Vorschaubild statt Modell. " + text)
 
+    HILFE_EGO = ("👁 Ego-Kamera: WASD oder Pfeiltasten = laufen · Umschalt = schneller · Maus ziehen = umsehen · "
+                 "Esc = zurück zur normalen Ansicht")
+
     def _hilfezeile(self):
-        if getattr(self, "_webgl_ok", True):
+        if getattr(self, "_ego", False) and getattr(self, "_webgl_ok", True):
+            self.info.setText(self.HILFE_EGO)
+        elif getattr(self, "_webgl_ok", True):
             self.info.setText(self.HILFE_RECHTS["verschieben" if self.b_rechts.isChecked() else "drehen"])
 
     def _rechte_taste(self, verschieben: bool):

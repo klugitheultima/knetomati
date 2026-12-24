@@ -133,7 +133,8 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende }) {
       const leer = box.isEmpty();
       const mitte = leer ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
       boden = leer ? 0 : Math.min(Math.max(0, box.min.y), box.max.y);      // Grundebene: y = 0 (oder die Unterkante)
-      const tiefe = leer ? 2 : Math.max(2, (box.max.z - box.min.z) * 0.35);
+      // Abstand: so weit vor der Vorderseite, dass man die Breite des Modells überblickt (2 … 40 m)
+      const tiefe = leer ? 2 : THREE.MathUtils.clamp((box.max.x - box.min.x) * 0.8, 2, 40);
       auge.set(mitte.x, 0, (leer ? 0 : box.min.z) - tiefe);
       yaw = 0; pitch = 0;
       aktiv = true;

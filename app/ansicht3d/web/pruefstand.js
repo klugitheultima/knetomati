@@ -145,7 +145,14 @@ export function erstellePruefstand({ holeModell, istKollision, neuFaerben }) {
     geladen(modell) {
       boxen = null; aktuell = 'intakt'; planSichtbar = []; gruppen = sammeln(modell);
       sonder = [];
-      if (modell) modell.traverse(o => { const a = sonderArt(o); if (a) sonder.push([o, a]); });
+      // nur der oberste Knoten zählt (Netze mit mehreren Teilen heißen im Viewer „Zerstoert_1“ … – das sind Kinder)
+      const drin = new Set();
+      if (modell) modell.traverse(o => {
+        if (o.parent && drin.has(o.parent)) { drin.add(o); return; }
+        const a = sonderArt(o); if (!a) return;
+        sonder.push([o, a]);
+        if (a !== 'phase') drin.add(o);                  // unter Bauphasen liegen weitere Kennzeichen (z. B. Betrieb)
+      });
       sonder.forEach(([o, a]) => { if (a !== 'phase') zeigen(o, false); });
     },
     // nach modusAnwenden: Bruchstücke farbig (je Stück eine Farbe)
