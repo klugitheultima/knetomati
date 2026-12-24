@@ -158,3 +158,131 @@ def test_behaelter_glb(tmp_path):
     assert e["masse_m"][0] == pytest.approx(6.6, abs=1e-3) and e["dreiecke_kollision"] > 0
     j = glb_json(tmp_path / "b.glb")
     assert {"Rust", "Hazard", "Steel", "ConcreteDark"} <= {m["name"] for m in j["materials"]}
+
+
+# ---------- behaelter: Alterung, Details, Kollisionshülle (UM2) ----------
+ALT = {"radius": 5.0, "hoehe": 8.0, "baender": [2.5, 5.0], "segmente": 28, "abnutzung": 0.8, "seed": 3,
+       "zwischenringe": [1.4], "dellen": [{"winkel": 200, "hoehe": 1.4, "tiefe": 0.06}],
+       "stoesse": 3, "niet_abstand": 0.5, "niet_bereiche": [[0, 90]],
+       "laeufer": [{"winkel": 40, "hoehe": 2.3, "laenge": 1.0, "breite": 0.3}], "laeufer_zufall": 8,
+       "abplatzer": 6, "abplatzer_dach": 4,
+       "warnstreifen": [{"flaeche": "sockel", "winkel_von": 10, "winkel_bis": 30}],
+       "schilder": [{"winkel": 60, "hoehe": 1.6}], "konsolen": [{"winkel": 70, "hoehe": 2.5, "abstand": 0.2}],
+       "stutzen": [{"winkel": 90, "hoehe": 1.0, "durchmesser": 0.5, "laenge": 1.5, "warnung": True}]}
+
+
+def test_behaelter_standard_unveraendert_ohne_details():
+    netz, kol, _, _, info, hinweise, _ = bs.bauen("behaelter", {"radius": 5.0, "hoehe": 8.0, "segmente": 24})
+    assert info["dreiecke_details"] == 0 and not hinweise
+    assert getattr(netz, "farben", None) is None and not getattr(netz, "normalen_soll", None)
+    assert kol.name.endswith("-colonly")
+
+
+def test_streifen_decken_rechteck_ab():
+    polys = bb.streifen_polys(0.0, 2.0, 0.0, 0.3, 0.15, 45.0)
+    assert abs(sum(abs(bb._flaeche2(p)) for p, _ in polys) - 0.6) < 1e-9
+    nummern = sorted(i for _, i in polys)
+    assert nummern == list(range(nummern[0], nummern[-1] + 1))      # lückenlos, abwechselnd zwei Farben
+    for p, _ in polys:
+        assert all(-1e-9 <= u <= 2.0 + 1e-9 and -1e-9 <= v <= 0.3 + 1e-9 for u, v in p)
+
+
+def test_behaelter_alterung_details():
+    netz, kol, _, _, info, _, pv = bs.bauen("behaelter", ALT)
+    assert info["dreiecke_details"] > 150
+    # Vertexfarbe für jeden Eckpunkt, dunkler als weiß, aber nie schwarz
+    assert len(netz.farben) == len(netz.verts)
+    werte = [c[0] for c in netz.farben]
+    assert 0.0 < min(werte) < 0.6 and max(werte) <= 1.0 and len({round(w, 3) for w in werte}) > 50
+    # Materialien der Details sind Plätze des Behälters
+    assert {"Rust", "Hazard", "SteelDark", "Steel", "ConcreteDark", "Grime"} <= set(netz.materialien)
+    # jedes Abziehbild liegt knapp vor seiner Facette und zeigt nach außen bzw. oben
+    seg, d = 28, math.radians(360 / 28)
+    radien = (5.0, info["radius_kragen"], info["radius_sockel"])
+    senkrecht = 0
+    for i, n in netz.normalen_soll.items():
+        idx = netz.faces[i][0]
+        assert len(idx) >= 3
+        mitte = [sum(netz.verts[j][a] for j in idx) / len(idx) for a in range(3)]
+        if abs(n[2]) < 0.5:                    # Mantel, Sockel, Kragen, Stutzen: Normale zeigt von der Achse weg
+            assert n[0] * mitte[0] + n[1] * mitte[1] > 0
+        elif mitte[2] > info["hoehe_dachrand"]:  # Dach: nach oben (Nietköpfe an der Wand haben schräge Flächen)
+            assert n[2] > 0
+        if abs(n[2]) > 1e-6:
+            continue
+        v = netz.verts[idx[0]]
+        k = math.floor(math.atan2(v[1], v[0]) % (2 * math.pi) / d)
+        nn = (math.cos((k + 0.5) * d), math.sin((k + 0.5) * d))
+        if abs(nn[0] * n[0] + nn[1] * n[1] - 1) < 1e-9:          # Abziehbild auf einer Facette des Drehkörpers
+            abst = min(abs(nn[0] * v[0] + nn[1] * v[1] - r * math.cos(d / 2)) for r in radien)
+            assert 0.005 < abst < 0.0125
+            senkrecht += 1
+    assert senkrecht > 30
+    # Delle: ein Eckpunkt des Zwischenrings liegt innen
+    rs = [math.hypot(x, y) for x, y, z in netz.verts if abs(z - 1.4) < 1e-9]
+    assert min(rs) == pytest.approx(5.0 - 0.06, abs=1e-6)
+    # gleich mit gleichem seed, anders mit anderem
+    netz2, *_ = bs.bauen("behaelter", ALT)
+    netz3, *_ = bs.bauen("behaelter", {**ALT, "seed": 4})
+    assert netz2.verts == netz.verts and netz3.verts != netz.verts
+
+
+def test_behaelter_kollision_huelle_und_fehler():
+    netz, kol, _, _, info, _, _ = bs.bauen("behaelter", {**ALT, "kollision_form": "huelle"})
+    assert kol.name.endswith("-convcolonly") and kol.dreiecke() < 250
+    # konvex: alle Punkte liegen hinter jeder Fläche (Normale aus der Windung kann innen oder außen zeigen)
+    P = kol.verts
+    for idx, _, _ in kol.faces:
+        a, b, c = (P[i] for i in idx[:3])
+        n = bs.v_cross(bs.v_sub(b, a), bs.v_sub(c, a))
+        if bs.v_len(n) < 1e-12:
+            continue
+        s = [bs.v_dot(n, bs.v_sub(q, a)) for q in P]
+        assert max(s) < 1e-6 or min(s) > -1e-6
+    _, mn, mx = masse(kol)
+    assert mx[2] == pytest.approx(info["hoehe_spitze"]) and mn[2] == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="Zwischenring"):
+        bs.bauen("behaelter", {**ALT, "dellen": [{"winkel": 0, "hoehe": 3.3}]})
+    with pytest.raises(ValueError, match="Zwischenring"):
+        bs.bauen("behaelter", {**ALT, "zwischenringe": [2.5]})          # liegt im Band
+    with pytest.raises(ValueError, match="kollision_form"):
+        bs.bauen("behaelter", {**ALT, "kollision_form": "kugel"})
+
+
+@mit_blender
+def test_behaelter_alterung_glb(tmp_path):
+    p = {**ALT, "name": "Tank", "kollision_form": "huelle"}
+    e = blender.baustein("behaelter", p, tmp_path / "t.glb")
+    j = glb_json(tmp_path / "t.glb")
+    namen = [n.get("name") for n in j["nodes"]]
+    assert "Tank" in namen and "Tank-convcolonly" in namen
+    tank = j["meshes"][j["nodes"][namen.index("Tank")]["mesh"]]
+    assert all("COLOR_0" in pr["attributes"] for pr in tank["primitives"])
+    # Abziehbilder sind einseitig: nach dem Export müssen sie nach außen zeigen
+    import numpy as np
+    from core.dienste import glb_geometrie as gg
+    jj, b = gg._chunks(tmp_path / "t.glb")
+    T, N = [], []
+    for ni, M in gg._welt(jj):
+        if jj["nodes"][ni].get("name") != "Tank":
+            continue
+        for pr in jj["meshes"][jj["nodes"][ni]["mesh"]]["primitives"]:
+            pos = gg._accessor(jj, b, pr["attributes"]["POSITION"])
+            pos = (np.c_[pos, np.ones(len(pos))] @ M.T)[:, :3]
+            t = pos[gg._accessor(jj, b, pr["indices"]).reshape(-1, 3)]
+            T.append(t.mean(1))
+            nn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+            N.append(nn / np.linalg.norm(nn, axis=1)[:, None])
+    T, N = np.vstack(T), np.vstack(N)
+    netz, *_ = bs.bauen("behaelter", p)
+    V = np.array(netz.verts)
+    falsch = 0
+    for i, soll in netz.normalen_soll.items():
+        q = V[list(netz.faces[i][0])]
+        c = q.mean(0)
+        c = np.array([c[0], c[2], -c[1]])                      # Blender -> Datei (Y oben)
+        sn = np.array([soll[0], soll[2], -soll[1]])
+        k = np.linalg.norm(T - c, axis=1).argmin()
+        falsch += int(N[k] @ sn < 0)
+    assert falsch == 0
+    assert e["dreiecke"] == netz.dreiecke()

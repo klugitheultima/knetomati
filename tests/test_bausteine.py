@@ -272,3 +272,42 @@ def test_fuge_und_sticker_glb(fahrzeug_gebaut):
     assert mat["pbrMetallicRoughness"]["baseColorFactor"][3] < 0.01
     assert e["anker_richtung"]["mitte"] == pytest.approx([-1, 0, 0])
     assert e["bbox_min"][0] == pytest.approx(-0.0015, abs=1e-4)                           # 1,5 mm vor der Fläche
+
+
+# ---------- Wendeltreppe/Geländer: Fußleiste, Anschluss, Markierung, Unterteilung (UM2) ----------
+TANKTREPPE = {"radius_innen": 6.08, "radius_zylinder": 5.74, "breite": 0.7, "hoehe_ende": 10.06, "winkel_start": 29.0}
+
+
+def test_wendeltreppe_fussleiste_anschluss_markierung():
+    alt, *_ = bs.bauen("wendeltreppe", TANKTREPPE)
+    p = {**TANKTREPPE, "fussleiste": True, "podest_anschluss_radius": 5.79, "markierte_stufen": [1],
+         "material_stufen": "Steel", "bogen_grad": 7.5, "knieleiste_seiten": 4}
+    netz, kol, anker, richtung, info, _, pv = bs.bauen("wendeltreppe", p)
+    assert "Grating" not in netz.materialien and {"Steel", "Hazard", "SteelDark"} <= set(netz.materialien)
+    assert netz.dreiecke() < alt.dreiecke()                       # gröbere Bögen, Knieleiste vierkantig
+    h = info["stufenhoehe"]
+    ra = 6.08 + 0.7
+    # äußere Wange reicht 0,1 m über die Vorderkantenlinie: höchster Wangenpunkt bei ra über der ersten Stufe
+    rad = [(math.hypot(x, y), z) for x, y, z in netz.verts]
+    w0 = math.radians(29.0)
+    oben = max(z for (x, y, z), (r, _) in zip(netz.verts, rad)
+               if abs(r - ra - 0.015) < 0.02 and abs(math.atan2(y, x) - w0) < 1e-6)
+    assert oben == pytest.approx(h + 0.1, abs=1e-4)
+    # Podest-Abschluss endet genau am Anschlussradius (dort steht kein eigener Pfosten)
+    a_e = math.radians(info["dach_luecke_grad"][1])
+    nahe = [r for (x, y, z), (r, _) in zip(netz.verts, rad) if abs(math.atan2(y, x) - a_e) < 0.02 and z > 10.5]
+    assert min(nahe) == pytest.approx(5.79, abs=0.03)
+    pfosten_innen = [(x, y) for (x, y, z), (r, _) in zip(netz.verts, rad) if r < 5.82 and z > 10.9]
+    assert all(math.hypot(x, y) > 5.77 for x, y in pfosten_innen)      # nur Handlauf-/Knieleistenende, kein Pfosten bei 5,84
+    # ohne Anschluss: Abschluss bis kurz vor die Wand
+    n2, *_ = bs.bauen("wendeltreppe", {**p, "podest_anschluss_radius": None})
+    assert min(math.hypot(x, y) for x, y, z in n2.verts if z > 10.9) == pytest.approx(5.84 - 0.021, abs=0.03)
+
+
+def test_gelaender_bogen_und_knieleiste():
+    grob, *_ = bs.bauen("gelaender", {"radius": 5.8, "hoehe_boden": 10.0, "bogen_grad": 15.0, "knieleiste_seiten": 4,
+                                      "fussleiste": False})
+    fein, *_ = bs.bauen("gelaender", {"radius": 5.8, "hoehe_boden": 10.0, "fussleiste": False})
+    assert grob.dreiecke() < fein.dreiecke()
+    mn, mx = grob.bbox()
+    assert mx[2] == pytest.approx(10.0 + 1.1 + 0.021, abs=5e-3)

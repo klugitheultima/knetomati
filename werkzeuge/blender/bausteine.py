@@ -63,6 +63,16 @@ STANDARD = {
         "stufen_dicke": 0.04,
         "kopffreiheit_min": 2.1,
         "material_gelaender": "SteelDark",
+        "material_stufen": "Grating",    # Gitterroststufen und Podestplatte
+        "material_wangen": "SteelDark",  # Wangen, Podest-Randträger, Konsolen
+        "fussleiste": False,          # äußere Wange 0,1 m über die Stufenvorderkanten hochziehen (Fußleiste)
+        "bogen_grad": 5.0,            # Unterteilung von Wangen und Geländer entlang des Bogens
+        "knieleiste_seiten": 6,       # Seiten des Knieleisten-Rohrs (4 = Flachstahl-Optik, weniger Dreiecke)
+        "podest_anschluss_radius": None,  # Podest-Abschluss endet hier ohne eigenen Pfosten (z. B. am Pfosten
+                                          # eines Dachgeländers); None = bis kurz vor die Wand mit Pfosten
+        "markierte_stufen": [],       # Stufennummern (1 = unterste) mit farbiger Vorderkante, z. B. [1]
+        "material_markierung": "Hazard",
+        "markierung_tiefe": 0.06,     # Tiefe des Kantenstreifens an der Lauflinie
         "kollision": True,
         "name": "Wendeltreppe",
     },
@@ -117,6 +127,8 @@ STANDARD = {
         "fussleiste": True,
         "pfosten_abstand": 1.5,
         "handlauf_d": 0.042,
+        "bogen_grad": 7.5,            # Kreis: Unterteilung des Bogens
+        "knieleiste_seiten": 6,
         "material": "SteelDark",
         "kollision": True,
         "name": "Gelaender",
@@ -526,15 +538,19 @@ def pfosten_positionen(pfad, abstand, knick_grad=20.0):
 
 
 def gelaender_lauf(netz, kol, basis, hoehe, material, pfosten=None, knie=True, fuss=True, handlauf_d=0.042,
-                   pfosten_abstand=1.5, geschlossen=False, pfosten_unten=None, oben_extra=None):
+                   pfosten_abstand=1.5, geschlossen=False, pfosten_unten=None, oben_extra=None, knie_seiten=6,
+                   knie_unten=None):
     """Geländer entlang `basis` (Polylinie in Blender-Koordinaten, z = Lauffläche).
     pfosten: eigene Pfostenpunkte (sonst gleichmäßig); pfosten_unten: Funktion Punkt -> z-Unterkante.
-    oben_extra: abweichende Handlaufpunkte (Liste gleich lang wie basis) – sonst basis + hoehe."""
+    oben_extra: abweichende Handlaufpunkte (Liste gleich lang wie basis) – sonst basis + hoehe.
+    knie_unten: Unterkante, auf die sich die Knieleiste (Mitte zwischen Unterkante und Handlauf) bezieht – z. B. die
+    Oberkante einer Fußleiste; Standard basis."""
     hand = oben_extra or [(q[0], q[1], q[2] + hoehe) for q in basis]
     netz.rohr(hand, handlauf_d / 2, material, seiten=6, geschlossen=geschlossen)
     if knie:
-        knie_pts = [(q[0], q[1], (q[2] + h[2]) / 2) for q, h in zip(basis, hand)]
-        netz.rohr(knie_pts, 0.015, material, seiten=6, geschlossen=geschlossen)
+        ku = knie_unten or basis
+        knie_pts = [(q[0], q[1], (u[2] + h[2]) / 2) for q, u, h in zip(basis, ku, hand)]
+        netz.rohr(knie_pts, 0.015, material, seiten=max(3, int(knie_seiten)), geschlossen=geschlossen)
     if fuss:
         fuss_pts = [(q[0], q[1], q[2] + 0.05) for q in basis]
         netz.zug(fuss_pts, rechteck_profil(0.01, 0.1), material, laengs_scharf=True, geschlossen=geschlossen)
@@ -593,6 +609,10 @@ def baue_wendeltreppe(p):
     wh, td = float(p["wangen_hoehe"]), float(p["stufen_dicke"])
     wd = 0.03                                 # Wangendicke
     mg = p["material_gelaender"]
+    m_st, m_wa = p["material_stufen"], p["material_wangen"]
+    fl = 0.1 if p["fussleiste"] else None     # Fußleiste: äußere Wange bis 0,1 m über die Vorderkantenlinie
+    bg = max(1.0, float(p["bogen_grad"]))
+    markiert = {int(k) for k in (p["markierte_stufen"] or [])}
     netz = Netz(p["name"])
     kol = Netz(p["name"] + "-colonly") if p["kollision"] else None
 
@@ -606,28 +626,33 @@ def baue_wendeltreppe(p):
         return z0 + h * (1 + t)
 
     # Stufen (Gitterrost) zwischen den Wangen
+    d_mark = s * float(p["markierung_tiefe"]) / rl
     for k in range(1, m + 1):
         a0, a1 = W(k - 1), W(k)
         zt = z0 + k * h
         rr = [(ri + wd / 2, zt), (ra - wd / 2, zt), (ra - wd / 2, zt - td), (ri + wd / 2, zt - td)]
-        ringe = [[polar(r, a, z) for (r, z) in rr] for a in (a0, a1)]
-        netz.ringe(ringe, "Grating", laengs_scharf=True)
+        stuecke = [(a0, a1, m_st)]
+        if k in markiert:                     # Vorderkante (Seite zum Antritt) als eigener Streifen
+            stuecke = [(a0, a0 + d_mark, p["material_markierung"]), (a0 + d_mark, a1, m_st)]
+        for b0, b1, mat in stuecke:
+            ringe = [[polar(r, a, z) for (r, z) in rr] for a in (b0, b1)]
+            netz.ringe(ringe, mat, laengs_scharf=True)
 
     # Wangen (Flachstahl-Schrauben) innen und außen
     oben_w, unten_w = wh * 0.45, wh * 0.55
     t_ende = float(m)
-    schritte = max(2, int(math.ceil(math.degrees(dphi * t_ende) / 5.0)))
+    schritte = max(2, int(math.ceil(math.degrees(dphi * t_ende) / bg)))
     t_werte = sorted(set([t_ende * i / schritte for i in range(schritte + 1)]
                          + ([max(0.0, (unten_w / h) - 0.5)] if (unten_w / h) - 0.5 < t_ende else [])))
     for r in (ri, ra):
         ringe = []
         for t in t_werte:
             a = W(t)
-            top = zc(t) + oben_w
+            top = zn(t) + fl if (fl is not None and r == ra) else zc(t) + oben_w
             bot = max(z0, zc(t) - unten_w)
             ringe.append([polar(r - wd / 2, a, bot), polar(r + wd / 2, a, bot),
                           polar(r + wd / 2, a, top), polar(r - wd / 2, a, top)])
-        netz.ringe(ringe, "SteelDark", glatt=True, laengs_scharf=True)
+        netz.ringe(ringe, m_wa, glatt=True, laengs_scharf=True)
 
     # Podest oben
     a_f = W(m)
@@ -637,12 +662,12 @@ def baue_wendeltreppe(p):
         bp = bogen_punkte(1, a_f, a_e, 0, 5.0)
         winkel = [math.atan2(q[1], q[0]) for q in bp]
         rr = [(rz, H), (ra, H), (ra, H - td), (rz, H - td)]
-        netz.ringe([[polar(r, a, z) for (r, z) in rr] for a in winkel], "Grating", laengs_scharf=True)
+        netz.ringe([[polar(r, a, z) for (r, z) in rr] for a in winkel], m_st, laengs_scharf=True)
         # Randträger außen (Fußleiste/Rahmen) und unter der Platte radiale Träger
         rr = [(ra - wd / 2, H - 0.15), (ra + wd / 2, H - 0.15), (ra + wd / 2, H + 0.1), (ra - wd / 2, H + 0.1)]
-        netz.ringe([[polar(r, a, z) for (r, z) in rr] for a in winkel], "SteelDark", glatt=True, laengs_scharf=True)
+        netz.ringe([[polar(r, a, z) for (r, z) in rr] for a in winkel], m_wa, glatt=True, laengs_scharf=True)
         for a in (a_f, (a_f + a_e) / 2, a_e):
-            netz.balken(polar(rz, a, H - td - 0.06), polar(ra, a, H - td - 0.06), 0.06, 0.12, "SteelDark")
+            netz.balken(polar(rz, a, H - td - 0.06), polar(ra, a, H - td - 0.06), 0.06, 0.12, m_wa)
         if kol is not None:
             rr = [(rz, H), (ra, H), (ra, H - 0.15), (rz, H - 0.15)]
             kol.ringe([[polar(r, a, z) for (r, z) in rr] for a in winkel], None, laengs_scharf=True)
@@ -653,9 +678,11 @@ def baue_wendeltreppe(p):
     seiten = {"aussen": [ra], "innen": [ri], "beide": [ri, ra], "keine": []}.get(p["gelaender"])
     if seiten is None:
         raise ValueError("gelaender: aussen | innen | beide | keine")
+    r_ans = p.get("podest_anschluss_radius")
+    r_ende = float(r_ans) if r_ans is not None else rz + 0.1
     for r in seiten:
         # Basis = Vorderkantenlinie am Lauf; auf dem Podest die Podestfläche
-        n_s = max(2, int(math.ceil(math.degrees(dphi * m) / 5.0)))
+        n_s = max(2, int(math.ceil(math.degrees(dphi * m) / bg)))
         ts = [m * i / n_s for i in range(n_s + 1)]
         basis = [polar(r, W(t), zn(t) if t < m else H) for t in ts]
         hand = [polar(r, W(t), zn(t) + gh) for t in ts]
@@ -664,25 +691,33 @@ def baue_wendeltreppe(p):
             bp = bogen_punkte(r, a_f, a_e, H, 5.0)[1:]
             basis += bp
             hand += [(q[0], q[1], H + pgh) for q in bp]
-            # Stirnseite des Podests zur Wand hin schließen
-            ende_innen = polar(rz + 0.1, a_e, H)
+            # Stirnseite des Podests zur Wand hin schließen (oder bis zum Anschluss an ein anderes Geländer)
+            ende_innen = polar(r_ende, a_e, H)
             basis.append(ende_innen)
             hand.append((ende_innen[0], ende_innen[1], H + pgh))
+            if fl is not None:   # Fußleiste an der Stirnseite (außen trägt sie der Randträger)
+                netz.balken(polar(ra, a_e, H + fl / 2), polar(r_ende, a_e, H + fl / 2), 0.01, fl, m_wa)
         # Pfosten: gleichmäßig nach Lauflänge, unten auf der Wange bzw. dem Podest
         L = r * dphi * m
         teile = max(1, int(math.ceil(L / pfa)))
         pf = [polar(r, W(m * i / teile), 0) for i in range(teile + 1)]
         if p["podest_oben"] and r == ra:
-            pf += [polar(r, (a_f + a_e) / 2, 0), polar(r, a_e, 0), polar(rz + 0.1, a_e, 0)]
+            pf += [polar(r, (a_f + a_e) / 2, 0), polar(r, a_e, 0)]
+            if r_ans is None:
+                pf.append(polar(r_ende, a_e, 0))
 
         def unten(q, r=r):
             a = math.atan2(q[1], q[0])
             t = ((a - phi0) * s) % (2 * math.pi) / dphi
             if math.hypot(q[0], q[1]) < r - 0.05 or t > m + 1e-6:
                 return H
+            if fl is not None and r == ra:
+                return zn(t) + fl
             return zc(t) + oben_w
 
-        gelaender_lauf(netz, kol, basis, gh, mg, pfosten=pf, fuss=False, pfosten_unten=unten, oben_extra=hand)
+        ku = [(q[0], q[1], q[2] + fl) for q in basis] if (fl is not None and r == ra) else None
+        gelaender_lauf(netz, kol, basis, gh, mg, pfosten=pf, fuss=False, pfosten_unten=unten, oben_extra=hand,
+                       knie_seiten=p["knieleiste_seiten"], knie_unten=ku)
 
     # Stützen (Konsolen zur Wand) entlang des Laufs und unter dem Podest
     if p["stuetzen"]:
@@ -695,9 +730,8 @@ def baue_wendeltreppe(p):
         for a, zb in orte:
             if zb - 0.45 < z0:
                 continue
-            netz.balken(polar(rz, a, zb - 0.05), polar(ra + 0.03, a, zb - 0.05), 0.06, 0.1, "SteelDark")
-            netz.balken(polar(rz, a, zb - 0.1 - 0.7 * (ra - rz)), polar(ra - 0.05, a, zb - 0.08), 0.05, 0.05,
-                        "SteelDark")
+            netz.balken(polar(rz, a, zb - 0.05), polar(ra + 0.03, a, zb - 0.05), 0.06, 0.1, m_wa)
+            netz.balken(polar(rz, a, zb - 0.1 - 0.7 * (ra - rz)), polar(ra - 0.05, a, zb - 0.08), 0.05, 0.05, m_wa)
 
     # Kollision: Rampe durch die Stufenmitten (von Boden bis Podesthöhe)
     if kol is not None:
@@ -901,6 +935,7 @@ def baue_gelaender(p):
     kol = Netz(p["name"] + "-colonly") if p["kollision"] else None
     hoehe = float(p["hoehe"])
     mat = p["material"]
+    bg = max(1.0, float(p["bogen_grad"]))
     anker, richtung = {}, {}
     laeufe_info = []
     if p["pfad"] == "kreis":
@@ -909,17 +944,19 @@ def baue_gelaender(p):
         w0, w1 = float(p["winkel_start"]), float(p["winkel_ende"])
         voll = abs(w1 - w0) >= 360 - 1e-6 and not p["luecken"]
         if voll:
-            pts = bogen_punkte(r, math.radians(w0), math.radians(w0 + 360), z)[:-1]
+            pts = bogen_punkte(r, math.radians(w0), math.radians(w0 + 360), z, bg)[:-1]
             gelaender_lauf(netz, kol, pts, hoehe, mat, knie=p["knieleiste"], fuss=p["fussleiste"],
-                           handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"], geschlossen=True)
+                           handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"], geschlossen=True,
+                           knie_seiten=p["knieleiste_seiten"])
             laeufe_info.append([w0, w0 + 360])
             anker["anfang"] = polar(r, math.radians(w0), z)
         else:
             laeufe = _luecken_teilen(w0, w1, p["luecken"])
             for a, b in laeufe:
-                pts = bogen_punkte(r, math.radians(a), math.radians(b), z)
+                pts = bogen_punkte(r, math.radians(a), math.radians(b), z, bg)
                 gelaender_lauf(netz, kol, pts, hoehe, mat, knie=p["knieleiste"], fuss=p["fussleiste"],
-                               handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"])
+                               handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"],
+                               knie_seiten=p["knieleiste_seiten"])
                 laeufe_info.append([round(a, 3), round(b, 3)])
             if not laeufe:
                 raise ValueError("Geländer: kein Stück übrig (Lücken decken alles ab).")
@@ -938,7 +975,8 @@ def baue_gelaender(p):
         if len(pts) < 2:
             raise ValueError("Geländer-Polylinie braucht mindestens zwei Punkte.")
         gelaender_lauf(netz, kol, pts, hoehe, mat, knie=p["knieleiste"], fuss=p["fussleiste"],
-                       handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"], geschlossen=p["geschlossen"])
+                       handlauf_d=p["handlauf_d"], pfosten_abstand=p["pfosten_abstand"], geschlossen=p["geschlossen"],
+                       knie_seiten=p["knieleiste_seiten"])
         anker["anfang"] = pts[0]
         anker["ende"] = pts[-1]
         laeufe_info.append(len(pts))
