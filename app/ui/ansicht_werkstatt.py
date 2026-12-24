@@ -16,7 +16,7 @@ from app.theme import FARBEN
 from app.hintergrund import Hintergrund
 from app.ui.bausteine import (Ablage, Optionen, Schritte, Segment, eigenschaft, h2, h3, karte, knopf, label, mit_mikro, rahmen, textfeld,
                               zeile)
-from app.ui.anhaenge import AnhangKacheln
+from app.ui.anhaenge import AnhangGalerie, AnhangKacheln
 from app.ui import anhaenge as anhang_ui
 from app.ui.bildcanvas import BildCanvas
 from app.ui.dialoge import ImportDialog, ModellWahlDialog, UebergabeDialog
@@ -282,13 +282,42 @@ class _Werkbank(QWidget):
         self.canvas.farbe_aufgenommen.connect(self._farbe_aufgenommen)
         canvas_rahmen = rahmen("buehne", "v", 0, (0, 0, 0, 0))
         canvas_rahmen.layout().addWidget(self.canvas, 1)
-        self.mitte_stapel = QStackedWidget()                          # 0: Leinwand · 1: „Noch keine Version“ mit nächsten Schritten
+        # Hinweis: eine KI-Sitzung baut gerade (Weg „Skript“) – über Leinwand und Galerie
+        self.ki_hinweis = rahmen("ki_hinweis", "h", 10, (14, 8, 14, 8))
+        self.ki_hinweis.setObjectName("werkstatt_ki_hinweis")
+        self.ki_text = label("", "text", wort=True)
+        self.ki_text.setTextFormat(Qt.RichText)
+        self.ki_hinweis.layout().addWidget(label("🤖", "symbol_mittel"))
+        self.ki_hinweis.layout().addWidget(self.ki_text, 1)
+        self.ki_hinweis.hide()
+        mitte.addWidget(self.ki_hinweis)
+        # Vorschau eines Anhangs auf der Leinwand – noch nicht übernommen
+        self.vorschau_leiste = rahmen("vorschau_leiste", "h", 10, (14, 8, 10, 8))
+        self.vorschau_leiste.setObjectName("werkstatt_vorschau_leiste")
+        self.vorschau_text = label("", "text", wort=True)
+        self.vorschau_text.setTextFormat(Qt.RichText)
+        self.vorschau_leiste.layout().addWidget(self.vorschau_text, 1)
+        self.b_vorschau_nehmen = knopf("🖐  Damit arbeiten", "primaer", lambda: self.vorschau_uebernehmen(),
+                                       ("Damit arbeiten", "Übernimmt das Bild als Quelle (Kopie in quellen/) und macht es zur Eingabe.",
+                                        "", "Das passiert auch von selbst, sobald du oben ein Werkzeug benutzt."))
+        self.b_vorschau_alle = knopf("🖼  Alle Anhänge", klick=lambda: self.zeige_galerie(True),
+                                     tip=("Alle Anhänge", "Zeigt alle Bilder und 3D-Modelle aus dem Auftrag groß."))
+        self.vorschau_leiste.layout().addWidget(self.b_vorschau_alle)
+        self.vorschau_leiste.layout().addWidget(self.b_vorschau_nehmen)
+        self.vorschau_leiste.hide()
+        mitte.addWidget(self.vorschau_leiste)
+        self.mitte_stapel = QStackedWidget()                          # 0: Leinwand · 1: Anhänge groß bzw. „Noch keine Version“
         self.mitte_stapel.addWidget(canvas_rahmen)
         self.mitte_stapel.addWidget(self._baue_leerzustand())
         mitte.addWidget(self.mitte_stapel, 1)
         unten = rahmen("leiste_u", "h", 6, (10, 6, 6, 6))
         self.ansicht_hinweis = label("Mausrad zoomt · Mitte oder Leertaste + Ziehen verschiebt", "klein", wort=True)
         unten.layout().addWidget(self.ansicht_hinweis, 1)
+        self.b_anhaenge = knopf("🖼 Anhänge", klick=lambda: self.zeige_galerie(self.mitte_stapel.currentIndex() == 0),
+                                tip=("Anhänge vom Auftrag", "Wechselt zwischen dem Bild und der großen Ansicht aller Anhänge."))
+        self.b_anhaenge.setObjectName("werkstatt_anhaenge_knopf")
+        self.b_anhaenge.hide()
+        unten.layout().addWidget(self.b_anhaenge)
         self.b_zurueck = knopf("↶", klick=lambda: self.canvas.rueckgaengig(), tip=("Rückgängig", "Nimmt die letzte Änderung zurück.", "Strg+Z"))
         self.b_vor = knopf("↷", klick=lambda: self.canvas.wiederholen(), tip=("Wiederholen", "Holt die zurückgenommene Änderung wieder.", "Strg+Y"))
         for b_ in (self.b_zurueck, self.b_vor):
@@ -403,6 +432,13 @@ class _Werkbank(QWidget):
         self._auftrag_wunsch: tuple | None = None    # ((projekt, bereich, modell), auftrag_id) – aus „In der Werkstatt öffnen“
         self._anh_liste: list[dict] = []
         self._anh_dialog = None
+        self._vorschau: Path | None = None          # Anhang, der nur angesehen wird (noch nicht übernommen)
+        self._galerie_gewollt = False               # Timo hat „Alle Anhänge“ gewählt
+        self._mitte_schl = None
+        self._ki_timer = QTimer(self)               # Wach-Sperren ändern sich von außen: Hinweis ab und zu neu lesen
+        self._ki_timer.setInterval(20000)
+        self._ki_timer.timeout.connect(lambda: self.isVisible() and self._ki_hinweis_neu())
+        self._ki_timer.start()
         self._speicher_timer = QTimer(self)
         self._speicher_timer.setSingleShot(True)
         self._speicher_timer.setInterval(400)
@@ -433,8 +469,8 @@ class _Werkbank(QWidget):
     # ---------- Aufbau-Helfer ----------
     def _baue_bild_menue(self) -> QMenu:
         m = QMenu(self)
-        m.addAction("↻  Um 90° drehen", lambda: self.canvas.drehen(90))
-        m.addAction("↔  Waagerecht spiegeln", lambda: self.canvas.spiegeln())
+        m.addAction("↻  Um 90° drehen", lambda: self._vor_aktion() and self.canvas.drehen(90))
+        m.addAction("↔  Waagerecht spiegeln", lambda: self._vor_aktion() and self.canvas.spiegeln())
         m.addSeparator()
         m.addAction("⤢  Einpassen", lambda: (self.canvas.einpassen(), self.canvas.update()))
         return m
@@ -601,13 +637,31 @@ class _Werkbank(QWidget):
         h.addStretch(1)
         kk = rahmen("karte", "v", 6, (26, 18, 26, 20))
         kk.setMaximumWidth(640)
+        self.leer_karte = kk
+        self._leer_h = h
         h.addWidget(kk, 3, Qt.AlignVCenter)
         h.addStretch(1)
         l = kk.layout()
         self.leer_titel = label("Noch keine Version", "titel_gross")
-        l.addWidget(self.leer_titel)
+        self.b_galerie_zurueck = knopf("← Zurück zum Bild", klick=lambda: self.zeige_galerie(False),
+                                       tip=("Zurück zum Bild", "Zeigt wieder das Bild im Editor."))
+        self.b_galerie_zurueck.setObjectName("galerie_zurueck")
+        l.addWidget(zeile(self.leer_titel, "|", self.b_galerie_zurueck))
         self.leer_text = label("", "text", wort=True)
         l.addWidget(self.leer_text)
+        # Die Anhänge des Auftrags groß – damit man gleich sieht, womit man arbeiten kann
+        self.galerie_kopf = label("Vorhandenes aus dem Auftrag", "abschnitt")
+        l.addWidget(self.galerie_kopf)
+        self.galerie_hinweis = label("„Damit arbeiten“ öffnet ein Bild direkt im Bildeditor (Zuschneiden, Markieren, Pinsel …). "
+                                     "Dabei entsteht eine Kopie in quellen/ – der Anhang selbst bleibt unverändert.", "dim", wort=True)
+        l.addWidget(self.galerie_hinweis)
+        self.galerie = AnhangGalerie()
+        self.galerie.arbeiten.connect(self.anhang_arbeiten)
+        self.galerie.ansehen.connect(self.anhang_ansehen)
+        self.galerie.vergleich.connect(self.anhang_uebernehmen)
+        l.addWidget(self.galerie)
+        self.leer_weiter = label("Oder:", "abschnitt")
+        l.addWidget(self.leer_weiter)
 
         self._leer_koepfe = {}
         self._leer_reihe = []                           # (Überschrift, Titel) – nummeriert wird, was gerade sichtbar ist
@@ -693,31 +747,68 @@ class _Werkbank(QWidget):
         darf = a is not None and a.get("status") in ("eingang", "zurueck")
         self.b_a_frei.setEnabled(darf)
         self.b_leer_frei.setEnabled(darf)
-        # Anhänge links
+        # Anhänge links (kleine Liste) und groß in der Mitte (Galerie)
         anh = kern.wert("auftraege.anhaenge", k.projekt, a["id"], standard=[]) if a else []
         self._anh_liste = anh
         self.anh.setze(anh)
         for w in (self.anh_titel, self.anh_hinweis, self.anh):
             w.setVisible(bool(anh))
-        # Leerzustand in der Mitte
+        schl = (k.projekt, k.bereich, k.modell)
+        if schl != self._mitte_schl:                       # anderes Modell: Galerie-Wunsch und Vorschau vergessen
+            self._mitte_schl = schl
+            self._galerie_gewollt = False
+            self._vorschau = None
         bilder = [x for x in anh if x["art"] == "bild"]
         glbs = [x for x in anh if x["art"] == "3d"]
-        self.leer_titel.setText("Noch keine Version" if not versionen else "Noch kein Eingabebild")
-        if a is not None:
-            self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch "
-                                   f"{'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'}. So geht es weiter:")
+        uebernommen = self._uebernommene()
+        haupt = anhang_ui.hauptbild(anh)
+        self.galerie.setze(anh, {x["pfad"] for x in anh if x["pfad"] in uebernommen},
+                           haupt["pfad"] if (haupt and len(bilder) > 1) else None)
+        for w in (self.galerie_kopf, self.galerie_hinweis, self.galerie, self.leer_weiter):
+            w.setVisible(bool(anh))
+        self.leer_karte.setMaximumWidth(1500 if anh else 640)
+        for i, f in enumerate((0, 1, 0) if anh else (1, 3, 1)):         # mit Galerie: ganze Breite, sonst mittige Karte
+            self._leer_h.setStretch(i, f)
+        self._leer_h.setAlignment(self.leer_karte, Qt.AlignTop if anh else Qt.AlignVCenter)
+        # Ein klares Hauptbild gleich im Editor zeigen – nur ansehen, kopiert wird erst bei einer Aktion
+        vorher = self._vorschau
+        if not hat_bild and haupt is not None and k.modell:
+            p = Path(haupt["pfad"])
+            if p != self._vorschau or not self.canvas.hat_bild():
+                if self.canvas.lade(str(p)):
+                    self._vorschau = p
+                    self._anpassung_synchron()
+                    self.b_speichern.setEnabled(False)
+                else:
+                    self._vorschau = None
         else:
-            self.leer_text.setText(f"Zu „{name}“ gibt es noch {'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'}. "
-                                   "Zieh ein Bild hinein, dann kann geknetet werden.")
-        self._menue_fuellen(self.b_leer_ref, bilder, self.anhang_uebernehmen, "🖼")
+            self._vorschau = None
+            if vorher is not None and not hat_bild:
+                self.canvas.bild = type(self.canvas.bild)()
+                self.canvas.update()
+        # Texte
+        ohne = 'kein Bild und kein Modell' if not versionen else 'kein Bild als Eingabe'
+        if hat_bild or self._vorschau is not None:
+            self.leer_titel.setText("Anhänge vom Auftrag")
+            self.leer_text.setText("Alles, was mit dem Auftrag geliefert wurde. Ein anderes Bild übernehmen, ein Modell in 3D "
+                                   "ansehen oder als Vergleich ablegen.")
+        else:
+            self.leer_titel.setText("Noch keine Version" if not versionen else "Noch kein Eingabebild")
+            if a is not None and anh:
+                self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. "
+                                       f"Fang mit einem der {len(anh)} mitgelieferten Anhänge an:" if len(anh) > 1 else
+                                       f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. Fang mit dem Anhang an:")
+            elif a is not None:
+                self.leer_text.setText(f"„{a.get('titel', a['id'])}“ ist angelegt, aber es gibt noch {ohne}. So geht es weiter:")
+            else:
+                self.leer_text.setText(f"Zu „{name}“ gibt es noch {ohne}. Zieh ein Bild hinein, dann kann geknetet werden.")
+        self._menue_fuellen(self.b_leer_ref, bilder, self.anhang_arbeiten, "🖼")
         self._menue_fuellen(self.b_leer_glb, glbs, self.anhang_ansehen, "🧊")
         self._menue_fuellen(self.b_leer_glb_nehmen, glbs, self.anhang_uebernehmen, "⬇")
-        for w in (self.leer_s1, self._leer_koepfe[self.leer_s1], self.b_leer_ref):
-            w.setVisible(a is not None)
-        self.leer_s1.setText("Ein Bild aus den Anhängen wird eine Kopie in quellen/ und die Eingabe zum Kneten. Der Anhang selbst "
-                             "bleibt unverändert." if bilder else "In den Anhängen ist kein Bild.")
-        for w in (self.leer_s3, self._leer_koepfe[self.leer_s3], self.leer_glb_zeile):
-            w.setVisible(bool(glbs))
+        # Schritte ① und ③ stehen jetzt groß in der Galerie – die Menüknöpfe bleiben nur für Tastatur/Tests
+        for w in (self.leer_s1, self._leer_koepfe[self.leer_s1], self.b_leer_ref,
+                  self.leer_s3, self._leer_koepfe[self.leer_s3], self.leer_glb_zeile):
+            w.setVisible(False)
         for w in (self.leer_s4, self._leer_koepfe[self.leer_s4], self.b_leer_frei):
             w.setVisible(a is not None)
         if a is not None:
@@ -735,7 +826,67 @@ class _Werkbank(QWidget):
             if not kopf.isHidden():
                 kopf.setText(f"{'①②③④⑤'[nr]}  {titel}")
                 nr += 1
-        self.mitte_stapel.setCurrentIndex(0 if (hat_bild or not k.modell) else 1)
+        self._ki_hinweis_neu()
+        self._mitte_zeigen()
+
+    def _mitte_zeigen(self):
+        """Leinwand oder Galerie/Leerzustand – plus Vorschau-Leiste und Umschaltknöpfe passend dazu."""
+        k = self.kontext
+        bild_da = self._vorschau is not None or any(Path(self.liste.item(i).data(Qt.UserRole)).suffix.lower() in BILD
+                                                    for i in range(self.liste.count()))
+        anh = self._anh_liste
+        if not k.modell:
+            seite = 0
+        elif self._galerie_gewollt and anh:
+            seite = 1
+        else:
+            seite = 0 if bild_da else 1
+        self.mitte_stapel.setCurrentIndex(seite)
+        self.vorschau_leiste.setVisible(seite == 0 and self._vorschau is not None)
+        if self._vorschau is not None:
+            self.vorschau_text.setText(f"<b>Vorschau: {self._vorschau.name}</b> – noch nicht übernommen.<br>"
+                                       "<span style='font-size:13px'>Ein Werkzeug oben übernimmt es von selbst als Eingabe.</span>")
+        self.b_vorschau_alle.setVisible(len(anh) > 1)
+        self.b_vorschau_alle.setText(f"🖼  Alle Anhänge ({len(anh)})")
+        self.b_anhaenge.setVisible(bool(anh) and bild_da)
+        self.b_anhaenge.setText(f"🖼 Anhänge ({len(anh)})" if seite == 0 else "🖊 Zum Bild")
+        self.b_galerie_zurueck.setVisible(seite == 1 and bild_da)
+
+    def zeige_galerie(self, an: bool = True):
+        """Anhänge groß zeigen (an) bzw. zurück zur Leinwand."""
+        self._galerie_gewollt = bool(an) and bool(self._anh_liste)
+        self._mitte_zeigen()
+
+    def _uebernommene(self) -> set[str]:
+        """Originalpfade der Anhänge, die schon als Quelle im Modell liegen."""
+        import json
+        md = self.kontext.modell_dir()
+        if md is None:
+            return set()
+        try:
+            return {q.get("original") for q in json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8"))
+                    if q.get("original") and (md / "quellen" / q.get("datei", "")).is_file()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return set()
+
+    def _ki_hinweis_neu(self):
+        """„Wird gerade von einer KI-Sitzung gebaut“ – aus dem Feld „bearbeitung“, dem Status oder den Wach-Sperren."""
+        a = self._auftrag
+        info = kern.wert("auftraege.ki_bearbeitung", a, standard=None) if a else None
+        text = ""
+        if info and info.get("stufe") == "auftrag":
+            wer = ", ".join(info.get("wer") or [])
+            seit = ""
+            if info.get("seit"):
+                seit = " seit " + str(info["seit"])[11:16]
+            text = (f"<b>Wird gerade von einer KI-Sitzung gebaut</b>{f' ({wer}{seit})' if wer else seit}. "
+                    "Du kannst trotzdem schauen und Bilder vorbereiten – das fertige Modell erscheint dann unter „Entscheiden“.")
+        elif info and info.get("stufe") == "allgemein" and a.get("weg") == "skript":
+            wer = ", ".join(info.get("wer") or [])
+            text = (f"<b>KI-Sitzungen arbeiten gerade</b> ({wer}). Ob eine davon diesen Auftrag baut, ist nicht eingetragen – "
+                    "frag sie, bevor du ihn noch einmal vergibst.")
+        self.ki_text.setText(text)
+        self.ki_hinweis.setVisible(bool(text))
 
     @staticmethod
     def _menue_fuellen(b, eintraege: list[dict], aktion, symbol: str):
@@ -933,8 +1084,9 @@ class _Werkbank(QWidget):
                         reihe = i
                         break
             if reihe >= 0:
+                self._vorschau = None
                 self.liste.setCurrentRow(reihe)
-            else:
+            elif self._vorschau is None:
                 self.canvas.bild = type(self.canvas.bild)()
                 self.canvas.update()
         # Auftrag, Anhänge und – ohne Bild – der Zustand „Noch keine Version“
@@ -1009,8 +1161,33 @@ class _Werkbank(QWidget):
             self.mark_text.setFocus()                    # neue Markierung: gleich losschreiben. Angeklickte: Entf löscht den Kreis.
 
     def _werkzeug_klick(self, name):
-        """Ein Klick wählt das Werkzeug, ein zweiter Klick auf dasselbe legt es wieder weg."""
+        """Ein Klick wählt das Werkzeug, ein zweiter Klick auf dasselbe legt es wieder weg.
+
+        Ist gerade nur eine Vorschau aus den Anhängen offen, wird sie jetzt übernommen (erst bei einer Aktion, nicht beim Ansehen)."""
+        if name != self._modus_name and self.mitte_stapel.currentIndex() == 0 and not self._vor_aktion():
+            self._modus(self._modus_name)                 # Knopf nicht eingedrückt stehen lassen
+            return
         self._modus("schieben" if name == self._modus_name else name)
+
+    def _vor_aktion(self) -> bool:
+        """Vor jeder Bearbeitung: Vorschau-Anhang als Quelle übernehmen. False, wenn das nicht ging."""
+        if self._vorschau is None:
+            return True
+        return self.vorschau_uebernehmen() is not None
+
+    def vorschau_uebernehmen(self) -> Path | None:
+        if self._vorschau is None:
+            return None
+        return self.anhang_arbeiten(str(self._vorschau))
+
+    def anhang_arbeiten(self, pfad) -> Path | None:
+        """„Damit arbeiten“: Bild übernehmen (Kopie in quellen/, wird Eingabe) und im Bildeditor zeigen."""
+        self._galerie_gewollt = False
+        ziel = self.anhang_uebernehmen(pfad)
+        if ziel is not None:
+            self._vorschau = None
+            self._mitte_zeigen()
+        return ziel
 
     def _modus(self, name):
         self._modus_name = name
@@ -1104,6 +1281,8 @@ class _Werkbank(QWidget):
 
     def _freistellen(self):
         k = self.kontext
+        if not self._vor_aktion():
+            return
         if self._frei_aktiv or not self.canvas.hat_bild() or not (k.projekt and k.modell):
             return
         self._modus("freistellen")                          # Fortschritt und Ergebnis stehen im Werkzeugfeld rechts
@@ -1205,6 +1384,8 @@ class _Werkbank(QWidget):
 
     def _kneten(self):
         k = self.kontext
+        if not self._vor_aktion():
+            return
         if not self.canvas.hat_bild():
             k.meldung.emit("Bitte links ein Bild als Eingabe wählen.")
             return
@@ -1233,6 +1414,8 @@ class _Werkbank(QWidget):
             k.meldung.emit("Bitte zuerst ein Modell wählen.")
             return
         self._speicher_timer.stop()
+        if self._vorschau is not None:
+            self.vorschau_uebernehmen()
         if self.canvas.bild_geaendert or self.canvas.anpassung_offen():
             self._speichern()
         self._speichere_alles()

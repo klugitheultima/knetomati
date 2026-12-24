@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QImageReader, QPixmap
-from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QScrollArea, QTextBrowser
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QFrame, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QScrollArea, QSizePolicy,
+                               QTextBrowser, QVBoxLayout, QWidget)
 
 from app import kern
 from app.ui.bausteine import knopf, label, zeile
@@ -16,6 +18,9 @@ from app.ui.dialoge import _Dialog
 SYMBOL = {"bild": "🖼️", "3d": "🧊", "text": "📄", "sonst": "📎"}
 ART_TEXT = {"bild": "Bild", "3d": "3D-Modell (GLB)", "text": "Text", "sonst": "Datei"}
 _DAUMEN: dict[tuple, QPixmap] = {}         # (pfad, mtime, größe) -> Vorschaubild
+_GLB_BILD: dict[tuple, QImage] = {}       # (pfad, mtime, breite, höhe) -> gerenderte 3D-Vorschau
+# Name, an dem man „das“ Referenzbild erkennt (referenz.png, reference_front.jpg, hauptbild.webp, vorlage.png …)
+HAUPTBILD = re.compile(r"(^|[^a-z])(referenz|reference|ref|haupt|main|vorlage)([^a-z]|$)", re.I)
 
 
 def art(pfad) -> str:
@@ -44,6 +49,110 @@ def daumen(pfad, kante=72) -> QPixmap | None:
     pm = QPixmap.fromImage(img)
     _DAUMEN[schl] = pm
     return pm
+
+
+def vorschau(pfad, breite=300, hoehe=210) -> QPixmap | None:
+    """Ganzes Bild verkleinert (Seitenverhältnis bleibt), schon beim Lesen verkleinert; zwischengespeichert."""
+    p = Path(pfad)
+    try:
+        schl = (str(p), p.stat().st_mtime_ns, breite, hoehe, "v")
+    except OSError:
+        return None
+    if schl in _DAUMEN:
+        return _DAUMEN[schl]
+    r = QImageReader(str(p))
+    r.setAutoTransform(True)
+    g = r.size()
+    if g.isValid() and (g.width() > breite or g.height() > hoehe):
+        r.setScaledSize(g.scaled(breite, hoehe, Qt.KeepAspectRatio))
+    img = r.read()
+    if img.isNull():
+        return None
+    pm = QPixmap.fromImage(img)
+    _DAUMEN[schl] = pm
+    return pm
+
+
+def bildgroesse(pfad) -> tuple[int, int] | None:
+    g = QImageReader(str(pfad)).size()
+    return (g.width(), g.height()) if g.isValid() else None
+
+
+def hauptbild(anhaenge: list[dict]) -> dict | None:
+    """Das eine Bild, mit dem man sofort anfangen kann: das einzige Bild – oder genau eins heißt wie „referenz…“.
+
+    Bei mehreren gleichwertigen Bildern None (dann wählt Timo in der Galerie)."""
+    bilder = [a for a in anhaenge if a.get("art") == "bild"]
+    if len(bilder) == 1:
+        return bilder[0]
+    treffer = [a for a in bilder if HAUPTBILD.search(Path(a["datei"]).stem)]
+    return treffer[0] if len(treffer) == 1 else None
+
+
+def glb_bild(pfad, breite=300, hoehe=210, hintergrund="#1a1230") -> QImage | None:
+    """Kleine 3D-Vorschau einer GLB ohne GPU: Dreiecke schräg von vorn-oben, flach schattiert (Maler-Verfahren).
+
+    Läuft auch im Hintergrund-Thread (nur QImage/QPainter). Zwischengespeichert; None, wenn die Datei nicht lesbar ist."""
+    import numpy as np
+    p = Path(pfad)
+    try:
+        schl = (str(p), p.stat().st_mtime_ns, breite, hoehe)
+    except OSError:
+        return None
+    if schl in _GLB_BILD:
+        return _GLB_BILD[schl]
+    try:
+        from core.dienste.glb_geometrie import dreiecke_mit_farben
+        tris, cols = dreiecke_mit_farben(p)
+    except Exception:  # noqa: BLE001 – kaputte/fremde GLB: dann eben ohne Vorschau
+        return None
+    tris = tris[np.isfinite(tris).all(axis=(1, 2))]
+    if not len(tris):
+        return None
+    flaeche = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    if len(tris) > 60000:                                   # sehr große Modelle: die kleinsten Dreiecke weglassen
+        wahl = np.argsort(flaeche)[-60000:]
+        tris, flaeche = tris[wahl], flaeche[wahl]
+        cols = cols[wahl] if cols is not None else None
+    lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
+    v = tris - (lo + hi) / 2
+    gier, nick = np.radians(-35.0), np.radians(22.0)        # schräg von vorn rechts, leicht von oben (glTF: Y oben, vorn +Z)
+    ry = np.array([[np.cos(gier), 0, np.sin(gier)], [0, 1, 0], [-np.sin(gier), 0, np.cos(gier)]])
+    rx = np.array([[1, 0, 0], [0, np.cos(nick), -np.sin(nick)], [0, np.sin(nick), np.cos(nick)]])
+    v = v @ (rx @ ry).T
+    pl = v.reshape(-1, 3)
+    ausd = max(float(np.ptp(pl[:, 0])) / breite, float(np.ptp(pl[:, 1])) / hoehe, 1e-9)
+    skala = 0.84 / ausd
+    mitte = (pl[:, :2].min(0) + pl[:, :2].max(0)) / 2
+    n = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    licht = np.array([-0.35, 0.75, 0.55])
+    licht /= np.linalg.norm(licht)
+    hell = 0.30 + 0.70 * np.abs(n @ licht)
+    if cols is not None:
+        basis = np.clip(cols.mean(axis=1), 0, 1) ** (1 / 2.2)          # linear -> sRGB
+    else:
+        basis = np.tile(np.array([0.74, 0.70, 0.86]), (len(v), 1))
+    rgb = np.clip(basis * hell[:, None] * 255, 0, 255).astype(int)
+    reihe = np.argsort(v[:, :, 2].mean(axis=1))                         # hinten zuerst (Betrachter bei +Z)
+    f = 2                                                               # doppelt so groß zeichnen, dann glatt verkleinern
+    img = QImage(breite * f, hoehe * f, QImage.Format_ARGB32_Premultiplied)
+    img.fill(QColor(hintergrund))
+    xy = (v[:, :, :2] - mitte) * skala * f
+    xy[:, :, 1] *= -1
+    xy += np.array([breite * f / 2, hoehe * f / 2])
+    mal = QPainter(img)
+    mal.setRenderHint(QPainter.Antialiasing, False)
+    for i in reihe:
+        c = QColor(int(rgb[i, 0]), int(rgb[i, 1]), int(rgb[i, 2]))
+        mal.setPen(QPen(c, 1))
+        mal.setBrush(c)
+        a, b, cc = xy[i]
+        mal.drawPolygon(QPolygonF([QPointF(a[0], a[1]), QPointF(b[0], b[1]), QPointF(cc[0], cc[1])]))
+    mal.end()
+    img = img.scaled(breite, hoehe, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    _GLB_BILD[schl] = img
+    return img
 
 
 def _groesse(n: int) -> str:
@@ -211,3 +320,180 @@ def zeige(parent, pfad) -> AnhangDialog:
     d = AnhangDialog(parent, pfad)
     d.open()
     return d
+
+
+# ---------------------------------------------------------------------------------------------- große Galerie
+KACHEL_B, KACHEL_H = 400, 280          # so groß werden Vorschauen gelesen/gezeichnet (angezeigt: passend zur Breite)
+KACHEL_MIN, KACHEL_MAX = 250, 400      # Breite der Bildfläche – die Galerie füllt die Zeile damit gleichmäßig
+
+
+class _Bildflaeche(QLabel):
+    geklickt = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.geklickt.emit()
+        super().mouseReleaseEvent(e)
+
+
+class AnhangKachel(QFrame):
+    """Eine große Kachel: Vorschau (Bild oder gerenderte GLB), Name, Art/Größe und klare Knöpfe."""
+
+    def __init__(self, galerie: "AnhangGalerie", a: dict, uebernommen=False, haupt=False):
+        from app.ui.bausteine import knopf, label, zeile
+        super().__init__()
+        self.a = a
+        self.pfad = a["pfad"]
+        self.setProperty("rolle", "karte2")
+        self.setObjectName("anhang_kachel")
+        self._roh: QPixmap | None = None                 # Vorschau in voller Größe, wird passend verkleinert
+        self._breite = 0
+        l = QVBoxLayout(self)
+        l.setContentsMargins(12, 12, 12, 12)
+        l.setSpacing(6)
+        self.bild = _Bildflaeche()
+        self.bild.setObjectName("anhang_kachel_bild")
+        self.bild.setProperty("rolle", "kachelbild")
+        self.bild.setAlignment(Qt.AlignCenter)
+        self.bild.setCursor(Qt.PointingHandCursor)
+        self.bild.geklickt.connect(lambda: galerie.ansehen.emit(self.pfad))
+        l.addWidget(self.bild)
+        art_ = a["art"]
+        info = ART_TEXT.get(art_, "Datei") + " · " + _groesse(a.get("bytes", 0))
+        if art_ == "bild":
+            pm = vorschau(self.pfad, KACHEL_B, KACHEL_H)
+            if pm is not None:
+                self._roh = pm
+                g = bildgroesse(self.pfad)
+                if g:
+                    info += f" · {g[0]} × {g[1]} px"
+            else:
+                self.bild.setText("🖼️\nnicht lesbar")
+            self.bild.setToolTip("Klick: groß ansehen")
+        elif art_ == "3d":
+            self.bild.setText("🧊\n3D-Vorschau wird gezeichnet …")
+            self.bild.setToolTip("Klick: in 3D ansehen (drehen, zoomen)")
+        else:                                              # Text: die ersten Zeilen als kleine Leseprobe
+            self.bild.setText(SYMBOL.get(art_, "📎"))
+            if art_ == "text":
+                try:
+                    with open(self.pfad, encoding="utf-8", errors="replace") as fh:
+                        probe = [z.rstrip() for _, z in zip(range(14), fh)]
+                    self.bild.setText("\n".join(z[:70] for z in probe if z.strip())[:900] or "📄")
+                    self.bild.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                    self.bild.setProperty("probe", "true")
+                except OSError:
+                    pass
+            self.bild.setToolTip("Klick: lesen")
+        kopf = zeile(label(a["datei"], "fett"), "|")
+        self.name = kopf.layout().itemAt(0).widget()
+        self.name.setToolTip(a["datei"])
+        self.marke = label("✓ übernommen" if uebernommen else ("★ Hauptbild" if haupt else ""), "etikett", art="skript" if uebernommen else "ki")
+        self.marke.setVisible(uebernommen or haupt)
+        kopf.layout().addWidget(self.marke)
+        l.addWidget(kopf)
+        l.addWidget(label(info, "klein"))
+        self.knoepfe = {}
+        if art_ == "bild":
+            b1 = knopf("🖐  Damit arbeiten", "primaer", lambda: galerie.arbeiten.emit(self.pfad),
+                       ("Damit arbeiten", "Übernimmt das Bild als Quelle und öffnet es im Bildeditor: Zuschneiden, Markieren, Pinsel …",
+                        "", "Es wird eine Kopie in quellen/ (Lizenz „von Projekt geliefert“). Der Anhang selbst bleibt unverändert."))
+            b2 = knopf("🔍 Groß", klick=lambda: galerie.ansehen.emit(self.pfad), tip=("Groß ansehen", "Nur ansehen – nichts wird kopiert."))
+            b2.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            l.addWidget(zeile(b1, b2))
+            self.knoepfe = {"arbeiten": b1, "ansehen": b2}
+        elif art_ == "3d":
+            b1 = knopf("🧊  In 3D ansehen", None, lambda: galerie.ansehen.emit(self.pfad),
+                       ("In 3D ansehen", "Öffnet das Modell im 3D-Fenster. Nur ansehen – nichts wird kopiert."))
+            b2 = knopf("⬇  Als Vergleich übernehmen", None, lambda: galerie.vergleich.emit(self.pfad),
+                       ("Als Vergleich übernehmen", "Kopiert die GLB als Vergleich/Quelle (fremd_asset) ins Modell. Der Anhang bleibt unverändert."))
+            l.addWidget(b1)
+            l.addWidget(b2)
+            self.knoepfe = {"ansehen": b1, "vergleich": b2}
+        else:
+            b1 = knopf("📄  Lesen" if art_ == "text" else "Ansehen", None, lambda: galerie.ansehen.emit(self.pfad))
+            l.addWidget(b1)
+            self.knoepfe = {"ansehen": b1}
+
+        self.setze_breite(300)
+
+    def setze_breite(self, b: int):
+        """Breite der Bildfläche (Höhe 7:10); Vorschau und Name passen sich an."""
+        if b == self._breite:
+            return
+        self._breite = b
+        h = round(b * (0.7 if self.a["art"] in ("bild", "3d") else 0.42))
+        self.bild.setFixedSize(b, h)
+        self.setFixedWidth(b + 24)
+        if self._roh is not None:
+            self.bild.setPixmap(self._roh.scaled(QSize(b - 2, h - 2), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        rest = b - (self.marke.sizeHint().width() + 8 if not self.marke.isHidden() else 0)
+        self.name.setText(self.name.fontMetrics().elidedText(self.a["datei"], Qt.ElideMiddle, max(60, rest)))
+
+    def setze_3d(self, img: QImage | None):
+        if img is None:
+            self.bild.setText("🧊\nkeine Vorschau möglich")
+        else:
+            self._roh = QPixmap.fromImage(img)
+            b, self._breite = self._breite, 0
+            self.setze_breite(b)
+
+
+class AnhangGalerie(QWidget):
+    """Alle Anhänge eines Auftrags groß nebeneinander (bricht um). Signale: arbeiten, ansehen, vergleich (je Pfad)."""
+
+    arbeiten = Signal(str)
+    ansehen = Signal(str)
+    vergleich = Signal(str)
+
+    def __init__(self, parent=None):
+        from app.hintergrund import Hintergrund
+        from app.ui.deko import FlowLayout
+        super().__init__(parent)
+        self.setObjectName("anhang_galerie")
+        self._fluss = FlowLayout(self, 14)
+        self._fluss.setContentsMargins(0, 0, 0, 0)
+        self.kacheln: dict[str, AnhangKachel] = {}
+        self._schl = None
+        self.hg = Hintergrund(self)
+
+    def setze(self, anhaenge: list[dict], uebernommen: set[str] | None = None, haupt: str | None = None):
+        uebernommen = uebernommen or set()
+        schl = ([a["pfad"] for a in anhaenge], sorted(uebernommen), haupt)
+        if schl == self._schl:
+            return                                    # unverändert: nicht flackern, 3D-Vorschau nicht neu zeichnen
+        self._schl = schl
+        anhaenge = sorted(anhaenge, key=lambda a: ("bild", "3d", "text").index(a["art"]) if a["art"] in ("bild", "3d", "text") else 3)
+        while self._fluss.count():
+            it = self._fluss.takeAt(0)
+            if it.widget() is not None:
+                it.widget().deleteLater()
+        self.kacheln = {}
+        for a in anhaenge:
+            k = AnhangKachel(self, a, a["pfad"] in uebernommen, a["pfad"] == haupt)
+            self._fluss.addWidget(k)
+            self.kacheln[a["pfad"]] = k
+            k.setze_breite(self._kachel_breite())
+            if a["art"] == "3d":
+                self.hg.starte(glb_bild, a["pfad"], KACHEL_B, KACHEL_H,
+                               fertig=lambda ok, img, p=a["pfad"]: self._glb_fertig(p, img if ok else None))
+        self.updateGeometry()
+
+    def _kachel_breite(self, w: int | None = None) -> int:
+        """So breit, dass die Kacheln die Zeile gleichmäßig füllen (zwischen KACHEL_MIN und KACHEL_MAX)."""
+        w = (w if w is not None else self.width()) or 700
+        abst, rand = 14, 24
+        n = max(1, (w + abst) // (KACHEL_MIN + rand + abst))
+        b = (w - abst * (n - 1)) // n - rand
+        return int(max(KACHEL_MIN - 40, min(KACHEL_MAX, b)))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        b = self._kachel_breite(e.size().width())
+        for k in self.kacheln.values():
+            k.setze_breite(b)
+
+    def _glb_fertig(self, pfad, img):
+        k = self.kacheln.get(pfad)
+        if k is not None:
+            k.setze_3d(img)

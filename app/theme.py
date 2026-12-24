@@ -222,6 +222,11 @@ QSplitter::handle { background: %(line)s; }
 QLabel[rolle="fett"] { font-weight: 700; }
 QLabel[rolle="titel_gross"] { font-family: %(schrift_kopf)s; font-size: 36px; font-weight: 800; color: #ffffff; }
 QLabel[rolle="symbol_gross"] { font-size: 44px; border: 0; }
+QLabel[rolle="symbol_mittel"] { font-size: 22px; border: 0; }
+QFrame[rolle="ki_hinweis"] { background: rgba(0, 229, 255, 26); border: 1px solid %(cyan)s; %(r_karte2)s }
+QFrame[rolle="vorschau_leiste"] { background: rgba(255, 138, 42, 30); border: 1px solid %(accent)s; %(r_karte2)s }
+QLabel#anhang_kachel_bild { background: %(bild_dunkel)s; border: 1px solid %(line)s; border-radius: %(radius_klein)s; color: %(dim)s; font-size: 15px; }
+QLabel#anhang_kachel_bild[probe="true"] { font-family: %(schrift_mono)s; font-size: 11px; padding: 8px 10px; color: #b9b0dc; }
 QLabel[rolle="durchgestrichen"] { text-decoration: line-through; color: %(dim)s; }
 QLabel[rolle="bildflaeche"] { background: %(bild_dunkel)s; border: 1px solid %(line)s; border-radius: %(radius_klein)s; color: %(dim)s; }
 QLabel[rolle="kachelbild"] { background: %(bild_dunkel)s; border-radius: %(radius_klein)s; font-size: 30px; }

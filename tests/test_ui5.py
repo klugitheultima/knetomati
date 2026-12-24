@@ -69,9 +69,10 @@ def test_doppelklick_oeffnet_auftrag_in_der_werkstatt(fenster, ws):
     assert "Höhe 1,1 m" in wb.a_werte["masse"].text() and "1.800" in wb.a_werte["budget"].text()
     assert "Demoschild mit Griff" in wb.a_beschr.toPlainText()
     assert wb.anh.count() == 4 and wb.anh.isVisibleTo(wb)               # Anhänge als Kacheln
-    assert wb.mitte_stapel.currentIndex() == 1                           # „Noch keine Version“ statt leerer Fläche
-    assert wb.leer_titel.text() == "Noch keine Version"
-    assert wb.b_leer_ref.isEnabled() and [a.text() for a in wb.b_leer_ref.menu().actions()] == ["🖼  vorlage.png"]
+    # UI6: das einzige Bild steht gleich als Vorschau im Editor (noch nicht übernommen), die Galerie ist einen Klick entfernt
+    assert wb.mitte_stapel.currentIndex() == 0 and wb._vorschau == ad / "vorlage.png" and wb.canvas.hat_bild()
+    assert wb.vorschau_leiste.isVisibleTo(wb) and len(wb.galerie.kacheln) == 4
+    assert [a.text() for a in wb.b_leer_ref.menu().actions()] == ["🖼  vorlage.png"]
     assert wb.b_leer_glb.isEnabled() and wb.b_leer_frei.isEnabled()
     assert "bauen lassen" in wb.b_leer_frei.text()                       # Weg „Skript“
 
@@ -138,10 +139,13 @@ def test_leeres_modell_im_neuen_bereich_per_baum_anklickbar(fenster, ws):
         QTest.mouseClick(baum.viewport(), Qt.LeftButton, Qt.NoModifier, baum.visualItemRect(gefunden).center())
         assert warte(lambda: k.modell == ziel_m, 3)
         assert fenster.seiten["werkstatt"].currentWidget() is wb
-        assert wb.mitte_stapel.currentIndex() == 1 and wb.leer_titel.text() == "Noch keine Version"
         assert ziel_m in wb.a_ort.text().lower()                         # sichtbar, welches Modell offen ist
         assert (wb._auftrag is not None) == mit_auftrag
-        assert wb.b_leer_ref.isVisibleTo(wb) == mit_auftrag and wb.leer_ablage.isVisibleTo(wb)
+        if mit_auftrag:                                                  # UI6: einziges Anhangbild als Vorschau im Editor
+            assert wb.mitte_stapel.currentIndex() == 0 and wb.vorschau_leiste.isVisibleTo(wb)
+        else:
+            assert wb.mitte_stapel.currentIndex() == 1 and wb.leer_titel.text() == "Noch keine Version"
+            assert wb.leer_ablage.isVisibleTo(wb) and not wb.vorschau_leiste.isVisibleTo(wb)
 
 
 def test_referenzbild_uebernehmen_kopiert_und_wird_eingabe(fenster, ws):
@@ -151,9 +155,10 @@ def test_referenzbild_uebernehmen_kopiert_und_wird_eingabe(fenster, ws):
     av = _oeffne_auftraege(fenster, p)
     av.in_werkstatt_oeffnen(av._auftrag(aid))
     wb = fenster.seiten["werkstatt"].werkbank
-    assert warte(lambda: wb.mitte_stapel.currentIndex() == 1, 3)
-    wb.b_leer_ref.menu().actions()[0].trigger()
+    assert warte(lambda: wb._vorschau is not None, 3)
     md = projekte.modell_pfad(p, b, m)
+    assert not (md / "quellen" / "vorlage.png").exists()                 # nur ansehen kopiert nichts
+    wb.b_leer_ref.menu().actions()[0].trigger()
     assert (md / "quellen" / "vorlage.png").is_file()
     assert warte(lambda: wb.canvas.hat_bild(), 3) and wb.mitte_stapel.currentIndex() == 0
     assert json.loads((md / "modell.json").read_text(encoding="utf-8"))["eingabe"] == "vorlage.png"
@@ -175,7 +180,7 @@ def test_bestands_glb_als_vergleich_uebernehmen(fenster, ws):
     q = json.loads((md / "quellen" / "quellen.json").read_text(encoding="utf-8"))
     assert q[0]["datei"] == "bestand.glb" and q[0]["art"] == "fremd_asset"
     assert warte(lambda: wb.liste.count() == 1, 3)
-    assert wb.mitte_stapel.currentIndex() == 1                           # noch kein Bild: Leerzustand bleibt
+    assert wb._vorschau == ad / "vorlage.png" and not (md / "quellen" / "vorlage.png").exists()   # Bild bleibt nur Vorschau
 
 
 def test_freigeben_aus_der_werkstatt(fenster, ws):

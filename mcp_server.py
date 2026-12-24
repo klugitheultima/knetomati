@@ -24,6 +24,8 @@ Ablauf: projekte → projekt_baum(projekt) → auftrag_anlegen(projekt, titel, m
 modell_info zeigt Manifest und GLB-Daten (Dreiecke, Maße in Metern), lieferungen die fertig bereitgestellten Modelle.
 Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitung) → umsetzen → feedback_status(id, erledigt, antwort).
 360°-Fotos: rundum_ansehen(pfad) → Ansicht wählen (rundum_ansicht_ausschneiden) → rundum_als_quelle(projekt, bereich, modell, pfad, ansicht).
+Baust du einen Auftrag selbst (Weg „skript“), melde es mit auftrag_bearbeitung(projekt, auftrag_id, wer) – Timo sieht es
+in der Werkstatt; fertig=true trägt dich wieder aus.
 Nachtbetrieb: Arbeitest du länger (auch nachts), setze wach_halten(wer, bis) – sonst schaltet sich der Rechner aus, sobald
 die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird."""
 
@@ -182,6 +184,12 @@ TOOLS = [
               "bilder": {"type": "integer", "description": "Clip: Zahl der Bilder (Standard 24)"},
               "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"}},
              ["projekt", "bereich", "modell"]), True),
+    ("auftrag_bearbeitung", "Melden, dass diese KI-Sitzung gerade an einem Auftrag baut (Feld „bearbeitung“ = wer, seit, bis). "
+     "Timo sieht dann in der Werkstatt „Wird gerade von einer KI-Sitzung gebaut“. Ändert den Status nicht. "
+     "Mit fertig=true wieder austragen.",
+     _schema({"projekt": _S, "auftrag_id": _S, "wer": {"type": "string", "description": "Kurzer Name der Sitzung, z. B. „FZ6“"},
+              "bis": {"type": ["string", "number", "null"], "description": "ISO-Zeit oder Minuten; null = höchstens 12 h"},
+              "fertig": {"type": "boolean"}}, ["projekt", "auftrag_id"]), False),
     ("wach_halten", "Wach-Sperre setzen: „ich arbeite noch“ – der Nachtbetrieb schaltet den Rechner nicht aus, solange sie gilt. "
      "Gilt bis „bis“ (ISO-Zeit oder Minuten ab jetzt), ohne „bis“ höchstens 12 h, und nur solange diese KI-Sitzung "
      "(MCP-Server) läuft. Danach wach_freigeben(wer).",
@@ -339,6 +347,10 @@ def call_tool(name: str, args: dict) -> dict:
             return {"content": teile}
         if name == "feedback_status":
             return _text(feedback.status_setzen(a["id"], a["status"], a.get("antwort", "")))
+        if name == "auftrag_bearbeitung":
+            if a.get("fertig"):
+                return _text(auftraege.bearbeitung_beenden(a["projekt"], a["auftrag_id"]))
+            return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis")))
         if name in ("wach_halten", "wach_freigeben", "nachtbetrieb_status"):
             from core.dienste import nachtbetrieb
             if name == "wach_halten":           # pid dieses Servers: endet die KI-Sitzung, gilt die Sperre nicht mehr

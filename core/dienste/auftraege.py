@@ -344,3 +344,64 @@ def zum_modell(projekt_id: str, bereich_id: str, modell_id: str) -> dict | None:
         return None
     passend.sort(key=lambda a: (-_AKTIV.index(a.get("status")), a.get("erstellt", "")))
     return passend[-1]
+
+
+# ---- Wer arbeitet gerade daran? (KI-Sitzungen, die per Skript bauen) ---------------------------------------
+
+def bearbeitung_setzen(projekt_id: str, auftrag_id: str, wer: str, bis=None) -> dict:
+    """Optionales Feld „bearbeitung“ = {wer, seit, bis}: eine KI-Sitzung meldet „ich baue gerade an diesem Auftrag“.
+
+    ``bis``: ISO-Zeit, Minuten (Zahl) oder None (dann gilt es höchstens 12 h ab „seit“, wie bei Wach-Sperren).
+    Ändert den Status nicht – das bleibt Timos bzw. des Programms Sache."""
+    from datetime import timedelta
+    from core.dienste import nachtbetrieb as nb
+    if not str(wer or "").strip():
+        raise ValueError("„wer“ fehlt")
+    t = nb.jetzt()
+    if isinstance(bis, (int, float)) and not isinstance(bis, bool):
+        bis_t = t + timedelta(minutes=float(bis))
+    elif bis:
+        bis_t = nb._zeit(bis)
+        if bis_t is None:
+            raise ValueError(f"„bis“ ist keine ISO-Zeit: {bis}")
+    else:
+        bis_t = None
+    return aendern(projekt_id, auftrag_id,
+                   bearbeitung={"wer": str(wer).strip(), "seit": nb._iso(t), "bis": nb._iso(bis_t) if bis_t else None})
+
+
+def bearbeitung_beenden(projekt_id: str, auftrag_id: str) -> dict:
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    a.pop("bearbeitung", None)
+    return _speichern(p, a)
+
+
+_FERTIG = ("abnahme", "bereitgestellt", "verworfen")
+
+
+def ki_bearbeitung(auftrag: dict | None, sperren: list[dict] | None = None) -> dict:
+    """Arbeitet gerade eine KI-Sitzung an diesem Auftrag? Nur lesen, ohne Qt.
+
+    Rückgabe {"stufe": "auftrag" | "allgemein" | "", "wer": [...], "seit": ISO | None}:
+    * „auftrag“: genau dieser Auftrag wird gebaut – gültiges Feld „bearbeitung“, oder Status „in_arbeit“ beim Weg „skript“.
+    * „allgemein“: irgendeine KI-Sitzung hält gerade eine Wach-Sperre (werkstatt/wach/), ohne Zuordnung zum Auftrag.
+    * „“: nichts bekannt (oder der Auftrag ist schon fertig)."""
+    from core.dienste import nachtbetrieb as nb
+    leer = {"stufe": "", "wer": [], "seit": None}
+    if not auftrag or auftrag.get("status") in _FERTIG:
+        return leer
+    if sperren is None:
+        try:
+            sperren = nb.gueltige_sperren()
+        except OSError:
+            sperren = []
+    wer_sperren = [str(s.get("wer")) for s in sperren if s.get("wer")]
+    b = auftrag.get("bearbeitung")
+    if isinstance(b, dict) and b.get("wer") and nb.sperre_pruefen(b)[0]:
+        return {"stufe": "auftrag", "wer": [str(b["wer"])], "seit": b.get("seit")}
+    if auftrag.get("status") == "in_arbeit" and auftrag.get("weg") == "skript":
+        return {"stufe": "auftrag", "wer": wer_sperren, "seit": None}
+    if wer_sperren:
+        return {"stufe": "allgemein", "wer": wer_sperren, "seit": None}
+    return leer
