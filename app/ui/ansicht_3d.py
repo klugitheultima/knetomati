@@ -179,8 +179,11 @@ BEREICHE = (("modell", "1", "Modell & Prüfung", "Steckbrief der gezeigten Versi
 
 
 class Ansicht3DSeite(QWidget):
+    wunsch_gespeichert = Signal(dict)            # neuer Wunsch (Markierung) gespeichert – auch für Tests
+
     def __init__(self, fenster, kontext):
         super().__init__()
+        self._neu_ziel = "wuensche"               # wo der Wunsch gerade geschrieben wird: „wuensche“ oder „pruefstand“
         self.fenster, self.kontext = fenster, kontext
         self._ausstehend: dict[str, dict] = {}    # job_id -> Nachbearbeitung (neue Version fertigstellen)
         self._neu_punkt = None                    # (punkt, kamera) der noch unbenannten Markierung
@@ -265,10 +268,12 @@ class Ansicht3DSeite(QWidget):
                                  tip=("Versionen vergleichen", "Zeigt zwei Versionen nebeneinander. Drehen in einer Hälfte dreht die andere mit.",
                                       "", "Rechtsklick auf eine Version unten: „Mit … vergleichen“."))
         leiste.layout().addWidget(self.b_vergleich)
-        self.b_bewegung = knopf("🦾 Bewegung", "werkzeug", checkbar=True, klick=self._bewegung_knopf,
-                                tip=("Bewegung", "Gelenke analysieren: Drehpunkte, Achsen und Grenzbereiche im 3D, je Gelenk ein Regler, "
-                                     "Animationen abspielen und Durchdringungen finden.", "", "Öffnet daneben die Schublade „Bewegung“."))
-        leiste.layout().addWidget(self.b_bewegung)
+        self.b_pruefstand = knopf("🧪 Prüfstand", "werkzeug", checkbar=True, klick=self._bewegung_knopf,
+                                  tip=("Prüfstand", "Schadenszustände umschalten, Gelenke und Drehpunkte bewegen, Clips abspielen, "
+                                       "Durchdringungen finden – und direkt dort Wünsche hinterlassen, die Zustand und Stellung merken.",
+                                       "", "Öffnet daneben die Schublade „Prüfstand“."))
+        self.b_bewegung = self.b_pruefstand                 # (alter Name: die Bewegungs-Ansicht steckt im Prüfstand)
+        leiste.layout().addWidget(self.b_pruefstand)
         # Ansicht-Optionen: seltener gebraucht, darum in einem Menü
         self.b_optionen = knopf("👁 Ansicht ▾", "werkzeug", tip=("Ansicht-Optionen", "Maßstabsfigur, Kollisionskörper, RTS-Kamera, Bild speichern."))
         self.optionen_menue = QMenu(self)
@@ -430,12 +435,23 @@ class Ansicht3DSeite(QWidget):
         self.schublade.geschlossen.connect(self._platz_fuer_schublade)
         hl.addWidget(self.schublade)
         sm = {k: self.schublade.seite(k, nr, t, u) for k, nr, t, u in BEREICHE[:3]}
-        # Modus „Bewegung“: eigene Schublade (Gelenke, Clips, Durchdringung), 3D bleibt daneben
+        # 🧪 Prüfstand: eigene Schublade (Schadenszustände, Bewegung mit Gelenken/Clips/Durchdringung, Feedback), 3D daneben
         from app.ui.bewegung import BewegungPanel
+        from app.ui.pruefstand import PruefstandPanel
         self.bewegung = BewegungPanel(self.ansicht, getattr(fenster, "hg", None))
-        self.schublade.seite("bewegung", "B", "Bewegung", "Wie weit schwenkt, kippt, lenkt es? Regler stellen, Bereiche "
-                             "abfahren, Clips abspielen, Durchdringungen finden.").addWidget(self.bewegung)
+        self.pruefstand = PruefstandPanel(self.ansicht, self.bewegung, getattr(fenster, "hg", None))
+        self.schublade.seite("pruefstand", "🧪", "Prüfstand", "Hält es was aus, bewegt es sich richtig? Zustände umschalten, "
+                             "Gelenke stellen, Clips abspielen – und gleich Wünsche dalassen.").addWidget(self.pruefstand)
         self.schublade.geschlossen.connect(self._bewegung_ende)
+        self.pruefstand.wunsch_hier.connect(self._pruefstand_wunsch_hier)
+        self.pruefstand.wunsch_allgemein.connect(lambda: self.allgemeiner_wunsch(im_pruefstand=True))
+        self.pruefstand.wunsch_speichern.connect(lambda: (setattr(self, "_neu_ziel", "pruefstand"), self._marke_anlegen()))
+        self.pruefstand.wunsch_gewaehlt.connect(self._springe)
+        self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefstand_stand_pruefen())
+        self._ps_stand: str | None = None
+        self._ps_timer = QTimer(self)                      # Stand (Zustand, Gelenke, Clip) für Wunschtext und blasse Marken
+        self._ps_timer.setInterval(400)
+        self._ps_timer.timeout.connect(self._pruefstand_stand_pruefen)
 
         # --- rechts: vier große Kacheln; „Entscheiden“ hat die großen Knöpfe direkt dabei
         spalte = QWidget()
@@ -643,7 +659,7 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Kacheln & Schublade ----------
     def schublade_oeffnen(self, schluessel: str):
-        if schluessel != "bewegung":
+        if schluessel != "pruefstand":
             self._bewegung_ende()
         self.schublade.zeige(schluessel)
         self._schublade_breite()
@@ -662,25 +678,46 @@ class Ansicht3DSeite(QWidget):
     # ---------- Bewegung ----------
     def _bewegung_knopf(self, an: bool):
         if an:
-            self.bewegung_starten()
-        elif self.schublade.ist_offen("bewegung"):
+            self.pruefstand_starten()
+        elif self.schublade.ist_offen("pruefstand"):
             self.schublade.schliessen()
 
-    def bewegung_starten(self) -> bool:
-        """Öffnet die Schublade „Bewegung“ für die gezeigte Version (Vergleich wird dafür beendet)."""
+    def pruefstand_starten(self) -> bool:
+        """Öffnet die Schublade „Prüfstand“ für die gezeigte Version (Vergleich wird dafür beendet).
+
+        Warum hier: Der Prüfstand braucht die 3D-Bühne groß daneben (Zustände, Drehpunkte und Durchdringungen sieht man
+        nur dort) und gehört zur gezeigten Version – wie Markieren und Vergleichen in der Werkzeugleiste darüber."""
         if self._vgl_version is not None:
             self._vergleich_beenden()
         if self.stapel_3d.currentWidget() is not self.ansicht:
             self._eingabe_schliessen()
-        self.schublade_oeffnen("bewegung")
+        self.schublade_oeffnen("pruefstand")
         self.spalte.hide()                        # mehr Platz für die Bühne; die Kacheln kommen beim Schließen zurück
-        self.b_bewegung.setChecked(True)
+        self.b_pruefstand.setChecked(True)
         self._zustaende_sperren(True)             # die Schublade stellt Gelenke selbst – vorher zurück in die Ruhe
         vd = self.kontext.version_dir()
-        self.bewegung.aktivieren(vd / "modell.glb" if vd is not None else None)
+        self.pruefstand.aktivieren(vd / "modell.glb" if vd is not None else None)
+        self.pruefstand.wuensche_zeigen(self._marken)
+        self._ps_stand = None
+        self._pruefstand_stand_pruefen()
+        self._ps_timer.start()
         return True
 
+    bewegung_starten = pruefstand_starten          # (alter Name)
+
+    def pruefstand_offen(self) -> bool:
+        return bool(getattr(self, "pruefstand", None) is not None and self.pruefstand.aktiv)
+
     def _bewegung_ende(self):
+        if getattr(self, "pruefstand", None) is not None and self.pruefstand.aktiv:
+            self.pruefstand.deaktivieren()
+            self._ps_timer.stop()
+            if self._neu_punkt is not None or self._neu_allgemein:
+                self._neu_punkt = None
+                self._neu_allgemein = False
+            self.b_markieren.setChecked(False)
+            self._ps_stand = None
+            QTimer.singleShot(0, self._marken_senden)
         if getattr(self, "bewegung", None) is not None and self.bewegung.aktiv:
             self.bewegung.deaktivieren()
         if hasattr(self, "b_bewegung"):
@@ -739,8 +776,8 @@ class Ansicht3DSeite(QWidget):
             self._vergleich_beenden()
         if self.b_alle.isChecked() != (zustand == "baum"):
             self._baum_umschalten(zustand == "baum")
-        if zustand == "bewegung":
-            self.bewegung_starten()
+        if zustand in ("bewegung", "pruefstand"):
+            self.pruefstand_starten()
         elif zustand in self.kacheln:
             self.schublade_oeffnen(zustand)
         elif zustand.startswith("vergleich"):
@@ -921,7 +958,7 @@ class Ansicht3DSeite(QWidget):
             self.b_vergleich.setChecked(False)
             k.meldung.emit("Zum Vergleichen braucht dieses Modell mindestens zwei Versionen.")
             return False
-        if self.schublade.ist_offen("bewegung"):          # Vergleich und Bewegung schließen sich aus
+        if self.schublade.ist_offen("pruefstand"):        # Vergleich und Prüfstand schließen sich aus
             self.schublade.schliessen()
         if mit not in vs or mit == k.version:
             mit = self._partner(vs)
@@ -1128,8 +1165,11 @@ class Ansicht3DSeite(QWidget):
         self._geladen_fuer = (k.bereich, k.modell)
         self.ansicht.laden(vd / "modell.glb", vorschau[0] if vorschau else None, kamera_behalten=gleich)
         self._zustaende_laden(vd / "modell.glb", gleiches_modell=gleich)
-        if self.bewegung.aktiv:                  # Bewegung offen: Gelenke der neuen Version lesen
+        if self.bewegung.aktiv:                  # Prüfstand offen: Gelenke und Zustände der neuen Version lesen
             self.bewegung.laden(vd / "modell.glb", anwenden=False)
+        if self.pruefstand.aktiv:
+            self.pruefstand.laden(vd / "modell.glb", anwenden=False)
+            self.pruefstand.neu_box.hide()
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
         gi = kern.wert("glb.info", vd / "modell.glb", standard=None) if (vd / "modell.glb").is_file() else None
         zeilen = []
@@ -1487,19 +1527,26 @@ class Ansicht3DSeite(QWidget):
         if an:
             self.material.waehlen_aus()      # „Diese Fläche = …“ und „Markieren“ nie gleichzeitig
         self.ansicht.markier_modus(an)
+        if getattr(self, "pruefstand", None) is not None and self.pruefstand.b_hier.isChecked() != bool(an):
+            self.pruefstand.b_hier.setChecked(bool(an))
 
     def _markiert(self, punkt, kamera):
         self._neu_allgemein = False
         self._neu_punkt = (punkt, kamera)
         nr = len(self._marken) + 1
         self._marken_senden([{"nr": nr, "text": "(neu)", "punkt": punkt, "erledigt": False}])
+        if self.pruefstand_offen():                     # im Prüfstand: Wunsch gleich dort schreiben (Schublade bleibt)
+            self._pruefstand_box(f"Stelle {nr} gesetzt – schreib (oder diktiere), was sich hier ändern soll.")
+            return
+        self._neu_ziel = "wuensche"
         self.marke_hinweis.setText(f"Stelle {nr} gesetzt – schreib (oder diktiere) jetzt, was sich hier ändern soll.")
         self.neu_box.show()
         self.schublade_oeffnen("wuensche")
         self.neu_text.setFocus()
 
-    def allgemeiner_wunsch(self):
-        """Wunsch ohne Stelle: derselbe Wunschdialog (Text, Diktat, Arten), gespeichert ohne Punkt (allgemein: true)."""
+    def allgemeiner_wunsch(self, im_pruefstand: bool = False):
+        """Wunsch ohne Stelle: derselbe Wunschdialog (Text, Diktat, Arten), gespeichert ohne Punkt (allgemein: true).
+        ``im_pruefstand``: im Prüfstand schreiben (merkt Zustand und Stellung)."""
         if self.kontext.version_dir() is None:
             self._meld("Erst ein Modell mit Version wählen.", False)
             return
@@ -1508,6 +1555,10 @@ class Ansicht3DSeite(QWidget):
             self._marken_senden()
         self.b_markieren.setChecked(False)
         self._neu_allgemein = True
+        if im_pruefstand and self.pruefstand_offen():
+            self._pruefstand_box("💬 Allgemeiner Wunsch fürs ganze Modell – schreib (oder diktiere), was sich ändern soll.")
+            return
+        self._neu_ziel = "wuensche"
         self.marke_hinweis.setText("💬 Allgemeiner Wunsch fürs ganze Modell – schreib (oder diktiere), was sich ändern soll.")
         self.neu_box.show()
         self.schublade_oeffnen("wuensche")
@@ -1515,22 +1566,55 @@ class Ansicht3DSeite(QWidget):
 
     def _marke_anlegen(self):
         k = self.kontext
-        text = self.neu_text.text().strip()
+        ps = self._neu_ziel == "pruefstand" and self.pruefstand_offen()
+        feld, chips, box, hinweis = ((self.pruefstand.neu_text, self.pruefstand.neu_arten, self.pruefstand.neu_box,
+                                      self.pruefstand.neu_hinweis) if ps else
+                                     (self.neu_text, self.neu_arten, self.neu_box, self.marke_hinweis))
+        text = feld.text().strip()
         vd = k.version_dir()
         if vd is None:
             return
         if not text:
-            self.marke_hinweis.setText("Bitte schreib, was sich ändern soll.")
-            self.neu_box.show()
+            hinweis.setText("Bitte schreib, was sich ändern soll.")
+            box.show()
             return
         if self._neu_punkt is None and not self._neu_allgemein:
-            self.marke_hinweis.setText("Erst oben ⭕ Markieren einschalten und eine Stelle am Modell anklicken – "
-                                       "oder „💬 Allgemeiner Wunsch (ohne Stelle)“ wählen.")
-            self.neu_box.show()
+            hinweis.setText("Erst „⭕ Wunsch hier“ einschalten und eine Stelle am Modell anklicken – oder „💬 Allgemeiner "
+                            "Wunsch“ wählen." if ps else "Erst oben ⭕ Markieren einschalten und eine Stelle am Modell "
+                            "anklicken – oder „💬 Allgemeiner Wunsch (ohne Stelle)“ wählen.")
+            box.show()
             return
         punkt, kamera = self._neu_punkt if self._neu_punkt is not None else (None, None)
-        arten = self.neu_arten.arten()
-        ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera, arten=arten, pose=self.zustand_pose())
+        arten = chips.arten()
+        if not ps:
+            self._wunsch_ablegen(vd, text, punkt, kamera, arten, self.zustand_pose(), None, None)
+            return
+        # Prüfstand: Schadenszustand, Gelenkstellung bzw. Clip und Zeit, dazu ein Bildausschnitt der 3D-Ansicht
+        zustand, pose = self.pruefstand_stand()
+        name = f"wunsch_{__import__('time').strftime('%Y%m%d_%H%M%S')}_{len(self._marken) + 1}.png"
+        ziel = vd / "markierungen" / name
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        feld.clear()
+        chips.leeren()
+        box.hide()
+        fertig_schon = []
+
+        def ablegen(pfad=None):
+            if fertig_schon:
+                return
+            fertig_schon.append(1)
+            bild = f"markierungen/{name}" if pfad and Path(pfad).is_file() else None
+            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, zustand, bild)
+        self._marken_senden()                              # den „(neu)“-Marker nicht mit aufs Bild nehmen
+        if not self.ansicht.bild_speichern(ziel, ablegen):
+            ablegen(None)
+        else:
+            QTimer.singleShot(4000, lambda: ablegen(ziel if ziel.is_file() else None))   # falls die Antwort ausbleibt
+
+    def _wunsch_ablegen(self, vd, text, punkt, kamera, arten, pose, zustand, bild):
+        k = self.kontext
+        ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera, arten=arten, pose=pose,
+                          zustand=zustand, bild=bild)
         if not ok:
             k.meldung.emit("Markierung nicht gespeichert: " + str(w))
             return
@@ -1541,7 +1625,9 @@ class Ansicht3DSeite(QWidget):
         self._neu_allgemein = False
         self.neu_box.hide()
         self.b_markieren.setChecked(False)
-        self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+        if k.version_dir() == vd:
+            self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
+        self.wunsch_gespeichert.emit(w)
 
     def _wunschbild_aufnehmen(self, vd: Path, marke: dict):
         """Blick auf die Stelle beim Markieren als Bild merken (<version>/wunschbilder/m<nr>.png) – es geht beim
@@ -1578,7 +1664,14 @@ class Ansicht3DSeite(QWidget):
             t.setStyleSheet(f"font-size: {GROESSE['text']}px;")
             oben.addWidget(t, 1)
             f.layout().addLayout(oben)
-            if m.get("pose"):                                      # in welchem Zustand markiert wurde
+            aus_ps = bool(m.get("zustand")) or (m.get("pose") or {}).get("quelle") == "pruefstand"
+            if aus_ps:                                             # im Prüfstand: Schadenszustand, Stellung bzw. Clip und Zeit
+                zp = label("🧪 Prüfstand: " + (kern.wert("pruefstand.pose_text", m.get("pose"), m.get("zustand"), standard="")
+                                               or "intakt, Grundstellung") + (" · mit Bild" if m.get("bild") else ""),
+                           "dim", wort=True)
+                zp.setContentsMargins(34, 0, 0, 0)
+                f.layout().addWidget(zp)
+            elif m.get("pose"):                                    # in welchem Zustand markiert wurde
                 zp = label(f"◐ Zustand: {m['pose'].get('name', '?')}", "dim", wort=True)
                 zp.setContentsMargins(34, 0, 0, 0)
                 f.layout().addWidget(zp)
@@ -1605,23 +1698,73 @@ class Ansicht3DSeite(QWidget):
                       + (f" und stellt den Zustand „{m['pose'].get('name', '')}“ ein." if m.get("pose") else "."))
             f.mousePressEvent = lambda e, mm=m: self._springe(mm)
             self.wuensche.addWidget(f)
+        if getattr(self, "pruefstand", None) is not None:
+            self.pruefstand.wuensche_zeigen(self._marken)
         self._marken_senden()
         self._kacheln_aktualisieren()
 
     def _marken_senden(self, extra: list | None = None):
-        """Markierungen an die 3D-Ansicht; die aus einem anderen Zustand erscheinen blass (Klick stellt ihren Zustand ein)."""
-        jetzt = self.zustand_pose()
+        """Markierungen an die 3D-Ansicht; die aus einem anderen Zustand erscheinen blass (Klick stellt ihren Zustand ein).
+        Im Prüfstand zählen Schadenszustand und Stellung des Prüfstands."""
+        ps = self.pruefstand_offen()
+        z_jetzt, jetzt = self.pruefstand_stand() if ps else ("intakt", self.zustand_pose())
         out = []
         for m in self._marken:
             if not m.get("punkt"):                       # allgemeiner Wunsch: kein Marker am Modell
                 continue
             pose = m.get("pose")
+            andere = not kern.wert("zustaende.gleich", pose, jetzt, standard=True) or (m.get("zustand") or "intakt") != z_jetzt
+            name = kern.wert("pruefstand.pose_text", pose, m.get("zustand"), standard="") if (
+                m.get("zustand") or (pose or {}).get("quelle") == "pruefstand") else ((pose or {}).get("name", "") if pose else "")
             out.append({"nr": m["nr"], "text": m.get("text", ""), "punkt": m["punkt"], "erledigt": bool(m.get("erledigt")),
-                        "andere": not kern.wert("zustaende.gleich", pose, jetzt, standard=True),
-                        "pose_name": (pose or {}).get("name", "") if pose else ""})
+                        "andere": andere, "pose_name": name})
         self.ansicht.setze_markierungen(out + list(extra or []))
 
+    # ---------- Prüfstand: Wünsche mit Zustand und Stellung ----------
+    def pruefstand_stand(self) -> tuple[str, dict | None]:
+        """(Schadenszustand, Pose) im Prüfstand – das, was ein Wunsch von dort speichert."""
+        gel, clip = self.bewegung.stand()
+        return self.pruefstand.zustand, kern.wert("pruefstand.pose_aus_stand", gel, clip, standard=None)
+
+    def _pruefstand_stand_pruefen(self):
+        if not self.pruefstand_offen():
+            return
+        z, pose = self.pruefstand_stand()
+        t = kern.wert("pruefstand.pose_text", pose, z, standard="")
+        schluessel = f"{z}|{t}"
+        if schluessel != self._ps_stand:
+            self._ps_stand = schluessel
+            self.pruefstand.stand_zeigen(t or (f"Zustand {z}" if z != "intakt" else ""))
+            self._marken_senden([{"nr": len(self._marken) + 1, "text": "(neu)", "punkt": self._neu_punkt[0],
+                                  "erledigt": False}] if self._neu_punkt is not None else None)
+
+    def _pruefstand_wunsch_hier(self, an: bool):
+        if self.b_markieren.isChecked() != an:
+            self.b_markieren.setChecked(an)
+
+    def _pruefstand_box(self, hinweis: str):
+        self._neu_ziel = "pruefstand"
+        ps = self.pruefstand
+        ps.neu_hinweis.setText(hinweis)
+        ps.neu_box.show()
+        sc = self.schublade.scroll("pruefstand")
+        if sc is not None:
+            QTimer.singleShot(0, lambda: sc.ensureWidgetVisible(ps.neu_box, 0, 40))
+        ps.neu_text.setFocus()
+
     def _springe(self, m):
+        if m.get("zustand") or (m.get("pose") or {}).get("quelle") == "pruefstand" or self.pruefstand_offen():
+            # aus dem Prüfstand: genau diesen Zustand und diese Stellung wiederherstellen (Prüfstand öffnet sich dafür)
+            if not self.pruefstand_offen():
+                self.pruefstand_starten()
+            self.pruefstand.zustand_waehlen(m.get("zustand") or "intakt")
+            self.bewegung.pose_setzen(m.get("pose"))
+            kam = m.get("kamera") or {}
+            if kam.get("pos") and kam.get("ziel"):
+                self.ansicht.kamera_setzen(kam["pos"], kam["ziel"])
+            self._ps_stand = None
+            self._pruefstand_stand_pruefen()
+            return
         pose = m.get("pose")
         if not kern.wert("zustaende.gleich", pose, self.zustand_pose(), standard=True):
             z = kern.wert("zustaende.finden", self._zdaten, pose, standard=None)

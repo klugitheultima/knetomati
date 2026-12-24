@@ -1,0 +1,257 @@
+"""🧪 Prüfstand: Schadenszustände lesen und prüfen, Gelenke aus extras (yaw_/pitch_min_deg) und aus Clips, Wünsche mit
+Zustand, Pose und Bild – und in der Oberfläche: Zustände umschalten, Wunsch hier, Wiederherstellen, Durchdringung live.
+Neutrale Demo-GLBs aus tests/demo_glb.py."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tests import demo_glb
+
+
+# ---------------------------------------------------------------------------------------------------------------- Kern
+def test_schaden_lesen_demo(tmp_path):
+    from core.dienste import pruefstand
+    d = pruefstand.schaden_lesen(demo_glb.pruefstand(tmp_path / "modell.glb"))
+    assert [z["name"] for z in d["zustaende"]] == ["intakt", "beschaedigt", "platt", "zerbrochen"]
+    assert d["objekte"] == [{"name": "Kiste", "zustaende": ["intakt", "beschaedigt", "platt", "zerbrochen"]}]
+    assert d["beilage"] and d["quelle"] in ("eigen", "werkzeug")
+    z = {e["name"]: e for e in d["zustaende"]}
+    # Dreiecke: ganzes sichtbares Modell (Budget je sichtbarem Zustand) – Kiste 12, Sockel 12, Rohr 12, Klappe 12
+    assert z["intakt"]["dreiecke"]["lod0"] == 48 and z["zerbrochen"]["dreiecke"]["lod0"] == 72
+    # Höhe und Grundfläche: nur das Objekt mit Zuständen
+    assert z["intakt"]["hoehe_max"] == pytest.approx(1.0) and z["beschaedigt"]["hoehe_max"] == pytest.approx(0.85)
+    assert z["platt"]["hoehe_max"] == pytest.approx(0.2) and z["intakt"]["unterkante"] == pytest.approx(0.0)
+    texte = " | ".join(p["text"] for p in z["platt"]["pruefung"])
+    assert "Grundfläche größer als intakt" in texte                      # Hinweis, kein Fehler
+    assert z["platt"]["ok"] is True
+    br = z["zerbrochen"]["bruchstuecke"]
+    assert [b["name"] for b in br] == ["Bruch_01", "Bruch_02", "Bruch_03"]
+    assert sum(b["masse_anteil"] for b in br) == pytest.approx(1.0)
+    assert any(p["ok"] is True and "durchdringen sich nicht" in p["text"] for p in z["zerbrochen"]["pruefung"])
+    assert z["zerbrochen"]["kollision"][0]["drehung_y"] == pytest.approx(0.3)
+    assert pruefstand.kollision_welt({"mitte": [1, 2, 3], "groesse": [1, -1, 1]}) == \
+        {"mitte": [1.0, 2.0, 3.0], "groesse": [1.0, 1.0, 1.0], "drehung_y": 0.0}
+    assert pruefstand.kollision_welt({"mitte": [1, 2]}) is None
+
+
+def test_schaden_pruefungen_melden_fehler(tmp_path):
+    from core.dienste import glb_geometrie as gg, pruefstand, zustaende
+    g = demo_glb.pruefstand(tmp_path / "modell.glb", beilage=False)
+    j, b = gg._chunks(g)
+    j["nodes"][1].pop("extensions")                        # „beschädigt“ ist nicht ausgeblendet
+    j["nodes"][2]["translation"] = [-2, 0.3, 0]            # „platt“ schwebt 30 cm
+    j["nodes"][6]["extras"]["masse_anteil"] = 0.5          # Masseanteile zusammen 1,3
+    j["nodes"][5]["translation"] = [0.4, 0.1, 0.25]        # Bruch_02 steckt in Bruch_01
+    zustaende._glb_schreiben(g, j, b)
+    z = {e["name"]: e for e in pruefstand.schaden_lesen(g)["zustaende"]}
+    assert not z["beschaedigt"]["ok"] and any("nicht über KHR_node_visibility" in p["text"] for p in z["beschaedigt"]["pruefung"])
+    assert not z["platt"]["ok"] and any("schwebt 30,0 cm" in p["text"] for p in z["platt"]["pruefung"])
+    texte = [p["text"] for p in z["zerbrochen"]["pruefung"] if p["ok"] is False]
+    assert any("1,30" in t for t in texte) and any("Bruch_01 ↔ Bruch_02" in t for t in texte)
+    assert any("fehlt in beilagen/zustaende.json" in p["text"] for p in z["platt"]["pruefung"])
+
+
+def test_modell_ohne_zustaende(tmp_path):
+    from core.dienste import pruefstand
+    d = pruefstand.schaden_lesen(demo_glb.fahrzeug(tmp_path / "f.glb"))
+    assert d["zustaende"] == [] and d["objekte"] == []
+
+
+def test_gelenke_aus_extras_und_clips(tmp_path):
+    from core.dienste import gelenke
+    g = demo_glb.pruefstand(tmp_path / "modell.glb")
+    gl = {x["name"]: x for x in gelenke.lesen(g)["gelenke"]}
+    assert set(gl) == {"Sockel", "Pitch", "Klappe"}
+    s, p, k = gl["Sockel"], gl["Pitch"], gl["Klappe"]
+    assert s["achse_text"] == "Y" and s["grenzen"] == [-120.0, 120.0] and s["grenzen_quelle"] == "extras"
+    assert p["achse_text"] == "X" and p["grenzen"] == [-10.0, 45.0] and p["eltern_gelenk"] == "Sockel"
+    assert p["punkt"] == pytest.approx([1.5, 0.7, 0.0])
+    # Klappe: nur im Clip „Oeffnen“ bewegt (−80° um X) → Gelenk mit Achse und Bereich aus dem Clip
+    assert k["quelle"] == "clip" and k["grenzen_quelle"] == "clip" and k["clips"] == ["Oeffnen"]
+    assert abs(k["achse"][0]) == pytest.approx(1.0) and k["grenzen"][0] == 0.0 and k["grenzen"][1] == pytest.approx(80.0)
+    assert gelenke.lesen(g, aus_clips=False)["gelenke"][-1]["name"] != "Klappe"
+    # Durchdringung: das Rohr schneidet beim Senken den Sockel
+    r = gelenke.gelenk_pruefen(g, "Pitch", schritt=5)
+    assert not r["frei"] and -10.0 in r["beruehrt_bei"]
+    # Grenzen aus dem Clip halten die Klappe im erlaubten Bereich
+    assert gelenke.gelenk_pruefen(g, "Klappe", schritt=10)["von"] == 0.0
+    from app.ui.bewegung import bereich_text
+    assert bereich_text(k).endswith("(aus den Clips abgeleitet)") and bereich_text(s).endswith("(aus extras)")
+
+
+def test_markierung_mit_zustand_pose_und_bild(tmp_path):
+    from core.dienste import pruefstand, versionen
+    from app.ui import entscheidung
+    pose = pruefstand.pose_aus_stand({"Sockel": 45.0, "Pitch": 0.0}, None)
+    assert pose == {"art": "gelenke", "gelenke": {"Sockel": 45.0}, "quelle": "pruefstand", "name": "Prüfstand: Sockel +45,0°"}
+    clip = pruefstand.pose_aus_stand({"Sockel": 45.0}, {"name": "Oeffnen", "zeit": 0.5})
+    assert clip["art"] == "clip" and clip["zeit"] == 0.5 and "gelenke" not in clip
+    assert pruefstand.pose_aus_stand({}, None) is None
+    w = versionen.markierung_hinzu(tmp_path, "Delle tiefer", [0, 1, 0], {"pos": [1, 1, 1], "ziel": [0, 0, 0]},
+                                   pose=pose, zustand="platt", bild="markierungen/wunsch_1.png")
+    assert w["zustand"] == "platt" and w["pose"]["quelle"] == "pruefstand" and w["bild"] == "markierungen/wunsch_1.png"
+    a = versionen.markierung_hinzu(tmp_path, "Klappe hakt", None, None, pose=clip)
+    assert a["allgemein"] and "zustand" not in a and a["pose"]["clip"] == "Oeffnen"
+    assert "zustand" not in versionen.markierung_hinzu(tmp_path, "intakt", None, zustand="intakt")
+    # Nachbessern: der Text sagt, in welchem Zustand und welcher Stellung der Wunsch entstand
+    t = entscheidung.wunsch_text(tmp_path, "")
+    assert "1) (im Prüfstand: Zustand platt · Sockel +45,0°) Delle tiefer" in t
+    assert "2) (allgemein, ohne Stelle) (im Prüfstand: Clip Oeffnen bei 0,50 s) Klappe hakt" in t
+    alt = [{"nr": 1, "text": "x", "punkt": [0, 0, 0], "pose": {"name": "Ausgefahren", "clip": "aus", "stelle": "ende"}}]
+    assert entscheidung.wunsch_text(None, "", alt) == "1) (im Zustand Ausgefahren) x"
+
+
+# ---------------------------------------------------------------------------------------------------------- Oberfläche
+def _fenster(tmp_path, glb_fabrik, name="Kiste"):
+    from tests.test_gui import FakeWarteschlange
+    from app.hauptfenster import Hauptfenster
+    from core.dienste import projekte
+    p = projekte.anlegen("Demo", "godot")["id"]
+    b = projekte.bereich_anlegen(p, "Teile")
+    m = projekte.modell_anlegen(p, b, name)
+    n, vd = projekte.neue_version(p, b, m)
+    glb_fabrik(vd / "modell.glb")
+    f = Hauptfenster(warteschlange_fabrik=FakeWarteschlange, autostart=False)
+    f.resize(1700, 1000)
+    f.show()
+    k = f.kontext
+    f.aktualisiere_projektliste()
+    k.setze_projekt(p)
+    k.aktualisieren()
+    k.waehle(b, m, n)
+    f.zeige("ansicht")
+    return f, vd
+
+
+def _js(a3, code):
+    from tests.test_gui import warte
+    r = []
+    a3.js_wert(code, r.append)
+    warte(lambda: r, 5)
+    return json.loads(r[0]) if r and isinstance(r[0], str) else (r[0] if r else None)
+
+
+def test_pruefstand_zustaende_wunsch_und_wiederherstellen(tmp_path):
+    from tests.test_gui import warte
+    from core.dienste import versionen
+    f, vd = _fenster(tmp_path, demo_glb.pruefstand)
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps, bw = s.ansicht, s.pruefstand, s.bewegung
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15) and geladen[-1] == 48
+        assert s.b_pruefstand.text() == "🧪 Prüfstand"
+        s.pruefstand_starten()
+        assert s.schublade.ist_offen("pruefstand") and ps.aktiv and bw.aktiv and s.spalte.isHidden()
+        assert list(ps._chips) == ["intakt", "beschaedigt", "platt", "zerbrochen"]
+        assert set(bw.karten) == {"Sockel", "Pitch", "Klappe"}
+        assert warte(lambda: (_js(a3, "JSON.stringify(viewer.schadenInfo())") or {}).get("objekte") == 1, 5)
+        # Zustand umschalten: Knoten werden umgeblendet, Dreiecke im Viewer passen zur Prüfung
+        ps.zustand_waehlen("platt")
+        info = _js(a3, "JSON.stringify(viewer.schadenInfo())")
+        assert info["sichtbar"] == ["Kiste_platt"] and info["dreiecke"] == ps.eintrag("platt")["dreiecke"]["lod0"]
+        assert "Grundfläche größer" in " ".join(p["text"] for p in ps.eintrag()["pruefung"])
+        assert "Höhe 0,20 m" in ps.kennzahl.text()
+        ps.s_boxen.setChecked(True)
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["boxen"] == 1, 3)
+        ps.zustand_waehlen("zerbrochen")
+        ps.s_bruch.setChecked(True)
+        info = _js(a3, "JSON.stringify(viewer.schadenInfo())")
+        assert info["sichtbar"] == ["Kiste_zerbrochen"] and info["bruchFarbig"] and info["dreiecke"] == 72
+        # Gelenk stellen, Zustand „platt“, dann „Wunsch hier“: Klick aufs Modell (hier direkt) und Text speichern
+        ps.zustand_waehlen("platt")
+        bw.setze("Sockel", 45.0)
+        ps.b_hier.click()
+        assert s.b_markieren.isChecked()
+        s._markiert([-1.5, 0.2, 0.5], {"pos": [3, 2, 4], "ziel": [0, 0.5, 0]})
+        assert ps.neu_box.isVisibleTo(ps) and s.schublade.ist_offen("pruefstand")
+        warte(sek=0.6)
+        assert "Zustand platt" in ps.stand_text.text() and "Sockel +45" in ps.stand_text.text()
+        gespeichert = []
+        s.wunsch_gespeichert.connect(gespeichert.append)
+        ps.neu_text.setText("Delle tiefer machen")
+        ps.b_speichern.click()
+        assert warte(lambda: gespeichert, 8)
+        w = gespeichert[0]
+        assert w["zustand"] == "platt" and w["pose"]["gelenke"] == {"Sockel": 45.0} and w["pose"]["quelle"] == "pruefstand"
+        assert w["punkt"] == [-1.5, 0.2, 0.5] and w["kamera"]["pos"] == [3, 2, 4]
+        assert w.get("bild") and (vd / w["bild"]).is_file() and (vd / w["bild"]).stat().st_size > 1000
+        assert not s.b_markieren.isChecked() and not ps.b_hier.isChecked()
+        assert versionen.markierungen_lesen(vd)[0]["zustand"] == "platt"
+        assert ps.wunsch_liste.count() == 1 and ps.wunsch_leer.isHidden()
+        # Clip an einer Stelle, dann allgemeiner Wunsch (ohne Stelle)
+        bw.clip_wahl.setCurrentIndex(bw.clip_wahl.findData("Oeffnen"))
+        bw._clip_play(neu=True)
+        a3.clip_zeit(0.5)
+        assert warte(lambda: bw.clip_jetzt.get("name") == "Oeffnen" and abs(bw.clip_jetzt["zeit"] - 0.5) < 1e-3, 5)
+        ps.zustand_waehlen("intakt")
+        ps.b_allgemein.click()
+        ps.neu_text.setText("Klappe öffnet zu weit")
+        gespeichert.clear()
+        ps.b_speichern.click()
+        assert warte(lambda: gespeichert, 8)
+        w2 = gespeichert[0]
+        assert w2["allgemein"] and "zustand" not in w2 and w2["pose"]["art"] == "clip" and w2["pose"]["zeit"] == pytest.approx(0.5)
+        # Wiederherstellen: anderer Stand, dann Klick auf Wunsch 1 → platt, Sockel 45°, Kamera
+        bw._clip_stopp()
+        bw.grundstellung()
+        ps.zustand_waehlen("zerbrochen")
+        s._springe(versionen.markierungen_lesen(vd)[0])
+        assert ps.zustand == "platt" and bw.karten["Sockel"].wert_jetzt() == pytest.approx(45.0)
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["sichtbar"] == ["Kiste_platt"], 3)
+        assert _js(a3, "JSON.stringify(viewer.bewegungInfo())")["werte"]["Sockel"] == pytest.approx(45.0)
+        kam = _js(a3, "JSON.stringify(viewer.kameraInfo())")
+        assert kam["pos"] == pytest.approx([3, 2, 4], abs=1e-3)
+        # … und Wunsch 2: intakt, Clip „Oeffnen“ angehalten bei 0,5 s
+        s._springe(versionen.markierungen_lesen(vd)[1])
+        assert ps.zustand == "intakt"
+        assert warte(lambda: abs((_js(a3, "JSON.stringify(viewer.clipInfo())") or {}).get("zeit", -1) - 0.5) < 1e-3, 3)
+        assert not _js(a3, "JSON.stringify(viewer.clipInfo())")["laeuft"]
+        # Schließen: Prüfstand aus, im Viewer wieder intakt; Klick auf den Wunsch öffnet den Prüfstand wieder
+        s.schublade.schliessen()
+        assert not ps.aktiv and not s.spalte.isHidden() and not s.b_pruefstand.isChecked()
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["sichtbar"] == ["Kiste"], 3)
+        s._springe(versionen.markierungen_lesen(vd)[0])
+        assert s.schublade.ist_offen("pruefstand") and ps.zustand == "platt"
+        assert warte(lambda: _js(a3, "JSON.stringify(viewer.schadenInfo())")["sichtbar"] == ["Kiste_platt"], 3)
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)
+
+
+def test_pruefstand_durchdringung_live_im_clip(tmp_path):
+    from tests.test_gui import warte
+    f, _vd = _fenster(tmp_path, demo_glb.fahrzeug, "Fahrzeug")
+    try:
+        s = f.seiten["ansicht"]
+        a3, ps, bw = s.ansicht, s.pruefstand, s.bewegung
+        assert warte(lambda: a3.hat_webgl() is not None, 15)
+        if not a3.hat_webgl():
+            pytest.skip("WebGL nicht verfügbar")
+        geladen = []
+        a3.geladen.connect(geladen.append)
+        s.neu()
+        assert warte(lambda: geladen, 15)
+        s.pruefstand_starten()
+        assert not ps._chips and "keine Schadenszustände" in ps.schaden_leer.text()
+        bw.clip_wahl.setCurrentIndex(bw.clip_wahl.findData("Senken"))
+        bw._clip_play(neu=True)
+        assert warte(lambda: bw._live.get("Senken"), 30)
+        a3.clip_zeit(1.0)                                     # Ende: Rohr ganz gesenkt, schneidet die Wanne
+        assert warte(lambda: "Wanne" in (_js(a3, "JSON.stringify(viewer.bewegungInfo())") or {}).get("rot", []), 5)
+        assert "schneidet" in bw.live_text.text() and "Wanne" in bw.live_text.text()
+        a3.clip_zeit(0.0)                                     # Anfang: frei, rot verschwindet
+        assert warte(lambda: not (_js(a3, "JSON.stringify(viewer.bewegungInfo())") or {}).get("rot"), 5)
+        assert "frei" in bw.live_text.text()
+    finally:
+        f.close()
+        f.deleteLater()
+        warte(sek=0.2)

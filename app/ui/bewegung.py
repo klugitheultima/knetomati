@@ -42,7 +42,8 @@ def bereich_text(g: dict) -> str:
     gr = g.get("grenzen")
     if not gr:
         return "frei drehbar (keine Grenzen)" if g["art"] != "schiene" else "Schiene ohne Grenzen"
-    return f"{wert_text(g, gr[0])} … {wert_text(g, gr[1])}"
+    herkunft = {"clip": " (aus den Clips abgeleitet)", "extras": " (aus extras)"}.get(g.get("grenzen_quelle") or "", "")
+    return f"{wert_text(g, gr[0])} … {wert_text(g, gr[1])}{herkunft}"
 
 
 def beschreibung(g: dict) -> str:
@@ -232,6 +233,9 @@ class BewegungPanel(QWidget):
         self.ergebnisse: list[dict] = []
         self._pruefung_laeuft = 0
         self._clip_dauer = 0.0
+        self.clip_jetzt: dict = {"name": "", "zeit": 0.0, "dauer": 0.0, "laeuft": False}
+        self._live: dict[str, dict | None] = {}        # Clip → Ergebnis von clip_pruefen (None = läuft gerade)
+        self._live_rot: tuple | None = None
         l = QVBoxLayout(self)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(14)
@@ -302,6 +306,17 @@ class BewegungPanel(QWidget):
         karte(self.tempo, "Tempo", "Abspielgeschwindigkeit des Clips.")
         zt.addWidget(self.tempo)
         self.a_clips.add(zt)
+        zlv = QHBoxLayout()
+        zlv.setSpacing(8)
+        self.s_live = Schalter("Durchdringung live")
+        self.s_live.setChecked(True)
+        self.s_live.toggled.connect(self._live_umgeschaltet)
+        karte(self.s_live, "Durchdringung live", "Prüft den gespielten Clip einmal im Hintergrund (wie „Gewählten Clip“) und "
+              "färbt beim Abspielen und Ziehen der Zeitleiste die Teile rot, die sich zum aktuellen Zeitpunkt schneiden.")
+        zlv.addWidget(self.s_live)
+        self.live_text = label("", "klein", wort=True)
+        zlv.addWidget(self.live_text, 1)
+        self.a_clips.add(zlv)
         l.addWidget(self.a_clips)
 
         # 3 Durchdringung
@@ -372,6 +387,8 @@ class BewegungPanel(QWidget):
             self.info = info if ok else {"gelenke": [], "clips": [], "figur": False, "fehler": info}
             self.ergebnisse = []
             self.gewaehlt = None
+            self._live = {}
+            self._live_rot = None
             self._aufbauen()
         if self.aktiv and anwenden:
             self._an_viewer()
@@ -511,10 +528,12 @@ class BewegungPanel(QWidget):
         self.ansicht.clip_tempo(self.tempo.currentData())
         self.ansicht.clip_spielen(name)
         self._setze_play(True)
+        self._live_starten(name)
 
     def _clip_stopp(self):
         self.ansicht.clip_stopp()
         self._setze_play(False)
+        self._live_aus()
 
     def _setze_play(self, laeuft: bool):
         self.b_play.setProperty("laeuft", laeuft)
@@ -527,6 +546,9 @@ class BewegungPanel(QWidget):
     def _clip_stand(self, st: dict):
         self._clip_dauer = float(st.get("dauer") or 0)
         z = float(st.get("zeit") or 0)
+        self.clip_jetzt = {"name": st.get("name") or "", "zeit": z, "dauer": self._clip_dauer, "laeuft": bool(st.get("laeuft"))}
+        if self.aktiv:
+            self._live_zeigen()
         self.zeit.setText(f"{z:.2f} / {self._clip_dauer:.2f} s".replace(".", ","))
         if not self.zeitleiste.isSliderDown():
             self.zeitleiste.blockSignals(True)
@@ -638,3 +660,115 @@ class BewegungPanel(QWidget):
         namen = sorted({b["teil"] for b in betroffen} | {b["gegen"] for b in betroffen if b.get("gegen")})
         punkte = [b["punkt"] for b in betroffen if b.get("punkt")]
         self.ansicht.teile_markieren(namen, punkte)
+
+    # ---------- Durchdringung live im Clip (Prüfstand) ----------
+    def _live_umgeschaltet(self, an: bool):
+        if an and self.clip_jetzt.get("name"):
+            self._live_starten(self.clip_jetzt["name"])
+            self._live_zeigen()
+        elif not an:
+            self._live_aus()
+
+    def _live_starten(self, name: str, fertig=None):
+        """clip_pruefen für den gespielten Clip einmal im Hintergrund (Ergebnis je Clip gemerkt)."""
+        if not self.s_live.isChecked() or not name or self.glb is None or self.info.get("figur"):
+            return False
+        if name in self._live:
+            if fertig and self._live[name] is not None:
+                fertig(self._live[name])
+            return True
+        self._live[name] = None
+        glb, luft = self.glb, self.luft.value() / 100.0
+        self.live_text.setText("prüft den Clip …")
+
+        def lauf():
+            from core.dienste import gelenke
+            return gelenke.clip_pruefen(glb, name, 24, luft)
+
+        def zurueck(ok, erg):
+            if glb != self.glb:
+                return
+            self._live[name] = erg if ok else {"fehler": str(erg), "bilder": []}
+            self._live_zeigen()
+            if fertig:
+                fertig(self._live[name])
+        self.hg.starte(lauf, fertig=zurueck)
+        return True
+
+    def live_bild(self, name: str, zeit: float) -> dict | None:
+        """Bild aus der Clip-Prüfung, das dem Zeitpunkt am nächsten liegt (oder None)."""
+        erg = self._live.get(name)
+        if not erg or not erg.get("bilder"):
+            return None
+        return min(erg["bilder"], key=lambda b: abs(float(b.get("zeit_s") or 0) - float(zeit)))
+
+    def _live_zeigen(self):
+        name = self.clip_jetzt.get("name")
+        if not self.s_live.isChecked() or not name:
+            return
+        erg = self._live.get(name)
+        if erg is None:
+            return
+        if erg.get("fehler"):
+            self.live_text.setText("Prüfung nicht möglich: " + erg["fehler"])
+            return
+        b = self.live_bild(name, self.clip_jetzt.get("zeit", 0.0))
+        if b is None:
+            return
+        luft = float(erg.get("luft_m") or 0)
+        zeit = f"{float(b['zeit_s']):.2f} s".replace(".", ",")
+        knapp = b.get("abstand_m") is not None and b["abstand_m"] < luft
+        if b.get("schnitt") or knapp:
+            partner = sorted({x["teil"] for x in erg.get("betroffen", []) if x.get("gegen") == b.get("teil")})
+            namen = sorted({b["teil"]} | set(partner)) if b.get("teil") else partner
+            text = (f"bei {zeit}: {b.get('teil') or '?'} " + ("schneidet " if b.get("schnitt") else "zu knapp an ")
+                    + (", ".join(partner) or "ein anderes Teil"))
+            self.live_text.setText(text)
+            self.live_text.setStyleSheet(f"color: {FARBEN['bad'] if b.get('schnitt') else FARBEN['warn']};")
+            stand = (tuple(namen), tuple(b.get("punkt") or ()))
+            if stand != self._live_rot:
+                self._live_rot = stand
+                self.ansicht.teile_markieren(namen, [b["punkt"]] if b.get("punkt") else [])
+        else:
+            frei = "frei" if b.get("abstand_m") is None else f"frei, {_cm(b['abstand_m'])} Luft"
+            self.live_text.setText(f"bei {zeit}: {frei}")
+            self.live_text.setStyleSheet(f"color: {FARBEN['ok']};")
+            if self._live_rot:
+                self._live_rot = None
+                self.ansicht.teile_markieren([], [])
+
+    def _live_aus(self):
+        self.live_text.setText("")
+        if self._live_rot:
+            self._live_rot = None
+            self.ansicht.teile_markieren([], [])
+
+    # ---------- Stand für Wünsche (Prüfstand) ----------
+    def stand(self) -> tuple[dict[str, float], dict | None]:
+        """(Gelenkstellungen, Clip {name, zeit} oder None) – was ein Wunsch aus dem Prüfstand speichert."""
+        clip = dict(self.clip_jetzt) if self.clip_jetzt.get("name") else None
+        return ({} if clip else self.stellung()), clip
+
+    def pose_setzen(self, pose: dict | None):
+        """Gespeicherte Pose wiederherstellen: Clip an der Stelle (angehalten) oder Gelenkstellungen."""
+        pose = pose or {}
+        if pose.get("art") == "clip" and pose.get("clip"):
+            i = self.clip_wahl.findData(pose["clip"])
+            if i >= 0:
+                self.clip_wahl.setCurrentIndex(i)
+            dauer = next((c["dauer_s"] for c in self.info.get("clips", []) if c["name"] == pose["clip"]), 0.0)
+            t = {"ende": dauer, "mitte": dauer / 2, "anfang": 0.0}.get(pose.get("stelle"), float(pose.get("zeit") or 0))
+            for k in self.karten.values():
+                k.setze_wert(0.0)
+            self.ansicht.clip_spielen(pose["clip"])
+            self.ansicht.clip_zeit(t)
+            self.clip_jetzt = {"name": pose["clip"], "zeit": t, "dauer": dauer, "laeuft": False}
+            self._setze_play(False)
+            self._live_starten(pose["clip"])
+            return
+        if self.clip_jetzt.get("name"):
+            self._clip_stopp()
+            self.clip_jetzt = {"name": "", "zeit": 0.0, "dauer": 0.0, "laeuft": False}
+        self.grundstellung()
+        for n, w in (pose.get("gelenke") or {}).items():
+            self.setze(n, float(w))

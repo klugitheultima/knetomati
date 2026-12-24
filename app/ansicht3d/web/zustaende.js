@@ -3,6 +3,7 @@
 // null heißt Ruhe (Stellung aus der Datei). Welche Zustände es gibt, ermittelt Python (core/dienste/zustaende.py).
 // Der Zustand gilt für beide Seiten im Vergleich (Seite „a“ = gezeigte Version, „b“ = Vergleichsversion).
 import * as THREE from 'three';
+import { findeKnoten } from './bewegung.js';
 
 const sauber = n => THREE.PropertyBinding.sanitizeNodeName(n || '');
 const ease = k => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
@@ -18,12 +19,7 @@ export function erstelleZustaende({ sende }) {
   const lese = o => ({ p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() });
   function schnappschuss(s) { const m = new Map(); s.ruhe.forEach((_, o) => m.set(o, lese(o))); return m; }
   function setzen(s, karte) { karte.forEach((v, o) => { o.position.copy(v.p); o.quaternion.copy(v.q); o.scale.copy(v.s); }); }
-  function finde(modell, name) {
-    if (!modell || !name) return null;
-    const n = sauber(name); let tr = null;
-    modell.traverse(o => { if (!tr && (o.name === n || o.name === name)) tr = o; });
-    return tr;
-  }
+  const finde = findeKnoten;
   function ruheWelt(s, o) {       // Weltmatrix eines Knotens in Ruhestellung (ohne die Szene anzufassen)
     const m = new THREE.Matrix4(), kette = [];
     for (let k = o; k; k = k.parent) { kette.push(k); if (k === s.modell) break; }

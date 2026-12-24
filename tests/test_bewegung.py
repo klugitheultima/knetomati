@@ -140,7 +140,7 @@ def test_bewegung_ansicht_in_3d(tmp_path):
         s.neu()
         assert warte(lambda: geladen, 15)
         s.bewegung_starten()
-        assert s.schublade.ist_offen("bewegung") and s.b_bewegung.isChecked() and s.spalte.isHidden()
+        assert s.schublade.ist_offen("pruefstand") and s.b_bewegung.isChecked() and s.spalte.isHidden()
         assert list(bw.karten) == ["Turm", "Rohr"] and bw.clip_wahl.count() == 2
 
         def js(code):
@@ -159,7 +159,7 @@ def test_bewegung_ansicht_in_3d(tmp_path):
         # Bereich abfahren: JS meldet die Werte, der Regler läuft mit
         werte = []
         a3.gelenk_wert.connect(lambda nme, w: werte.append((nme, w)))
-        a3.abfahren("Turm", 0.4)
+        a3.abfahren("Turm", 1.2)
         assert warte(lambda: any(nme == "Turm" and w < -100 for nme, w in werte), 5)
         bw.grundstellung()
         # Clip abspielen

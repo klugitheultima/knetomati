@@ -6,6 +6,9 @@ Quellen, in dieser Reihenfolge:
    (Ruhestellung), Grenzen bei Drehungen in Grad, bei Schienen in Metern.
 2. ``teile.json`` neben der GLB (Teileliste der Baugruppe): bewegliche Teile, die in der GLB nicht beschrieben sind.
 3. Skelett (glTF-Skins): jeder Knochen ist ein Gelenk ohne feste Achse und ohne Grenzen.
+4. Sockel mit ``extras.yaw_min_deg/yaw_max_deg`` bzw. ``pitch_min_deg/pitch_max_deg`` (z. B. Geschützstationen):
+   Drehung um die eigene +Y bzw. +X, Grenzen aus den extras.
+5. Teile, die nur in Clips bewegt werden: Achse und Bereich aus den Clips abgeleitet (``quelle = "clip"``).
 
 Dazu die Animations-Clips (Name, Dauer, bewegte Knoten). ``gelenk_pruefen`` und ``clip_pruefen`` messen, ob sich
 Teile beim Bewegen durchdringen (über ``freilauf``). Für geskinnte Figuren gibt es noch keine Durchdringungsprüfung.
@@ -101,14 +104,16 @@ def untergrenze_bei(gelenk: dict, eltern_winkel: float) -> float | None:
     return je[int(math.floor(eltern_winkel)) % len(je)]
 
 
-def lesen(glb_pfad, teile_json=None) -> dict:
+def lesen(glb_pfad, teile_json=None, aus_clips: bool = True) -> dict:
     """Alle Gelenke und Clips einer GLB.
 
     Rückgabe: {gelenke: [{name, knoten, pfad, art, einheit, achse, achse_text, punkt, grenzen, eltern_teil,
-    eltern_gelenk, quelle, abhaengig?}], clips: [{name, dauer_s, kanaele, knoten}], figur, knochen}.
-    ``knoten`` ist der Knoten, der sich bewegt (Name, eindeutig in der Datei)."""
+    eltern_gelenk, quelle, grenzen_quelle, abhaengig?}], clips: [{name, dauer_s, kanaele, knoten}], figur, knochen}.
+    ``knoten`` ist der Knoten, der sich bewegt (Name; bei doppelten Namen in der Datei der Pfad „A/B“).
+    ``quelle``: glb | teile.json | extras (Sockel mit yaw_/pitch_min_deg …) | clip (nur in Clips bewegt, mit
+    ``aus_clips``) | skelett. ``grenzen_quelle``: glb | extras | clip | None (frei)."""
     glb_pfad = Path(glb_pfad)
-    j, _ = gg._chunks(glb_pfad)
+    j, bin_ = gg._chunks(glb_pfad)
     nodes = j.get("nodes", [])
     eltern = _eltern(nodes)
     pfade = {i: p for p, i in fl._pfade(j).items()}
@@ -167,6 +172,10 @@ def lesen(glb_pfad, teile_json=None) -> dict:
             e["abhaengig"] = ab
         gelenke.append(e)
 
+    for g in gelenke:
+        g["grenzen_quelle"] = "glb" if g.get("grenzen") else None
+    _aus_winkel_extras(j, gelenke, pfade, eltern)         # Sockel mit yaw_/pitch_min_deg … (ohne „beweglich“)
+
     gelenke.sort(key=lambda g: g["pfad"] or g["name"])     # Baumreihenfolge: Eltern vor Kindern (Lenkung vor Rad)
 
     # Teileliste (teile.json): bewegliche Teile, die die GLB nicht selbst beschreibt
@@ -209,8 +218,221 @@ def lesen(glb_pfad, teile_json=None) -> dict:
                             "quelle": "skelett"})
             namen.add(nm)
 
-    return {"gelenke": gelenke + knochen, "clips": clips(j), "figur": bool(j.get("skins")),
+    abgeleitet = _aus_clips(j, bin_, gelenke + knochen, pfade, eltern) if aus_clips else []
+    return {"gelenke": gelenke + abgeleitet + knochen, "clips": clips(j), "figur": bool(j.get("skins")),
             "knochen": len(knochen)}
+
+
+def _eindeutig(nodes, pfade_von: dict, i: int, schon: set) -> tuple[str, str]:
+    """(Gelenkname, Knoten) für Knoten i: der Name, bei doppelten Namen der Pfad (z. B. „MG/Pitch“)."""
+    nm = nodes[i].get("name", f"node{i}")
+    doppelt = sum(1 for n in nodes if n.get("name") == nm) > 1
+    if not doppelt and nm not in schon:
+        return nm, nm
+    pf = pfade_von.get(i, nm)
+    teile = pf.split("/")
+    kurz = "/".join(teile[-2:]) if len(teile) > 1 else pf
+    return (kurz if kurz not in schon else pf), pf
+
+
+def _welt_drehung(j: dict, i: int) -> tuple[np.ndarray, np.ndarray]:
+    """(3x3-Drehung ohne Skalierung, Ursprung) des Knotens i in Dateikoordinaten."""
+    m = fl._weltmatrix(j, i)
+    r = m[:3, :3].copy()
+    for c in range(3):
+        ln = float(np.linalg.norm(r[:, c]))
+        if ln > 1e-12:
+            r[:, c] /= ln
+    return r, m[:3, 3]
+
+
+_WINKEL_EXTRAS = (("yaw", [0.0, 1.0, 0.0]), ("pitch", [1.0, 0.0, 0.0]))
+
+
+def _winkel_extras(n: dict) -> dict:
+    ex = n.get("extras") or {}
+    kn = ex.get("knetomati") or {}
+    out = {}
+    for art, _a in _WINKEL_EXTRAS:
+        for quelle in (ex, kn):
+            lo, hi = quelle.get(f"{art}_min_deg"), quelle.get(f"{art}_max_deg")
+            if lo is not None or hi is not None:
+                try:
+                    lo = float(lo) if lo is not None else -180.0
+                    hi = float(hi) if hi is not None else 180.0
+                except (TypeError, ValueError):
+                    continue
+                out[art] = sorted((lo, hi))
+                break
+    return out
+
+
+def _aus_winkel_extras(j: dict, gelenke: list[dict], pfade: dict, eltern: dict) -> None:
+    """Sockel mit ``extras.yaw_min_deg/yaw_max_deg`` (Drehung um die eigene +Y) und ``pitch_min_deg/pitch_max_deg``
+    (Höhenrichtung um +X, am Kindknoten „Pitch“, wenn der Sockel selbst schon schwenkt) werden Gelenke mit diesen
+    Grenzen. Ist der Knoten schon ein Gelenk ohne Grenzen, bekommt es die Grenzen."""
+    nodes = j.get("nodes", [])
+    namen = {g["name"] for g in gelenke}
+    nach_knoten = {g["knoten"]: g for g in gelenke if g.get("knoten")}
+    for i, n in enumerate(nodes):
+        w = _winkel_extras(n)
+        if not w:
+            continue
+        for art, achse_lokal in _WINKEL_EXTRAS:
+            if art not in w:
+                continue
+            ziel = i
+            if art == "pitch" and "yaw" in w:          # Sockel schwenkt selbst: die Höhe sitzt am Kind „Pitch“
+                stapel = list(n.get("children", []))
+                ziel = None
+                while stapel:
+                    k = stapel.pop(0)
+                    if "pitch" in str(nodes[k].get("name", "")).lower():
+                        ziel = k
+                        break
+                    stapel.extend(nodes[k].get("children", []))
+                if ziel is None:
+                    continue
+            vorhanden = nach_knoten.get(nodes[ziel].get("name")) or nach_knoten.get(pfade.get(ziel))
+            if vorhanden is not None:
+                if not vorhanden.get("grenzen") and vorhanden["art"] != "schiene":
+                    vorhanden["grenzen"] = list(w[art])
+                    vorhanden["grenzen_quelle"] = "extras"
+                continue
+            r, ursprung = _welt_drehung(j, ziel)
+            achse = _norm(r @ np.asarray(achse_lokal))
+            name, knoten = _eindeutig(nodes, pfade, ziel, namen)
+            e = {"name": name, "knoten": knoten, "pfad": pfade.get(ziel, ""), "art": "drehen", "einheit": "grad",
+                 "achse": achse, "achse_text": _achsname(achse), "punkt": ursprung.round(6).tolist(),
+                 "grenzen": list(w[art]), "grenzen_quelle": "extras", "eltern_teil": None, "eltern_gelenk": None,
+                 "quelle": "extras", "winkel": art}
+            k = eltern.get(ziel)
+            e["eltern_teil"] = nodes[k].get("name") if k is not None else None
+            gelenke.append(e)
+            namen.add(name)
+            nach_knoten[knoten] = e
+    # Elterngelenke nachtragen (Pitch hängt am Yaw-Sockel)
+    idx = {g["pfad"]: g["name"] for g in gelenke if g.get("pfad")}
+    for g in gelenke:
+        if g.get("quelle") == "extras" and g.get("pfad") and not g.get("eltern_gelenk"):
+            teile = g["pfad"].split("/")
+            for k in range(len(teile) - 1, 0, -1):
+                p = "/".join(teile[:k])
+                if p in idx:
+                    g["eltern_gelenk"] = idx[p]
+                    break
+
+
+def _qmul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+                     aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz])
+
+
+def _aus_clips(j: dict, bin_: bytes, gelenke: list[dict], pfade: dict, eltern: dict) -> list[dict]:
+    """Teile, die nur in Clips bewegt werden (ohne Gelenkangabe in der Datei): dreht ein Knoten in allen Clips um
+    dieselbe Achse (oder schiebt entlang einer Richtung), wird er ein Gelenk; die Grenzen sind der Bereich, den die
+    Clips nutzen (die Ruhe, 0, immer eingeschlossen). ``grenzen_quelle = "clip"``."""
+    anims = j.get("animations") or []
+    if not anims:
+        return []
+    from core.dienste import zustaende as zu
+    nodes = j.get("nodes", [])
+    knochen = {ji for s in j.get("skins", []) for ji in s.get("joints", [])}
+    belegt = {g.get("knoten") for g in gelenke} | {g.get("pfad") for g in gelenke}
+    netze = set(_netz_knoten(j))
+    proben: dict[int, dict] = {}
+    for a in anims:
+        kan, _d = zu._kanaele(j, bin_, a)
+        for ni, slot, pfad, zt, wt, art in kan:
+            if ni >= len(nodes) or ni in knochen or pfad == "scale":
+                continue
+            if art == "CUBICSPLINE":
+                wt = wt.reshape(len(zt), 3, -1)[:, 1]
+            wt = wt.reshape(len(zt), -1)
+            e = proben.setdefault(ni, {"rotation": [], "translation": [], "clips": []})
+            e[pfad].extend(wt.tolist())
+            if a.get("name") not in e["clips"]:
+                e["clips"].append(a.get("name") or "Clip")
+    out = []
+    namen = {g["name"] for g in gelenke}
+    for ni, e in proben.items():
+        n = nodes[ni]
+        if n.get("name") in belegt or pfade.get(ni) in belegt or ist_kollision(n.get("name", ""), n.get("extras")):
+            continue
+        if not (_unterbaum(nodes, ni) & netze):
+            continue                                   # bewegt nichts Sichtbares (z. B. Antriebswelle ohne Netz)
+        q0 = np.asarray(n.get("rotation", (0, 0, 0, 1)), float)
+        t0 = np.asarray(n.get("translation", (0, 0, 0)), float)
+        q0i = np.array([-q0[0], -q0[1], -q0[2], q0[3]])
+        drehungen = []
+        for q in e["rotation"]:
+            d = _qmul(np.asarray(q, float), q0i)
+            if d[3] < 0:
+                d = -d
+            drehungen.append(d)
+        winkel = [2 * math.degrees(math.acos(min(1.0, abs(float(d[3]))))) for d in drehungen]
+        schuebe = [np.asarray(t, float) - t0 for t in e["translation"]]
+        weg = [float(np.linalg.norm(s)) for s in schuebe]
+        dreht = bool(winkel) and max(winkel) > 0.5
+        schiebt = bool(weg) and max(weg) > 1e-4
+        if dreht == schiebt:                           # ruht oder bewegt sich frei (drehen und schieben): kein Gelenk
+            continue
+        k = eltern.get(ni)
+        r_e = _welt_drehung(j, k)[0] if k is not None else np.eye(3)
+        m_e = fl._weltmatrix(j, k) if k is not None else np.eye(4)
+        if dreht:
+            ref = drehungen[int(np.argmax(winkel))]
+            a = ref[:3] / max(float(np.linalg.norm(ref[:3])), 1e-12)
+            werte = []
+            gut = True
+            for d, w in zip(drehungen, winkel):
+                if w > 0.5:
+                    v = d[:3] / max(float(np.linalg.norm(d[:3])), 1e-12)
+                    if abs(float(np.dot(v, a))) < 0.995:
+                        gut = False
+                        break
+                werte.append(math.degrees(2 * math.atan2(float(np.dot(d[:3], a)), float(d[3]))))
+            if not gut:
+                continue
+            art = "drehen"
+            achse = _norm(r_e @ a)
+            punkt = (m_e @ np.append(t0, 1.0))[:3]
+        else:
+            ref = schuebe[int(np.argmax(weg))]
+            a = ref / max(float(np.linalg.norm(ref)), 1e-12)
+            if any(w > 1e-4 and abs(float(np.dot(s / w, a))) < 0.995 for s, w in zip(schuebe, weg)):
+                continue
+            welt = m_e[:3, :3] @ a
+            f = float(np.linalg.norm(welt)) or 1.0
+            werte = [float(np.dot(s, a)) * f for s in schuebe]
+            art = "schiene"
+            achse = _norm(welt)
+            punkt = (m_e @ np.append(t0, 1.0))[:3]
+        if achse is None:
+            continue
+        lo, hi = min(0.0, min(werte)), max(0.0, max(werte))
+        nd = 1 if art == "drehen" else 4
+        name, knoten = _eindeutig(nodes, pfade, ni, namen)
+        kn = (n.get("extras") or {}).get("knetomati") or {}
+        out.append({"name": kn.get("teil") or name, "knoten": knoten, "pfad": pfade.get(ni, ""), "art": art,
+                    "einheit": ART_EINHEIT[art], "achse": achse, "achse_text": _achsname(achse),
+                    "punkt": np.asarray(punkt).round(6).tolist(), "grenzen": [round(lo, nd) + 0.0, round(hi, nd) + 0.0],
+                    "grenzen_quelle": "clip", "clips": list(e["clips"]),
+                    "eltern_teil": nodes[k].get("name") if k is not None else None, "eltern_gelenk": None,
+                    "quelle": "clip"})
+        namen.add(out[-1]["name"])
+    alle = {g["pfad"]: g["name"] for g in gelenke + out if g.get("pfad")}
+    for g in out:
+        teile = g["pfad"].split("/")
+        for k in range(len(teile) - 1, 0, -1):
+            p = "/".join(teile[:k])
+            if p in alle:
+                g["eltern_gelenk"] = alle[p]
+                break
+    out.sort(key=lambda g: g["pfad"] or g["name"])
+    return out
 
 
 def clips(j: dict) -> list[dict]:

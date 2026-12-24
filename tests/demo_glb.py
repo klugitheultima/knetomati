@@ -217,4 +217,57 @@ def kennzeichenmodell(pfad: Path, art: str = "extras") -> Path:
         {"name": "Marker", "translation": [3, 0, 0]},
     ]
     b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 2, 5, 6, 7]}], "nodes": nodes, "meshes": k})
+
+def pruefstand(pfad: Path, beilage: bool = True) -> Path:
+    """Prüfstand-Demo: eine Kiste mit Schadenszuständen (intakt, beschädigt, platt, zerbrochen mit drei Bruchstücken)
+    nach dem Format, ein Sockel mit Schwenk-/Höhengrenzen als extras (yaw_/pitch_min_deg …) und eine Klappe, die nur im
+    Clip „Oeffnen“ bewegt wird (Gelenk aus dem Clip abgeleitet). ``beilage``: dazu ``beilagen/zustaende.json``."""
+    b = _Bau()
+    meshes = [b.kasten((0, 0, 0), (1, 1, 1)),                     # 0 Kiste intakt
+              b.kasten((0, 0, 0), (1, 0.85, 1)),                  # 1 beschädigt (oben eingedellt)
+              b.kasten((-0.1, 0, -0.1), (1.1, 0.2, 1.1)),         # 2 platt (Grundfläche wächst → Hinweis)
+              b.kasten((-0.2, -0.1, -0.2), (0.2, 0.1, 0.2)),      # 3 Bruchstück (Ursprung im Schwerpunkt)
+              b.kasten((-0.3, 0, -0.3), (0.3, 0.6, 0.3)),         # 4 Sockel
+              b.kasten((-0.06, -0.06, -0.9), (0.06, 0.06, 0.1)),  # 5 Rohr (zeigt nach −Z)
+              b.kasten((0, 0, -0.02), (0.8, 0.6, 0.02))]          # 6 Klappe (Scharnier unten)
+    aus = {"KHR_node_visibility": {"visible": False}}
+    nodes = [
+        {"name": "Kiste", "mesh": 0, "translation": [-2, 0, 0], "extras": {"zustand": "intakt"}},
+        {"name": "Kiste_beschaedigt", "mesh": 1, "translation": [-2, 0, 0], "extensions": aus,
+         "extras": {"zustand": "beschaedigt"}},
+        {"name": "Kiste_platt", "mesh": 2, "translation": [-2, 0, 0], "extensions": aus, "extras": {"zustand": "platt"}},
+        {"name": "Kiste_zerbrochen", "translation": [-2, 0, 0], "children": [4, 5, 6], "extensions": aus,
+         "extras": {"zustand": "zerbrochen"}},
+        {"name": "Bruch_01", "mesh": 3, "translation": [0.25, 0.1, 0.25], "extras": {"bruchstueck": True, "masse_anteil": 0.5}},
+        {"name": "Bruch_02", "mesh": 3, "translation": [0.75, 0.1, 0.3], "extras": {"bruchstueck": True, "masse_anteil": 0.3}},
+        {"name": "Bruch_03", "mesh": 3, "translation": [0.5, 0.1, 0.8], "extras": {"bruchstueck": True, "masse_anteil": 0.2}},
+        {"name": "Sockel", "mesh": 4, "translation": [1.5, 0, 0], "children": [8],
+         "extras": {"yaw_min_deg": -120, "yaw_max_deg": 120, "pitch_min_deg": -10, "pitch_max_deg": 45}},
+        {"name": "Pitch", "translation": [0, 0.7, 0], "children": [9]},
+        {"name": "Rohr", "mesh": 5},
+        {"name": "Klappe", "mesh": 6, "translation": [0, 0, 2]},
+        {"name": "Kollision-colonly", "mesh": 0},
+    ]
+    t = b.daten("f", [0.0, 1.0], "SCALAR", 5126, True)
+    r = b.daten("4f", [_quat((1, 0, 0), 0), _quat((1, 0, 0), -80)], "VEC4", 5126)
+    anim = [{"name": "Oeffnen", "samplers": [{"input": t, "output": r}],
+             "channels": [{"sampler": 0, "target": {"node": 10, "path": "rotation"}}]}]
+    b.schreiben(pfad, {"scene": 0, "scenes": [{"nodes": [0, 1, 2, 3, 7, 10, 11]}], "nodes": nodes, "meshes": meshes,
+                       "animations": anim, "extensionsUsed": ["KHR_node_visibility"]})
+    if beilage:
+        bd = Path(pfad).parent / "beilagen"
+        bd.mkdir(exist_ok=True)
+        box = {"mitte": [-1.5, 0.5, 0.5], "groesse": [1, 1, 1], "drehung_y": 0.0}
+        (bd / "zustaende.json").write_text(json.dumps({
+            "format": 1, "ursprung": [0, 0, 0],
+            "zustaende": [
+                {"name": "intakt", "knoten": "Kiste", "dreiecke": {"lod0": 48}, "hoehe_max": 1.0, "kollision": [box]},
+                {"name": "beschaedigt", "knoten": "Kiste_beschaedigt", "dreiecke": {"lod0": 48}, "hoehe_max": 0.85,
+                 "kollision": [{**box, "mitte": [-1.5, 0.425, 0.5], "groesse": [1, 0.85, 1]}]},
+                {"name": "platt", "knoten": "Kiste_platt", "dreiecke": {"lod0": 48}, "hoehe_max": 0.2,
+                 "kollision": [{**box, "mitte": [-1.5, 0.1, 0.5], "groesse": [1.2, 0.2, 1.2]}]},
+                {"name": "zerbrochen", "knoten": "Kiste_zerbrochen", "dreiecke": {"lod0": 72}, "hoehe_max": 0.2,
+                 "kollision": [{"mitte": [-1.75, 0.1, 0.25], "groesse": [0.4, 0.2, 0.4], "drehung_y": 0.3}],
+                 "bruchstuecke": [{"knoten": "Kiste_zerbrochen/Bruch_01", "masse_anteil": 0.5}]}],
+            "uebergaenge": [{"von": "intakt", "nach": "platt", "ausloeser": "ueberfahren"}]}, indent=1))
     return Path(pfad)

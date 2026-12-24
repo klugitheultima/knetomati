@@ -46,7 +46,11 @@ projekte/<projekt_id>/
       manifest.json             # siehe unten
       bericht.md
       markierungen.json         # [{nr, text, punkt:[x,y,z], kamera:{pos:[..], ziel:[..]}, erledigt:false,
-                                #   pose?: {id, name, art, clip?, stelle?, zeit?, gelenke?}}]  (pose fehlt = Ruhe)
+                                #   pose?: {id, name, art, clip?, stelle?, zeit?, gelenke?, quelle?}}]  (pose fehlt = Ruhe)
+                                #   aus dem Prüfstand zusätzlich: zustand? (Schadenszustand, fehlt = intakt),
+                                #   pose.quelle = "pruefstand", bild? ("markierungen/wunsch_….png", relativ zur Version)
+      markierungen/*.png        # Bildausschnitte der Prüfstand-Wünsche
+      beilagen/zustaende.json   # Schadenszustände (Format: planung schadenszustaende_format.md), Kollisionsboxen
       vorschau/*.png
       wunschbilder/m<nr>.png    # Blick auf die Stelle beim Markieren (3D-Ansicht), geht beim Nachbessern in den Chat
   auftraege/<YYYY-MM-DD>_<auftrag_id>/
@@ -126,7 +130,12 @@ uebernehmen(projekt_id, bereich_id, pfad) -> dict       # kopiert als neues Mode
 
 # versionen.py
 manifest_schreiben(version_dir, daten) ; manifest_lesen(version_dir) -> dict
-markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera, arten=None, pose=None) -> dict
+markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera, arten=None, pose=None,
+                                                             zustand=None, bild=None) -> dict
+# pruefstand.py: schaden_lesen(glb) -> {zustaende: [{name, dreiecke{lod0,lod1?,lod2?}, huelle, hoehe_max, unterkante,
+#   grundflaeche, bruchstuecke, kollision, pruefung: [{ok, text}], ok}], objekte, beilage, …}; pose_aus_stand, pose_text
+# gelenke.py: lesen(glb, aus_clips=True) – auch Sockel mit extras yaw_/pitch_min_deg/max_deg und Teile, die nur in
+#   Clips bewegt werden (Achse und Bereich aus den Clips, grenzen_quelle "clip")
 # zustaende.py: ermitteln(glb) -> {zustaende, gelenke, haupt, clips, clip_ende} (Ruhe + markante Stellung je Clip bzw.
 #   Gelenk; GLB-extras `zustaende` ersetzen die Automatik), posiertes_glb(glb, zustand, ziel), vorschau_bilder(version_dir)
 pruefliste(projekt_id, auftrag_or_None, version_dir) -> list[dict]   # [{punkt, ok:bool|None, text}]

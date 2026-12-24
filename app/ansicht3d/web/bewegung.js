@@ -19,6 +19,29 @@ function achsFarbe(a) {
   if (Math.abs(Math.abs(v.z) - 1) < 1e-3) return FARBE.z;
   return FARBE.frei;
 }
+// Knoten im geladenen Modell finden: Name (wie in der Datei oder von three.js bereinigt) oder Pfad „A/B/C“ – bei
+// doppelten Namen hängt der GLTFLoader „_1“, „_2“ … an, darum zählt im Pfad auch „Name_<Zahl>“.
+export function findeKnoten(modell, name) {
+  if (!modell || !name) return null;
+  if (String(name).includes('/')) {
+    let stufe = [modell];
+    for (const teil of String(name).split('/').filter(Boolean)) {
+      const s = sauber(teil), muster = new RegExp('^' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_\\d+$');
+      const naechste = [];
+      const suche = o => o.children.forEach(c => {
+        if (c.name === s || c.name === teil || muster.test(c.name)) naechste.push(c);
+        else if (!c.name && c.children.length) suche(c);           // namenlose Hüllgruppen überspringen
+      });
+      stufe.forEach(suche);
+      if (!naechste.length) return null;
+      stufe = naechste;
+    }
+    return stufe[0] || null;
+  }
+  const s = sauber(name); let tr = null;
+  modell.traverse(o => { if (!tr && (o.name === s || o.name === name)) tr = o; });
+  return tr;
+}
 function linie(punkte, mat) {
   const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(punkte), mat); l.renderOrder = 11; return l;
 }
@@ -42,12 +65,7 @@ export function erstelleBewegung({ szene, holeModell, sende }) {
   function ruheHerstellen() {
     ruhe.forEach((r, o) => { o.position.copy(r.p); o.quaternion.copy(r.q); o.scale.copy(r.s); });
   }
-  function finde(modell, name) {
-    if (!modell || !name) return null;
-    const s = sauber(name); let tr = null;
-    modell.traverse(o => { if (!tr && (o.name === s || o.name === name)) tr = o; });
-    return tr;
-  }
+  const finde = findeKnoten;
 
   // ---------- Gelenke anlegen ----------
   function groesse(obj) {

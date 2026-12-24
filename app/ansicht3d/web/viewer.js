@@ -4,6 +4,7 @@ import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
 import { erstelleBewegung } from './bewegung.js';
 import { erstelleZustaende } from './zustaende.js';
+import { erstellePruefstand } from './pruefstand.js';
 
 // Hüllkasten nur über sichtbare Netze (Kollisionskörper zählen nicht mit)
 function sichtBox(obj) {
@@ -132,6 +133,7 @@ function modusAnwenden() {
     else { setz(orig); }
   }));
   if (bew) bew.rotAnwenden(originale);      // Bewegung: berührende Teile rot
+  if (pst) pst.farbenAnwenden(originale);   // Prüfstand: Bruchstücke farbig
 }
 
 // Kamera auf das Modell richten. richtung: Blickrichtung (vom Modell zur Kamera) oder null = Standardblick.
@@ -172,6 +174,7 @@ const api = {
       if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
       kollisionMarkieren(modell); laubkartenAnpassen(modell);
+      if (pst) pst.geladen(modell);
       if (bew) bew.geladen(gltf, modell);
       if (zust) zust.geladen('a', modell, gltf.animations);     // gewählter Zustand gilt auch für die neue Version
       if (mass) { szene.remove(mass); mass = null; }
@@ -274,6 +277,9 @@ const bewHelfer = szene.children.filter(o => o.name === 'bewegung_helfer');
 // Zustände (Ruhe, ausgefahren …) – eigene Datei zustaende.js
 const zust = renderer ? erstelleZustaende({ sende }) : null;
 if (zust) Object.assign(api, zust.api);
+// Prüfstand (Schadenszustände, Kollisionsboxen, Bruchstücke) – eigene Datei pruefstand.js
+const pst = renderer ? erstellePruefstand({ holeModell: () => modell, istKollision, neuFaerben: () => modusAnwenden() }) : null;
+if (pst) Object.assign(api, pst.api);
 window.viewer = api;
 
 // ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------

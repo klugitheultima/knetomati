@@ -176,7 +176,19 @@ def ist_allgemein(m: dict) -> bool:
 
 
 def _ohne_stelle(m: dict) -> str:
-    return "(allgemein, ohne Stelle) " if ist_allgemein(m) else ""
+    return ("(allgemein, ohne Stelle) " if ist_allgemein(m) else "") + _pose_vorsatz(m)
+
+
+def _pose_vorsatz(m: dict) -> str:
+    """Schadenszustand und Stellung, in denen der Wunsch entstand (Prüfstand bzw. Zustand der 3D-Ansicht)."""
+    pose, zustand = m.get("pose"), m.get("zustand")
+    if not pose and not zustand:
+        return ""
+    if (pose or {}).get("quelle") == "pruefstand" or zustand:
+        from core.dienste.pruefstand import pose_text
+        t = pose_text(pose, zustand)
+        return f"(im Prüfstand: {t}) " if t else ""
+    return f"(im Zustand {pose.get('name', '?')}) " if pose.get("name") else ""
 
 
 def _ohne_wiederholung(frei: str, teile: list[str]) -> str:

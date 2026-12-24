@@ -19,7 +19,7 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `baugruppen_wissen` | Wann zerlegen? Allgemeine Regeln + passende Modellarten zu einem Text (Stichworte), mit prozeduralen Bausteinen, abzutrennenden Teilen und Standard-Bewegungen. Nur lesen |
 | `baugruppe_bauen` | Aus einer Version (KI-Form) und einer Teileliste eine neue Version als Baugruppe bauen (Blender, keine GPU, etwa eine Minute). `nur_pruefen: true` prüft nur die Spec. Liefert Teile, Dreiecke, Maße und die Prüfliste |
 | `freilauf_pruefen` | Freilauf eines Gelenkteils: `beweglich` (Knotenpfad samt Kindern) dreht um `achse` (Punkt: Standard Knotenlage) von `von` bis `bis` in `schritt` Grad; je Stellung kleinster Abstand und Durchdringung gegen `fest` (Standard alle anderen Netze), dazu `frei`, `kleinster_abstand_m`, `schlechteste_pose`. `luft` = geforderter Mindestabstand. Nur lesen, numpy, keine GPU (`core/dienste/freilauf.py`) |
-| `gelenke_lesen` | Alle Gelenke eines Modells (GLB-extras `knetomati.beweglich`/`gelenk_fuer`, `teile.json`, Skelett-Knochen) mit Art, Achse, Drehpunkt, Grenzen, Eltern und abhängigen Grenzen (z. B. `senkung_grenzen`), dazu die Animations-Clips mit Dauer. Nur lesen (`core/dienste/gelenke.py`) |
+| `gelenke_lesen` | Alle Gelenke eines Modells (GLB-extras `knetomati.beweglich`/`gelenk_fuer`, `teile.json`, Skelett-Knochen, Sockel mit extras `yaw_min_deg`/`yaw_max_deg`/`pitch_min_deg`/`pitch_max_deg`, Teile, die nur in Clips bewegt werden) mit Art, Achse, Drehpunkt, Grenzen (`grenzen_quelle`: glb, extras, clip), Eltern und abhängigen Grenzen (z. B. `senkung_grenzen`), dazu die Animations-Clips mit Dauer. Nur lesen (`core/dienste/gelenke.py`) |
 | `bewegung_pruefen` | Durchdringung beim Bewegen: `gelenk` über seinen Bereich (optional `stellung` anderer Gelenke, z. B. Turm auf 180°) oder `clip` Bild für Bild; Paare, die sich schon in der Grundstellung berühren, zählen nicht (`verbunden`). Ergebnis: `kleinster_abstand_m`, `beruehrt_bei`/`bilder_mit_schnitt`, `betroffen` (Teile mit Ort). Nicht für Figuren mit Skin. Nur lesen |
 | `lieferungen` | bereitgestellte Modelle |
 | `paket_bauen`, `pakete_exportieren`, `paket_pruefen` | Lieferpakete: eine Lieferung als ZIP mit `paket.json` (Dateiliste mit Art, Größe, sha256; Detailstufen, Varianten, Beilagen, Lizenz) bauen, einzeln/Auswahl/`"alle"` (neueste Version je Modell) exportieren, wahlweise als Sammel-ZIP (`sammel: true`), und ein ZIP prüfen. Deterministisch. Siehe `core/dienste/pakete.py` |
@@ -130,5 +130,8 @@ Mehr: `planung/technik/baugruppen.md`.
 2. **Bild ggf. bearbeiten:** Datei außerhalb der Werkstatt erzeugen, mit `bild_bearbeitet_ablegen` (mit Notiz) ablegen. Originale bleiben erhalten.
 3. **Freigeben:** `auftrag_freigeben` (ggf. angepasste Einstellungen/Anweisung). Das geöffnete Knet-O-MatI holt den Auftrag ab.
 4. **Ergebnis prüfen:** `modell_lesen` / `modell_info` für die neue Version, `version_bewerten` für die Prüfliste.
+   Wünsche aus dem **Prüfstand** (3D-Ansicht) tragen zusätzlich `zustand` (Schadenszustand, z. B. `platt`), `pose`
+   (`quelle: "pruefstand"`, Gelenkstellungen `gelenke` oder `clip` + `zeit`) und `bild` (Bildausschnitt, Pfad relativ
+   zum Versionsordner). Der Wunsch gilt für genau diesen Zustand bzw. diese Stellung.
 5. **Markierungen abhaken:** erledigte mit `markierung_erledigt` und kurzer Notiz.
 6. **Timo melden:** Ergebnis zusammenfassen und zur Abnahme in der App bitten (Status „abnahme“).

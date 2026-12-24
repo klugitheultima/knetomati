@@ -482,6 +482,19 @@ class Ansicht3D(QWidget):
         self._ansicht.page().runJavaScript(f"viewer.zustandBild ? viewer.zustandBild({json.dumps(spec)}, {int(px)}) : ''", rueck)
         return True
 
+    # ---------- Prüfstand (Schadenszustände, Kollisionsboxen, Bruchstücke; siehe core/dienste/pruefstand.py) ----------
+    def schaden_setzen(self, zustand: str | None):
+        """Schadenszustand zeigen (intakt, beschaedigt, …): blendet die Zustandsknoten um. Objekte ohne ihn bleiben intakt."""
+        self._js(f"viewer.schadenSetzen && viewer.schadenSetzen({json.dumps(zustand or 'intakt')})")
+
+    def kollisions_boxen(self, boxen: list | None):
+        """Kollisionsboxen aus beilagen/zustaende.json als gelbes Drahtgitter (lokale Modellmeter); leer = aus."""
+        self._js(f"viewer.kollisionsBoxen && viewer.kollisionsBoxen({json.dumps(list(boxen or []))})")
+
+    def bruch_farbig(self, an: bool):
+        """Bruchstücke (extras.bruchstueck) je Stück in einer eigenen Farbe absetzen."""
+        self._js(f"viewer.bruchFarbig && viewer.bruchFarbig({'true' if an else 'false'})")
+
     def teile_markieren(self, namen: list[str], punkte: list | None = None):
         """Teile rot einfärben und Berührstellen als rote Punkte zeigen (leere Liste = aufheben)."""
         self._js(f"viewer.teileMarkieren({json.dumps(list(namen or []))}, {json.dumps(list(punkte or []))})")

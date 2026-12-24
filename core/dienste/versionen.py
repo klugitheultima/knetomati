@@ -29,12 +29,16 @@ def markierungen_lesen(version_dir) -> list:
     return d.json_lesen(Path(version_dir) / "markierungen.json", [])
 
 
-def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None, pose: dict | None = None) -> dict:
+def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None, pose: dict | None = None,
+                     zustand: str | None = None, bild: str | None = None) -> dict:
     """``punkt`` None = allgemeiner Wunsch ohne Stelle am Modell: gespeichert ohne ``punkt``, mit ``allgemein: true``
     (alte Einträge haben immer einen Punkt und kein ``allgemein`` – Leser prüfen ``m.get("punkt")``).
     ``kamera`` ist optional (Blickwinkel beim Wünschen). ``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen.
     ``pose``: Zustand, in dem das Modell beim Markieren stand (z. B. {"name": "Ausgefahren", "clip": …, "stelle": "ende"},
-    siehe core.dienste.zustaende.pose_von); fehlt in Ruhe und bei alten Markierungen."""
+    siehe core.dienste.zustaende.pose_von); fehlt in Ruhe und bei alten Markierungen. Aus dem Prüfstand: Gelenkstellungen
+    ({"art": "gelenke", "gelenke": {…}}) bzw. Clip und Zeit ({"art": "clip", "clip": …, "zeit": …}), ``quelle: "pruefstand"``.
+    ``zustand``: Schadenszustand (intakt, beschaedigt, eingedrueckt, umgeknickt, platt, zerbrochen); fehlt bei intakt.
+    ``bild``: Bildausschnitt der 3D-Ansicht, relativ zum Versionsordner (z. B. "markierungen/wunsch_….png")."""
     liste = markierungen_lesen(version_dir)
     eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text}
     if punkt is not None:
@@ -49,7 +53,12 @@ def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None
     if arten:
         eintrag["arten"] = [str(a) for a in arten]
     if isinstance(pose, dict) and pose:
-        eintrag["pose"] = {k: pose[k] for k in ("id", "name", "art", "clip", "zeit", "stelle", "gelenke") if pose.get(k) is not None}
+        eintrag["pose"] = {k: pose[k] for k in ("id", "name", "art", "clip", "zeit", "stelle", "gelenke", "quelle")
+                           if pose.get(k) is not None}
+    if zustand and zustand != "intakt":
+        eintrag["zustand"] = str(zustand)
+    if bild:
+        eintrag["bild"] = str(bild)
     liste.append(eintrag)
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
     return eintrag
