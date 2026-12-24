@@ -1,0 +1,13 @@
+# Knet-O-MatI – Abhängigkeiten der Oberfläche (Python 3.13).
+# Wird von ./installieren.sh installiert; ./start.sh installiert fehlende Pakete automatisch nach,
+# sobald sich diese Datei ändert. Mindestversionen = geprüfter Stand, nach oben offen bis zur nächsten Hauptversion.
+
+# Oberfläche (Qt Widgets, WebEngine für die 3D-Ansicht, WebChannel, Network)
+PySide6>=6.12.1,<7
+
+# Bilder und Geometrie
+numpy>=2.2
+pillow>=11.0
+
+# Bildverarbeitung (OpenCV ohne eigene Fenster-Teile, verträgt sich so mit PySide6)
+opencv-python-headless>=5.0,<6

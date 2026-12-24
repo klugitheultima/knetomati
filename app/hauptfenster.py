@@ -456,6 +456,8 @@ class Hauptfenster(QMainWindow):
         for k, w in self.seiten.items():
             self.stapel.addWidget(w)
         self.seiten["auftraege"].ergebnis_ansehen.connect(self._ergebnis_ansehen)
+        # Von außen angelegt (KI/MCP): Projektliste, Entscheiden und Versionsleiste ebenfalls nachladen
+        self.baum.von_aussen.connect(lambda: (self._projekte_laden(), self.seiten["abnahme"].neu(), self.seiten["ansicht"]._daten()))
         mitte.addWidget(self.stapel, 1)
 
         # Fußzeile: Warteschlange mit Stufen, Fortschritt und Restzeit
@@ -974,13 +976,15 @@ class Hauptfenster(QMainWindow):
 
     # ---------- Beenden ----------
     def closeEvent(self, e):
-        """Fenster zu = Programm zu. Läuft noch etwas, fragt das Programm: abbrechen, fertig machen oder zurück."""
+        """Fenster zu = Programm zu. Läuft noch etwas oder ist der Nachtbetrieb an, fragt das Programm:
+        abbrechen, fertig machen (mit Nachtbetrieb: im Hintergrund warten, dann Rechner aus) oder zurück."""
         from app import beenden
         ws = self.kontext.warteschlange
         if not getattr(self, "_jetzt_beenden", False):
             aktiv = beenden.aktive_jobs(ws)
-            if aktiv:
-                wahl = beenden.frage_beim_schliessen(self, aktiv)
+            nacht = self._nacht_wartet_auf()
+            if aktiv or nacht is not None:
+                wahl = beenden.frage_beim_schliessen(self, aktiv, nacht)
                 if wahl == beenden.ZURUECK:
                     e.ignore()
                     return
@@ -988,8 +992,11 @@ class Hauptfenster(QMainWindow):
                     e.ignore()
                     self._fertig_machen()
                     return
-                self._meldung("Breche ab …", "warn")
-                beenden.abbrechen_und_warten(ws)
+                if nacht is not None and getattr(self, "nachtbetrieb", None) is not None:
+                    self.nachtbetrieb.setze(False, "beim Beenden: „Rechner bleibt an“ gewählt")
+                if aktiv:
+                    self._meldung("Breche ab …", "warn")
+                    beenden.abbrechen_und_warten(ws)
         self._aufraeumen()
         super().closeEvent(e)
 
@@ -1009,23 +1016,47 @@ class Hauptfenster(QMainWindow):
         if tray is not None:
             tray.hide()
 
+    def _nacht_wartet_auf(self, frisch: bool = True) -> str | None:
+        """None = Nachtbetrieb aus; sonst worauf er noch wartet („wartet auf: …“, leer = noch nicht geprüft).
+        ``frisch=False`` nimmt die letzte Prüfung des Nachtbetriebs (alle 30 s) statt neu zu prüfen."""
+        nb = getattr(self, "nachtbetrieb", None)
+        if nb is None or not nb.ist_an():
+            return None
+        try:
+            return str((nb._stand() if frisch else nb.letzte or {}).get("text") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _fertig_machen(self):
-        """„Fertig machen, dann beenden“: Fenster weg, Arbeit läuft weiter, danach beendet sich das Programm selbst."""
+        """„Fertig machen, dann beenden“: Fenster weg, Arbeit läuft weiter, danach beendet sich das Programm selbst.
+        Mit Nachtbetrieb läuft das Programm nach dem letzten Job unsichtbar weiter, bis auch Freigaben und
+        Wach-Sperren fertig sind; dann übernimmt der Nachtbetrieb (Countdown mit „Nicht ausschalten“, Ausschalten).
+        Ein neuer Programmstart holt das Fenster zurück (kein zweiter Wächter)."""
         from PySide6.QtWidgets import QMenu, QSystemTrayIcon
-        from app import beenden
+        nacht = self._nacht_wartet_auf() is not None
         QApplication.instance().setQuitOnLastWindowClosed(False)
         self._tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._tray = QSystemTrayIcon(self.windowIcon(), self)
             m = QMenu()
             m.addAction("Fenster wieder zeigen").triggered.connect(self.nach_vorn)
+            if nacht:
+                m.addAction("Nachtbetrieb aus (Rechner bleibt an)").triggered.connect(
+                    lambda: self.nachtbetrieb.setze(False, "im Systembereich ausgeschaltet"))
             m.addAction("Jetzt abbrechen & beenden").triggered.connect(self._jetzt_abbrechen)
             self._tray_menue = m
             self._tray.setContextMenu(m)
             self._tray.activated.connect(lambda *_: self.nach_vorn())
             self._tray.show()
-            self._tray.showMessage("Knet-O-MatI macht noch fertig",
-                                   "Nach dem letzten Auftrag beendet sich das Programm selbst.", QSystemTrayIcon.Information, 6000)
+            if nacht:
+                self._tray.showMessage("Nachtbetrieb ist an",
+                                       "Knet-O-MatI arbeitet im Hintergrund weiter. Wenn alles fertig ist, "
+                                       "geht der Rechner aus (vorher 2 Minuten Countdown mit „Nicht ausschalten“).",
+                                       QSystemTrayIcon.Information, 10000)
+            else:
+                self._tray.showMessage("Knet-O-MatI macht noch fertig",
+                                       "Nach dem letzten Auftrag beendet sich das Programm selbst.",
+                                       QSystemTrayIcon.Information, 6000)
             self.hide()
         else:
             self.showMinimized()              # ohne Systembereich: klein in der Leiste, Titel zeigt den Fortschritt
@@ -1038,6 +1069,13 @@ class Hauptfenster(QMainWindow):
     def _fertig_pruefen(self):
         from app import beenden
         aktiv = beenden.aktive_jobs(self.kontext.warteschlange)
+        nacht = self._nacht_wartet_auf(frisch=False)
+        if not aktiv and nacht is not None:                # Nachtbetrieb übernimmt: warten, Countdown, Ausschalten
+            text = f"Nachtbetrieb {nacht or 'prüft …'} – danach geht der Rechner aus"
+            self.setWindowTitle(f"Knet-O-MatI – {text}")
+            if getattr(self, "_tray", None) is not None:
+                self._tray.setToolTip(text)
+            return
         if not aktiv:
             self._timer_fertig.stop()
             self._jetzt_beenden = True

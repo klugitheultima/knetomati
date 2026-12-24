@@ -9,7 +9,10 @@
   Mesh-Name/extras bleiben.
 - ``gewichte_normal``: Einflüsse je Vertex auf höchstens vier begrenzen und normalisieren.
 - ``pruefen`` / ``rig_vergleich``: Skinning prüfen (Gelenke, Einflüsse, Summen, Clips) und zwei Dateien auf
-  gleiches Rig vergleichen.
+  gleiches Rig vergleichen (wahlweise mit erlaubten Zusätzen).
+- ``welt_matrizen`` / ``gelenke_anhaengen`` / ``kanal_setzen``: Ruhepose als Weltmatrizen, zusätzliche Gelenke
+  hinten an einen Skin anhängen (bestehende Gelenke, Reihenfolge und Bindematrizen bleiben), Animationskanal
+  in einen Clip schreiben.
 """
 from __future__ import annotations
 
@@ -489,9 +492,13 @@ def pruefen(pfad_oder_glb, max_einfluesse: int = 4) -> dict:
             "clips": clips, "knoten": [pf[i] for i in range(len(nodes))], "fehler": fehler, "ok": not fehler}
 
 
-def rig_vergleich(a, b, toleranz: float = 1e-6) -> list[str]:
+def rig_vergleich(a, b, toleranz: float = 1e-6, zusaetze_erlaubt: bool = False) -> list[str]:
     """Unterschiede am Rig zweier GLBs: Knoten ohne Mesh (Pfad, TRS, extras), Skin-Gelenke,
-    inverse Bindematrizen, Clips (Namen, Kanäle, Zeiten, Werte). Leere Liste = gleich."""
+    inverse Bindematrizen, Clips (Namen, Kanäle, Zeiten, Werte). Leere Liste = gleich.
+
+    ``zusaetze_erlaubt``: ``b`` darf zusätzliche Knoten ohne Mesh, hinten angehängte Skin-Gelenke (mit eigenen
+    Bindematrizen), Kanäle nur für diese neuen Knoten und zusätzliche extras-Schlüssel haben. Alles, was es in
+    ``a`` gibt, muss in ``b`` gleich sein."""
     ga = a if isinstance(a, Glb) else Glb.lesen(a)
     gb = b if isinstance(b, Glb) else Glb.lesen(b)
     pa, pb = ga.pfade(), gb.pfade()
@@ -500,12 +507,17 @@ def rig_vergleich(a, b, toleranz: float = 1e-6) -> list[str]:
     diff = []
     for p in sorted(set(na) | set(nb)):
         if p not in na or p not in nb:
-            diff.append(f"Knoten nur in {'b' if p not in na else 'a'}: {p}")
+            if not (zusaetze_erlaubt and p not in na):
+                diff.append(f"Knoten nur in {'b' if p not in na else 'a'}: {p}")
             continue
         for feld, std in (("translation", [0, 0, 0]), ("rotation", [0, 0, 0, 1]), ("scale", [1, 1, 1])):
             if not np.allclose(na[p].get(feld, std), nb[p].get(feld, std), atol=toleranz):
                 diff.append(f"{p}: {feld} verschieden")
-        if na[p].get("extras", {}) != nb[p].get("extras", {}):
+        ea, eb = na[p].get("extras", {}), nb[p].get("extras", {})
+        if zusaetze_erlaubt:
+            if any(k not in eb or eb[k] != v for k, v in ea.items()):
+                diff.append(f"{p}: extras verschieden")
+        elif ea != eb:
             diff.append(f"{p}: extras verschieden")
     sa, sb = ga.j.get("skins", []), gb.j.get("skins", [])
     if len(sa) != len(sb):
@@ -513,11 +525,15 @@ def rig_vergleich(a, b, toleranz: float = 1e-6) -> list[str]:
     for k, (x, y) in enumerate(zip(sa, sb)):
         ja = [pa[i] for i in x["joints"]]
         jb = [pb[i] for i in y["joints"]]
+        if zusaetze_erlaubt:
+            jb = jb[:len(ja)]
         if ja != jb:
             diff.append(f"Skin {k}: Gelenkreihenfolge verschieden")
             continue
         if "inverseBindMatrices" in x and "inverseBindMatrices" in y:
-            if not np.allclose(ga.wert(x["inverseBindMatrices"]), gb.wert(y["inverseBindMatrices"]), atol=toleranz):
+            ma = ga.wert(x["inverseBindMatrices"])
+            mb = gb.wert(y["inverseBindMatrices"])[:len(ma)]
+            if ma.shape != mb.shape or not np.allclose(ma, mb, atol=toleranz):
                 diff.append(f"Skin {k}: inverse Bindematrizen verschieden")
     ca = {an.get("name"): an for an in ga.j.get("animations", [])}
     cb = {an.get("name"): an for an in gb.j.get("animations", [])}
@@ -532,6 +548,8 @@ def rig_vergleich(a, b, toleranz: float = 1e-6) -> list[str]:
                     s.get("interpolation", "LINEAR"), g.wert(s["input"]), g.wert(s["output"]))
             return out
         ka, kb = kanaele(ga, ca[name], pa), kanaele(gb, cb[name], pb)
+        if zusaetze_erlaubt:
+            kb = {key: v for key, v in kb.items() if key in ka or key[0] in na}
         if set(ka) != set(kb):
             diff.append(f"Clip {name}: Kanäle verschieden")
             continue
@@ -542,3 +560,111 @@ def rig_vergleich(a, b, toleranz: float = 1e-6) -> list[str]:
                     or not np.allclose(ta, tb, atol=toleranz) or not np.allclose(va, vb, atol=toleranz):
                 diff.append(f"Clip {name}: {key[0]} {key[1]} verschieden")
     return diff
+
+
+# ---- Zusätzliche Gelenke und Kanäle -------------------------------------------------------------
+
+def _quat_matrix(q) -> np.ndarray:
+    x, y, z, w = (float(v) for v in q)
+    n = (x * x + y * y + z * z + w * w) ** 0.5 or 1.0
+    x, y, z, w = x / n, y / n, z / n, w / n
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def _lokal(n: dict) -> np.ndarray:
+    if "matrix" in n:
+        return np.array(n["matrix"], dtype=np.float64).reshape(4, 4).T
+    m = np.eye(4)
+    m[:3, :3] = _quat_matrix(n.get("rotation", [0, 0, 0, 1])) * np.array(n.get("scale", [1, 1, 1]), float)[None, :]
+    m[:3, 3] = n.get("translation", [0, 0, 0])
+    return m
+
+
+def welt_matrizen(glb: Glb) -> dict[int, np.ndarray]:
+    """Knotenindex -> 4×4-Weltmatrix der Ruhepose (Knoten-TRS, ohne Animation)."""
+    nodes = glb.j.get("nodes", [])
+    eltern = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
+    out: dict[int, np.ndarray] = {}
+
+    def welt(i: int) -> np.ndarray:
+        if i not in out:
+            p = eltern.get(i)
+            out[i] = _lokal(nodes[i]) if p is None else welt(p) @ _lokal(nodes[i])
+        return out[i]
+
+    for i in range(len(nodes)):
+        welt(i)
+    return out
+
+
+def gelenke_anhaengen(glb: Glb, gelenke: list[dict], skin: int = 0) -> list[int]:
+    """Neue Gelenk-Knoten anlegen und hinten an ``skin.joints`` anhängen.
+
+    ``gelenke``: je Eintrag ``name``, ``eltern`` (Name eines vorhandenen oder vorher in der Liste angelegten
+    Knotens), optional ``translation``, ``rotation``, ``scale``, ``extras``. Bestehende Knoten behalten Index,
+    TRS und Reihenfolge im Skin; die inversen Bindematrizen der alten Gelenke bleiben unverändert, die neuen
+    werden aus der Ruhepose berechnet. Rückgabe: Indizes der neuen Knoten."""
+    nodes = glb.j["nodes"]
+    s = glb.j["skins"][skin]
+    namen = {n.get("name") for n in nodes}
+    neu_idx = []
+    for g in gelenke:
+        if not g.get("name") or g["name"] in namen:
+            raise ValueError(f"Gelenkname fehlt oder ist schon vergeben: {g.get('name')}")
+        eltern = glb.knoten_nach_pfad(g["eltern"])
+        if "mesh" in nodes[eltern]:
+            raise ValueError(f"Elternknoten hat ein Mesh: {g['eltern']}")
+        n = {"name": g["name"]}
+        for feld in ("translation", "rotation", "scale"):
+            if g.get(feld) is not None:
+                n[feld] = [float(v) for v in g[feld]]
+        if g.get("extras"):
+            n["extras"] = g["extras"]
+        nodes.append(n)
+        k = len(nodes) - 1
+        nodes[eltern].setdefault("children", []).append(k)
+        namen.add(g["name"])
+        neu_idx.append(k)
+    welt = welt_matrizen(glb)
+    n_alt = len(s["joints"])
+    if "inverseBindMatrices" in s:
+        alt = glb.roh(s["inverseBindMatrices"]).astype(np.float32).reshape(n_alt, 16)
+    else:
+        alt = np.tile(np.eye(4, dtype=np.float32).reshape(1, 16), (n_alt, 1))
+    # glTF speichert spaltenweise: Matrix transponiert flach ablegen
+    zusatz = np.stack([np.linalg.inv(welt[k]).T.reshape(16) for k in neu_idx]).astype(np.float32)
+    s["joints"] = list(s["joints"]) + neu_idx
+    s["inverseBindMatrices"] = glb.accessor_neu(np.concatenate([alt, zusatz], axis=0))
+    return neu_idx
+
+
+def kanal_setzen(glb: Glb, clip: str, knoten: str, pfad: str, zeiten, werte, interpolation: str = "LINEAR") -> None:
+    """Animationskanal (``translation``/``rotation``/``scale``) eines Knotens in Clip ``clip`` schreiben.
+    Ein vorhandener Kanal desselben Ziels wird ersetzt, alle anderen Kanäle bleiben unberührt."""
+    if pfad not in ("translation", "rotation", "scale"):
+        raise ValueError(f"Pfad nicht unterstützt: {pfad}")
+    an = next((a for a in glb.j.get("animations", []) if a.get("name") == clip), None)
+    if an is None:
+        raise KeyError(f"Clip nicht vorhanden: {clip}")
+    t = np.asarray(zeiten, dtype=np.float32).reshape(-1)
+    v = np.asarray(werte, dtype=np.float32).reshape(len(t), -1)
+    if v.shape[1] != (4 if pfad == "rotation" else 3):
+        raise ValueError("Wertebreite passt nicht zum Pfad")
+    if len(t) > 1 and np.any(np.diff(t) <= 0):
+        raise ValueError("Zeiten müssen streng steigen")
+    ki = glb.knoten_nach_pfad(knoten)
+    sampler = {"input": glb.accessor_neu(t, minmax=True), "output": glb.accessor_neu(v),
+               "interpolation": interpolation}
+    for c in an["channels"]:
+        if c["target"].get("node") == ki and c["target"].get("path") == pfad:
+            if sum(1 for x in an["channels"] if x["sampler"] == c["sampler"]) == 1:
+                an["samplers"][c["sampler"]] = sampler
+                return
+            # Sampler wird mit anderen Kanälen geteilt -> eigenen anlegen
+            an["samplers"].append(sampler)
+            c["sampler"] = len(an["samplers"]) - 1
+            return
+    an["samplers"].append(sampler)
+    an["channels"].append({"sampler": len(an["samplers"]) - 1, "target": {"node": ki, "path": pfad}})

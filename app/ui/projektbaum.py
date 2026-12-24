@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPolygonF
-from PySide6.QtWidgets import QLabel, QMenu, QSizePolicy, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QSizePolicy, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget
 
 from app import kern
 from app.ui import entscheidung
@@ -65,6 +65,9 @@ class Projektbaum(QWidget):
     dateien = Signal(list)
     modell_geklickt = Signal(str, str, object)      # nach dem Klick auf ein Modell (Bereich, Modell, Version)
     modell_doppelt = Signal(str, str, object)       # nach dem Doppelklick auf ein Modell
+    von_aussen = Signal()                           # auf der Platte hat sich etwas geändert (KI/MCP, anderer Worker) – Baum ist neu
+
+    PRUEF_MS = 3000                                 # so oft wird die Platte auf neue Bereiche/Modelle/Versionen geprüft
 
     def __init__(self, kontext):
         super().__init__()
@@ -93,13 +96,41 @@ class Projektbaum(QWidget):
         kontext.daten_geaendert.connect(self.neu)
         kontext.auswahl_geaendert.connect(self._auswahl_folgen)
         kontext.projekt_geaendert.connect(lambda _: self.neu())
+        # Änderungen von außen nachladen: alle paar Sekunden und sobald das Fenster wieder den Fokus bekommt.
+        # (Früher las der Baum nur bei Änderungen aus der Oberfläche neu – von der KI angelegte Bereiche fehlten bis zum Neustart.)
+        self._stand = None
+        self._wacht = QTimer(self)
+        self._wacht.setInterval(self.PRUEF_MS)
+        self._wacht.timeout.connect(self.pruefe_platte)
+        self._wacht.start()
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._app_zustand)
         self.neu()
+
+    def _app_zustand(self, zustand):
+        if zustand == Qt.ApplicationActive:          # zurück ins Fenster: sofort nachsehen
+            self.pruefe_platte()
+
+    def _plattenstand(self):
+        return kern.wert("projekte.stand", standard=None)
+
+    def pruefe_platte(self) -> bool:
+        """Liest den Baum neu, wenn sich auf der Platte etwas geändert hat. Rückgabe: ob neu geladen wurde."""
+        st = self._plattenstand()
+        if st is None or st == self._stand:
+            return False
+        self.neu()
+        self.von_aussen.emit()
+        return True
 
     def paintEvent(self, _):
         male_flaeche(self, "seite")
 
     def neu(self, *_):
         k = self.kontext
+        self._stand = self._plattenstand()
+        rollen = self.baum.verticalScrollBar().value()      # Neuaufbau soll nicht nach oben springen
         self.baum.blockSignals(True)
         self.baum.clear()
         projekte = kern.wert("projekte.liste", standard=[])
@@ -161,6 +192,7 @@ class Projektbaum(QWidget):
             self.baum.addTopLevelItem(leer)
         if waehlen:
             self.baum.setCurrentItem(waehlen)
+        self.baum.verticalScrollBar().setValue(rollen)
         self.baum.blockSignals(False)
 
     def _auswahl_folgen(self):

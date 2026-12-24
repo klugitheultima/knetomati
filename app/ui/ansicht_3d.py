@@ -262,6 +262,10 @@ class Ansicht3DSeite(QWidget):
                                  tip=("Versionen vergleichen", "Zeigt zwei Versionen nebeneinander. Drehen in einer Hälfte dreht die andere mit.",
                                       "", "Rechtsklick auf eine Version unten: „Mit … vergleichen“."))
         leiste.layout().addWidget(self.b_vergleich)
+        self.b_bewegung = knopf("🦾 Bewegung", "werkzeug", checkbar=True, klick=self._bewegung_knopf,
+                                tip=("Bewegung", "Gelenke analysieren: Drehpunkte, Achsen und Grenzbereiche im 3D, je Gelenk ein Regler, "
+                                     "Animationen abspielen und Durchdringungen finden.", "", "Öffnet daneben die Schublade „Bewegung“."))
+        leiste.layout().addWidget(self.b_bewegung)
         # Ansicht-Optionen: seltener gebraucht, darum in einem Menü
         self.b_optionen = knopf("👁 Ansicht ▾", "werkzeug", tip=("Ansicht-Optionen", "Maßstabsfigur, Kollisionskörper, RTS-Kamera, Bild speichern."))
         self.optionen_menue = QMenu(self)
@@ -381,6 +385,12 @@ class Ansicht3DSeite(QWidget):
         self.schublade.geschlossen.connect(self._platz_fuer_schublade)
         hl.addWidget(self.schublade)
         sm = {k: self.schublade.seite(k, nr, t, u) for k, nr, t, u in BEREICHE[:3]}
+        # Modus „Bewegung“: eigene Schublade (Gelenke, Clips, Durchdringung), 3D bleibt daneben
+        from app.ui.bewegung import BewegungPanel
+        self.bewegung = BewegungPanel(self.ansicht, getattr(fenster, "hg", None))
+        self.schublade.seite("bewegung", "B", "Bewegung", "Wie weit schwenkt, kippt, lenkt es? Regler stellen, Bereiche "
+                             "abfahren, Clips abspielen, Durchdringungen finden.").addWidget(self.bewegung)
+        self.schublade.geschlossen.connect(self._bewegung_ende)
 
         # --- rechts: vier große Kacheln; „Entscheiden“ hat die großen Knöpfe direkt dabei
         spalte = QWidget()
@@ -560,6 +570,8 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Kacheln & Schublade ----------
     def schublade_oeffnen(self, schluessel: str):
+        if schluessel != "bewegung":
+            self._bewegung_ende()
         self.schublade.zeige(schluessel)
         self._schublade_breite()
         self._kacheln_markieren()
@@ -571,6 +583,34 @@ class Ansicht3DSeite(QWidget):
         offen = self.schublade.ist_offen()
         self.info.setVisible(not offen)
         self.vergleich.setVisible(not offen and self._vgl_version is None)
+
+    # ---------- Bewegung ----------
+    def _bewegung_knopf(self, an: bool):
+        if an:
+            self.bewegung_starten()
+        elif self.schublade.ist_offen("bewegung"):
+            self.schublade.schliessen()
+
+    def bewegung_starten(self) -> bool:
+        """Öffnet die Schublade „Bewegung“ für die gezeigte Version (Vergleich wird dafür beendet)."""
+        if self._vgl_version is not None:
+            self._vergleich_beenden()
+        if self.stapel_3d.currentWidget() is not self.ansicht:
+            self._eingabe_schliessen()
+        self.schublade_oeffnen("bewegung")
+        self.spalte.hide()                        # mehr Platz für die Bühne; die Kacheln kommen beim Schließen zurück
+        self.b_bewegung.setChecked(True)
+        vd = self.kontext.version_dir()
+        self.bewegung.aktivieren(vd / "modell.glb" if vd is not None else None)
+        return True
+
+    def _bewegung_ende(self):
+        if getattr(self, "bewegung", None) is not None and self.bewegung.aktiv:
+            self.bewegung.deaktivieren()
+        if hasattr(self, "b_bewegung"):
+            self.b_bewegung.setChecked(False)
+        if hasattr(self, "spalte"):
+            self.spalte.show()
 
     def schublade_umschalten(self, schluessel: str):
         """Klick auf eine Kachel: öffnet ihre Schublade; ist sie schon offen, klappt sie zu."""
@@ -621,7 +661,9 @@ class Ansicht3DSeite(QWidget):
             self._vergleich_beenden()
         if self.b_alle.isChecked() != (zustand == "baum"):
             self._baum_umschalten(zustand == "baum")
-        if zustand in self.kacheln:
+        if zustand == "bewegung":
+            self.bewegung_starten()
+        elif zustand in self.kacheln:
             self.schublade_oeffnen(zustand)
         elif zustand.startswith("vergleich"):
             self.vergleich_starten()
@@ -801,6 +843,8 @@ class Ansicht3DSeite(QWidget):
             self.b_vergleich.setChecked(False)
             k.meldung.emit("Zum Vergleichen braucht dieses Modell mindestens zwei Versionen.")
             return False
+        if self.schublade.ist_offen("bewegung"):          # Vergleich und Bewegung schließen sich aus
+            self.schublade.schliessen()
         if mit not in vs or mit == k.version:
             mit = self._partner(vs)
         if self._eingabe_pfad is not None:
@@ -1000,6 +1044,8 @@ class Ansicht3DSeite(QWidget):
         gleich = self._geladen_fuer == (k.bereich, k.modell)
         self._geladen_fuer = (k.bereich, k.modell)
         self.ansicht.laden(vd / "modell.glb", vorschau[0] if vorschau else None, kamera_behalten=gleich)
+        if self.bewegung.aktiv:                  # Bewegung offen: Gelenke der neuen Version lesen
+            self.bewegung.laden(vd / "modell.glb", anwenden=False)
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
         gi = kern.wert("glb.info", vd / "modell.glb", standard=None) if (vd / "modell.glb").is_file() else None
         zeilen = []

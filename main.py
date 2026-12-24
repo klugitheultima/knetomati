@@ -92,6 +92,10 @@ def main(argv=None) -> int:
         fenster.close()
         return code
     fenster.show()
+    fehler_pakete = os.environ.pop("KNETOMATI_ABHAENGIGKEITEN_FEHLER", "")   # von start.sh (Nachinstallieren klappte nicht)
+    if fehler_pakete:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(2500, lambda: fenster.toasts.zeige(fehler_pakete, "fehler", dauer_ms=60000))
     # Hauptfenster zu = Programm zu. Sonst lief der Prozess unsichtbar weiter,
     # wenn noch ein verstecktes Fenster oder ein Hintergrund-Thread lebte.
     app.setQuitOnLastWindowClosed(True)

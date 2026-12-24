@@ -1,0 +1,540 @@
+"""Gelenke und Bewegungen eines Modells lesen und prüfen (numpy, ohne Blender, ohne Qt).
+
+Quellen, in dieser Reihenfolge:
+1. GLB-Knoten mit ``extras.knetomati.beweglich`` (Baugruppen-Export „gelenke: im_teil“) oder Gelenk-Knoten mit
+   ``extras.knetomati.gelenk_fuer`` (Export „eigener_knoten“). Achse und Drehpunkt sind in Dateikoordinaten
+   (Ruhestellung), Grenzen bei Drehungen in Grad, bei Schienen in Metern.
+2. ``teile.json`` neben der GLB (Teileliste der Baugruppe): bewegliche Teile, die in der GLB nicht beschrieben sind.
+3. Skelett (glTF-Skins): jeder Knochen ist ein Gelenk ohne feste Achse und ohne Grenzen.
+
+Dazu die Animations-Clips (Name, Dauer, bewegte Knoten). ``gelenk_pruefen`` und ``clip_pruefen`` messen, ob sich
+Teile beim Bewegen durchdringen (über ``freilauf``). Für geskinnte Figuren gibt es noch keine Durchdringungsprüfung.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from core.dienste import freilauf as fl
+from core.dienste import glb as glb_info
+from core.dienste import glb_geometrie as gg
+
+ART_EINHEIT = {"drehen": "grad", "scharnier": "grad", "schiene": "m", "knochen": "grad"}
+VOLLKREIS = (-180.0, 180.0)        # Schieberbereich für Drehteile ohne Grenzen (z. B. Räder, Turm)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hilfen
+
+def _eltern(nodes: list[dict]) -> dict[int, int]:
+    return {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
+
+
+def ist_kollision(name: str, extras: dict | None = None) -> bool:
+    """Kollisionskörper (Godot-Suffixe, „…_Kollision“, extras.knetomati.kollision_fuer) – wie im 3D-Viewer."""
+    n = (name or "").lower()
+    if n.endswith(("-col", "-colonly", "-convcol", "-convcolonly")) or "_kollision" in n or glb_info.nur_kollision(name):
+        return True
+    return bool(((extras or {}).get("knetomati") or {}).get("kollision_fuer"))
+
+
+def _vektor(v, n=3):
+    try:
+        out = [float(x) for x in v][:n]
+        return out if len(out) == n and all(math.isfinite(x) for x in out) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm(a):
+    a = np.asarray(a, float)
+    ln = float(np.linalg.norm(a))
+    return (a / ln).round(6).tolist() if ln > 1e-12 else None
+
+
+def _achsname(a) -> str:
+    """„X“, „−Y“ … für Hauptachsen, sonst die Zahlen."""
+    if a is None:
+        return "frei"
+    for i, n in enumerate("XYZ"):
+        e = [0.0, 0.0, 0.0]
+        e[i] = 1.0
+        if np.allclose(a, e, atol=1e-4):
+            return n
+        e[i] = -1.0
+        if np.allclose(a, e, atol=1e-4):
+            return "−" + n
+    return "(" + ", ".join(f"{x:.2f}" for x in a) + ")"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Gelenke lesen
+
+def _abhaengig(extras: dict, eltern_gelenk: str | None) -> dict | None:
+    """Untergrenze, die vom Winkel des Elterngelenks abhängt (extras.senkung_grenzen: je_grad_min_rad, 0 … 359°)."""
+    sg = extras.get("senkung_grenzen")
+    if not isinstance(sg, dict):
+        return None
+    je = sg.get("je_grad_min_rad")
+    if not isinstance(je, list) or len(je) < 2:
+        return None
+    try:
+        werte = [round(math.degrees(float(x)), 4) for x in je]
+    except (TypeError, ValueError):
+        return None
+    out = {"art": "untergrenze_je_grad", "von": eltern_gelenk, "je_grad_min": werte,
+           "bedeutung": str(sg.get("bedeutung") or ""), "luft_m": sg.get("luft_m")}
+    if sg.get("max_rad") is not None:
+        out["max"] = round(math.degrees(float(sg["max_rad"])), 4)
+    return out
+
+
+def untergrenze_bei(gelenk: dict, eltern_winkel: float) -> float | None:
+    """Abhängige Untergrenze des Gelenks bei diesem Winkel des Elterngelenks (Grad) – oder None."""
+    ab = gelenk.get("abhaengig") or {}
+    je = ab.get("je_grad_min") or []
+    if not je:
+        return None
+    return je[int(math.floor(eltern_winkel)) % len(je)]
+
+
+def lesen(glb_pfad, teile_json=None) -> dict:
+    """Alle Gelenke und Clips einer GLB.
+
+    Rückgabe: {gelenke: [{name, knoten, pfad, art, einheit, achse, achse_text, punkt, grenzen, eltern_teil,
+    eltern_gelenk, quelle, abhaengig?}], clips: [{name, dauer_s, kanaele, knoten}], figur, knochen}.
+    ``knoten`` ist der Knoten, der sich bewegt (Name, eindeutig in der Datei)."""
+    glb_pfad = Path(glb_pfad)
+    j, _ = gg._chunks(glb_pfad)
+    nodes = j.get("nodes", [])
+    eltern = _eltern(nodes)
+    pfade = {i: p for p, i in fl._pfade(j).items()}
+    name_idx: dict[str, int] = {}
+    for i, n in enumerate(nodes):
+        name_idx.setdefault(n.get("name", f"node{i}"), i)
+
+    roh: list[tuple[int, dict, dict]] = []        # (Index des bewegten Knotens, beweglich, Zusatz)
+    gesehen: set[int] = set()
+    for i, n in enumerate(nodes):
+        ex = n.get("extras") or {}
+        kn = ex.get("knetomati") or {}
+        if kn.get("gelenk_fuer"):                 # eigener Gelenk-Knoten „<Teil>_Gelenk“
+            b = {k: kn.get(k) for k in ("art", "achse", "punkt", "grenzen")}
+            roh.append((i, b, {"name": kn["gelenk_fuer"], "extras": ex}))
+            gesehen.add(i)
+    for i, n in enumerate(nodes):
+        ex = n.get("extras") or {}
+        kn = ex.get("knetomati") or {}
+        b = kn.get("beweglich")
+        if not isinstance(b, dict):
+            continue
+        ziel = b.get("gelenk") or kn.get("teil") or n.get("name")
+        k = name_idx.get(ziel, i)
+        if k in gesehen:                          # schon über den Gelenk-Knoten erfasst
+            continue
+        roh.append((k, b, {"name": kn.get("teil") or n.get("name", f"node{i}"), "extras": ex,
+                           "eltern_teil": kn.get("eltern")}))
+        gesehen.add(k)
+
+    gelenk_knoten = {i: z["name"] for i, _, z in roh}
+
+    def eltern_gelenk(i):
+        while i in eltern:
+            i = eltern[i]
+            if i in gelenk_knoten:
+                return gelenk_knoten[i]
+        return None
+
+    gelenke = []
+    for i, b, z in roh:
+        art = b.get("art") if b.get("art") in ART_EINHEIT else "drehen"
+        achse = _norm(_vektor(b.get("achse")) or [0, 1, 0])
+        punkt = _vektor(b.get("punkt"))
+        if punkt is None:
+            punkt = fl._weltmatrix(j, i)[:3, 3].round(6).tolist()
+        gr = b.get("grenzen")
+        grenzen = sorted(float(x) for x in gr) if isinstance(gr, (list, tuple)) and len(gr) == 2 else None
+        eg = eltern_gelenk(i)
+        e = {"name": z["name"], "knoten": nodes[i].get("name", f"node{i}"), "pfad": pfade.get(i, ""), "art": art,
+             "einheit": ART_EINHEIT[art], "achse": achse, "achse_text": _achsname(achse), "punkt": punkt,
+             "grenzen": grenzen, "eltern_teil": z.get("eltern_teil") or (nodes[eltern[i]].get("name") if i in eltern else None),
+             "eltern_gelenk": eg, "quelle": "glb"}
+        ab = _abhaengig(z.get("extras") or {}, eg)
+        if ab:
+            e["abhaengig"] = ab
+        gelenke.append(e)
+
+    gelenke.sort(key=lambda g: g["pfad"] or g["name"])     # Baumreihenfolge: Eltern vor Kindern (Lenkung vor Rad)
+
+    # Teileliste (teile.json): bewegliche Teile, die die GLB nicht selbst beschreibt
+    tj = Path(teile_json) if teile_json else glb_pfad.with_name("teile.json")
+    namen = {g["name"] for g in gelenke}
+    if tj.is_file():
+        try:
+            teile = json.loads(tj.read_text(encoding="utf-8")).get("teile", [])
+        except (OSError, ValueError, AttributeError):
+            teile = []
+        for t in teile:
+            b = t.get("beweglich") if isinstance(t, dict) else None
+            if not isinstance(b, dict) or t.get("name") in namen:
+                continue
+            art = b.get("art") if b.get("art") in ART_EINHEIT else "drehen"
+            achse = _norm(_vektor(b.get("achse")) or [0, 1, 0])
+            gr = b.get("grenzen")
+            k = name_idx.get(t["name"])
+            gelenke.append({"name": t["name"], "knoten": t["name"] if k is not None else None,
+                            "pfad": pfade.get(k, "") if k is not None else "", "art": art, "einheit": ART_EINHEIT[art],
+                            "achse": achse, "achse_text": _achsname(achse), "punkt": _vektor(b.get("punkt")),
+                            "grenzen": sorted(float(x) for x in gr) if isinstance(gr, (list, tuple)) and len(gr) == 2 else None,
+                            "eltern_teil": t.get("eltern"), "eltern_gelenk": None, "quelle": "teile.json",
+                            "fehlt_in_glb": k is None})
+            namen.add(t["name"])
+
+    # Skelett
+    knochen = []
+    for s in j.get("skins", []):
+        for ji in s.get("joints", []):
+            if ji >= len(nodes) or nodes[ji].get("name") in namen:
+                continue
+            nm = nodes[ji].get("name", f"node{ji}")
+            e_i = eltern.get(ji)
+            knochen.append({"name": nm, "knoten": nm, "pfad": pfade.get(ji, ""), "art": "knochen", "einheit": "grad",
+                            "achse": None, "achse_text": "frei (Kugelgelenk)",
+                            "punkt": fl._weltmatrix(j, ji)[:3, 3].round(5).tolist(), "grenzen": None,
+                            "eltern_teil": nodes[e_i].get("name") if e_i is not None else None,
+                            "eltern_gelenk": nodes[e_i].get("name") if e_i in set(s.get("joints", [])) else None,
+                            "quelle": "skelett"})
+            namen.add(nm)
+
+    return {"gelenke": gelenke + knochen, "clips": clips(j), "figur": bool(j.get("skins")),
+            "knochen": len(knochen)}
+
+
+def clips(j: dict) -> list[dict]:
+    nodes = j.get("nodes", [])
+    out = []
+    for a in j.get("animations", []):
+        dauer = 0.0
+        ziele = set()
+        for s in a.get("samplers", []):
+            acc = j["accessors"][s["input"]]
+            if acc.get("max"):
+                dauer = max(dauer, float(acc["max"][0]))
+        for c in a.get("channels", []):
+            n = c.get("target", {}).get("node")
+            if n is not None and n < len(nodes):
+                ziele.add(nodes[n].get("name", f"node{n}"))
+        out.append({"name": a.get("name", f"Clip {len(out) + 1}"), "dauer_s": round(dauer, 4),
+                    "kanaele": len(a.get("channels", [])), "knoten": sorted(ziele)})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Gemeinsame Messung: bewegte Teile gegen ruhende, ohne Paare, die sich schon in der Grundstellung berühren
+
+def _netz_knoten(j: dict) -> list[int]:
+    """Sichtbare Mesh-Knoten (ohne Kollisionskörper, auch nicht deren Kinder)."""
+    nodes = j.get("nodes", [])
+    eltern = _eltern(nodes)
+    out = []
+    for i, n in enumerate(nodes):
+        if "mesh" not in n:
+            continue
+        k, koll = i, False
+        while True:
+            if ist_kollision(nodes[k].get("name", ""), nodes[k].get("extras")):
+                koll = True
+                break
+            if k not in eltern:
+                break
+            k = eltern[k]
+        if not koll:
+            out.append(i)
+    return out
+
+
+def _unterbaum(nodes, i) -> set[int]:
+    out, stapel = set(), [i]
+    while stapel:
+        k = stapel.pop()
+        out.add(k)
+        stapel.extend(nodes[k].get("children", []))
+    return out
+
+
+def _teil_name(nodes, i) -> str:
+    kn = ((nodes[i].get("extras") or {}).get("knetomati") or {})
+    return kn.get("teil") or nodes[i].get("name", f"node{i}")
+
+
+class _Modell:
+    """Dreiecke je Teil in Ruhestellung (Weltkoordinaten), dazu Knotenbaum – einmal lesen, oft messen."""
+
+    def __init__(self, glb_pfad):
+        self.pfad = Path(glb_pfad)
+        self.j, self.bin = gg._chunks(self.pfad)
+        self.nodes = self.j.get("nodes", [])
+        self.eltern = _eltern(self.nodes)
+        pf = fl._pfade(self.j)
+        self.pfad_von = {i: p for p, i in pf.items()}
+        self.pfade = pf
+        self.netze = [i for i in _netz_knoten(self.j)]
+        self.ruhe = {i: fl.dreiecke(self.pfad, [self.pfad_von[i]], unterbaum=False) for i in self.netze}
+        self.netze = [i for i in self.netze if len(self.ruhe[i])]
+
+    def teile(self, knoten: list[int], matrizen: dict[int, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+        """Dreiecke je Teilname (mehrere Knoten eines Teils zusammen), optional je Knoten bewegt."""
+        out: dict[str, list] = {}
+        for i in knoten:
+            t = self.ruhe[i] if matrizen is None or i not in matrizen else fl.anwenden(self.ruhe[i], matrizen[i])
+            out.setdefault(_teil_name(self.nodes, i), []).append(t)
+        return {k: np.concatenate(v) for k, v in out.items()}
+
+
+def _verbunden(bewegt: dict[str, np.ndarray], fest: dict[str, np.ndarray]) -> set[tuple[str, str]]:
+    """Paare, die sich schon in der Grundstellung schneiden: Gelenkverbindung (z. B. Rohrwurzel im Turm) – nicht werten."""
+    out = set()
+    for a, ta in bewegt.items():
+        for b, tb in fest.items():
+            if a != b and fl.abstand(ta, tb, 0.0)["schnitt"]:
+                out.add((a, b))
+    return out
+
+
+def _messen(bewegt: dict[str, np.ndarray], fest: dict[str, np.ndarray], ausnahmen: set, grenze: float) -> dict:
+    """Kleinster Abstand bewegte ↔ ruhende Teile (ohne Ausnahmen). Schnitt zählt als Abstand 0."""
+    best = {"abstand_m": None, "schnitt": False, "schnittpaare": 0, "punkt": None, "teil": None}
+    bd = math.inf
+    for a, ta in bewegt.items():
+        gegen = [tb for b, tb in fest.items() if b != a and (a, b) not in ausnahmen]
+        if not gegen:
+            continue
+        r = fl.abstand(ta, np.concatenate(gegen), grenze)
+        best["schnittpaare"] += r["schnittpaare"]
+        d = 0.0 if r["schnitt"] else (r["abstand_m"] if r["abstand_m"] is not None else math.inf)
+        if r["schnitt"]:
+            best["schnitt"] = True
+        if d < bd:
+            bd = d
+            best.update(abstand_m=r["abstand_m"], punkt=r["punkt_a"], teil=a)
+    return best
+
+
+def _betroffen(bewegt: dict[str, np.ndarray], fest: dict[str, np.ndarray], ausnahmen: set, grenze: float,
+               luft: float) -> list[dict]:
+    """Welche Teile berühren sich (Schnitt oder Abstand unter Luft)? [{teil, gegen, schnitt, abstand_m, punkt}]"""
+    out = []
+    for a, ta in bewegt.items():
+        for b, tb in fest.items():
+            if a == b or (a, b) in ausnahmen:
+                continue
+            r = fl.abstand(ta, tb, grenze)
+            if r["schnitt"] or (r["abstand_m"] is not None and r["abstand_m"] < max(luft, 1e-6)):
+                out.append({"teil": b, "gegen": a, "schnitt": r["schnitt"], "abstand_m": r["abstand_m"],
+                            "punkt": r["punkt_a"]})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Gelenkstellungen → Weltmatrizen
+
+def gelenk_matrix(g: dict, wert: float) -> np.ndarray:
+    """Bewegung eines Gelenks in Ruhe-Weltkoordinaten: Drehung (Grad) um achse durch punkt, Schiene (m) entlang achse."""
+    if g["art"] == "schiene":
+        m = np.eye(4)
+        m[:3, 3] = np.asarray(g["achse"], float) * float(wert)
+        return m
+    return fl.drehmatrix(g["achse"], g["punkt"], math.radians(float(wert)))
+
+
+def _stellungs_matrizen(mod: _Modell, gelenke: list[dict], stellung: dict[str, float]) -> dict[int, np.ndarray]:
+    """Je Mesh-Knoten die Bewegung aus allen Gelenken darüber (von der Wurzel her verkettet)."""
+    knoten_gelenk = {}
+    for g in gelenke:
+        if g.get("knoten") and g["art"] != "knochen" and g["name"] in stellung:
+            i = mod.pfade.get(g["pfad"]) if g.get("pfad") else None
+            if i is not None:
+                knoten_gelenk[i] = g
+    out = {}
+    for i in mod.netze:
+        kette, k = [], i
+        while True:
+            if k in knoten_gelenk:
+                kette.append(knoten_gelenk[k])
+            if k not in mod.eltern:
+                break
+            k = mod.eltern[k]
+        m = np.eye(4)
+        for g in reversed(kette):                  # Wurzel zuerst: M_wurzel · … · M_blatt
+            m = m @ gelenk_matrix(g, stellung[g["name"]])
+        out[i] = m
+    return out
+
+
+def bereich(g: dict) -> tuple[float, float]:
+    """Schieberbereich eines Gelenks: Grenzen, sonst ganze Drehung (Schiene: 0 … 1 m)."""
+    if g.get("grenzen"):
+        return float(g["grenzen"][0]), float(g["grenzen"][1])
+    return (0.0, 1.0) if g["art"] == "schiene" else VOLLKREIS
+
+
+def gelenk_pruefen(glb_pfad, gelenk: str, schritt: float | None = None, luft: float = 0.0, grenze: float = 0.3,
+                   von: float | None = None, bis: float | None = None, stellung: dict | None = None) -> dict:
+    """Bewegt ein Gelenk über seinen Bereich (Grenzen, sonst ganze Drehung) und misst gegen alle anderen Teile.
+
+    stellung: Werte anderer Gelenke {name: wert}, in denen geprüft wird (z. B. Turm auf 180°, dann das Rohr senken).
+    Teile, die sich schon in der Grundstellung berühren (Gelenkverbindung), werden nicht gewertet (``verbunden``).
+    Rückgabe: posen [{pose, abstand_m, schnitt, schnittpaare, punkt, teil}], kleinster_abstand_m, schlechteste_pose,
+    posen_mit_schnitt, frei, beruehrt_bei, betroffen (an der schlechtesten Stellung), bewegte_teile, verbunden."""
+    mod = _Modell(glb_pfad)
+    info = lesen(glb_pfad)
+    g = next((x for x in info["gelenke"] if x["name"] == gelenk or x["knoten"] == gelenk), None)
+    if g is None:
+        raise ValueError(f"Gelenk „{gelenk}“ nicht gefunden")
+    if g["art"] == "knochen":
+        raise ValueError("Für Skelett-Gelenke (Figuren) gibt es noch keine Durchdringungsprüfung")
+    if not g.get("knoten") or g.get("fehlt_in_glb"):
+        raise ValueError(f"Gelenk „{gelenk}“ hat keinen Knoten in der GLB")
+    ki = fl._suche(mod.pfade, g["pfad"] or g["knoten"])
+    sub = _unterbaum(mod.nodes, ki)
+    bew = [i for i in mod.netze if i in sub]
+    fest = [i for i in mod.netze if i not in sub]
+    if not bew:
+        raise ValueError(f"Am Gelenk „{gelenk}“ hängt keine sichtbare Geometrie")
+    ausnahmen = _verbunden(mod.teile(bew), mod.teile(fest))
+    lo, hi = bereich(g)
+    lo = lo if von is None else float(von)
+    hi = hi if bis is None else float(bis)
+    st = float(schritt) if schritt else max(abs(hi - lo) / 24, 1e-4)
+    basis = {k: float(v) for k, v in (stellung or {}).items() if k != g["name"]}
+    posen = []
+    schlecht = (math.inf, None)
+    for w in (fl.winkel_liste(lo, hi, st) if hi > lo else [lo]):
+        mats = _stellungs_matrizen(mod, info["gelenke"], {**basis, g["name"]: w})
+        r = _messen(mod.teile(bew, mats), mod.teile(fest, mats), ausnahmen, grenze)
+        posen.append({"pose": round(w, 6), **r})
+        d = 0.0 if r["schnitt"] else (r["abstand_m"] if r["abstand_m"] is not None else math.inf)
+        if d < schlecht[0] or schlecht[1] is None:
+            schlecht = (d, w)
+    mats = _stellungs_matrizen(mod, info["gelenke"], {**basis, g["name"]: schlecht[1]})
+    betroffen = _betroffen(mod.teile(bew, mats), mod.teile(fest, mats), ausnahmen, grenze, luft)
+    schnitte = sum(1 for z in posen if z["schnitt"])
+    kleinster = None if math.isinf(schlecht[0]) else schlecht[0]
+    return {"gelenk": g["name"], "knoten": g["knoten"], "art": g["art"], "einheit": g["einheit"], "von": lo, "bis": hi,
+            "schritt": st, "stellung": basis, "posen": posen, "kleinster_abstand_m": kleinster,
+            "schlechteste_pose": round(schlecht[1], 6), "posen_mit_schnitt": schnitte, "luft_m": luft, "grenze_m": grenze,
+            "frei": schnitte == 0 and (kleinster is None or kleinster >= luft),
+            "beruehrt_bei": [z["pose"] for z in posen if z["schnitt"] or (z["abstand_m"] is not None and z["abstand_m"] < luft)],
+            "betroffen": betroffen, "bewegte_teile": sorted(mod.teile(bew)),
+            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)]}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Durchdringung in einem Animations-Clip (starre Teile; Figuren mit Skin noch nicht)
+
+def _abtasten(zeiten: np.ndarray, werte: np.ndarray, art: str, t: float, pfad: str):
+    if art == "CUBICSPLINE":                      # [in-Tangente, Wert, out-Tangente] je Schlüssel: nur den Wert nehmen
+        werte = werte.reshape(len(zeiten), 3, -1)[:, 1]
+    else:
+        werte = werte.reshape(len(zeiten), -1)
+    if t <= zeiten[0]:
+        return werte[0]
+    if t >= zeiten[-1]:
+        return werte[-1]
+    k = int(np.searchsorted(zeiten, t, side="right") - 1)
+    if art == "STEP":
+        return werte[k]
+    a, b = werte[k], werte[k + 1]
+    f = (t - zeiten[k]) / max(zeiten[k + 1] - zeiten[k], 1e-12)
+    if pfad == "rotation":
+        if float(np.dot(a, b)) < 0:
+            b = -b
+        q = a * (1 - f) + b * f
+        return q / max(np.linalg.norm(q), 1e-12)
+    return a * (1 - f) + b * f
+
+
+def _weltmatrizen(nodes, eltern, trs) -> dict[int, np.ndarray]:
+    lok = [np.array(glb_info._matrix(nodes[i] if "matrix" in nodes[i] else
+                                     {"translation": trs[i][0], "rotation": trs[i][1], "scale": trs[i][2]}),
+                    float).reshape(4, 4).T for i in range(len(nodes))]
+    out: dict[int, np.ndarray] = {}
+
+    def w(i, tiefe=0):
+        if i not in out:
+            out[i] = (w(eltern[i], tiefe + 1) if i in eltern and tiefe < 64 else np.eye(4)) @ lok[i]
+        return out[i]
+    for i in range(len(nodes)):
+        w(i)
+    return out
+
+
+def clip_pruefen(glb_pfad, clip: str, schritte: int = 24, luft: float = 0.0, grenze: float = 0.3) -> dict:
+    """Spielt einen Clip in ``schritte`` Bildern ab und misst je Bild die bewegten gegen die ruhenden Teile.
+
+    Paare, die sich schon in der Grundstellung schneiden, zählen nicht (Gelenkverbindung). Bewegte Teile werden nicht
+    gegeneinander gemessen. Rückgabe: {clip, dauer_s, bilder: [{zeit_s, abstand_m, schnitt, schnittpaare, punkt,
+    teil, bewegt}], kleinster_abstand_m, schlechteste_zeit_s, bilder_mit_schnitt, frei, betroffen, bewegte_teile, verbunden}."""
+    mod = _Modell(glb_pfad)
+    j, nodes = mod.j, mod.nodes
+    if j.get("skins"):
+        raise ValueError("Für Figuren mit Skelett (Skin) gibt es noch keine Durchdringungsprüfung im Clip")
+    anim = next((a for a in j.get("animations", []) if a.get("name") == clip), None)
+    if anim is None:
+        raise ValueError(f"Clip „{clip}“ nicht gefunden")
+    kanaele, dauer = [], 0.0
+    for c in anim.get("channels", []):
+        s = anim["samplers"][c["sampler"]]
+        pfad = c.get("target", {}).get("path")
+        if pfad not in ("translation", "rotation", "scale") or c["target"].get("node") is None:
+            continue
+        zt = gg._accessor(j, mod.bin, s["input"]).reshape(-1).astype(np.float64)
+        wt = gg._accessor(j, mod.bin, s["output"]).astype(np.float64)
+        if len(zt):
+            kanaele.append((c["target"]["node"], {"translation": 0, "rotation": 1, "scale": 2}[pfad], pfad, zt, wt,
+                            s.get("interpolation", "LINEAR")))
+            dauer = max(dauer, float(zt[-1]))
+    ruhe_trs = [[list(n.get("translation", (0, 0, 0))), list(n.get("rotation", (0, 0, 0, 1))), list(n.get("scale", (1, 1, 1)))]
+                for n in nodes]
+    ruhe = _weltmatrizen(nodes, mod.eltern, ruhe_trs)
+    inv = {i: np.linalg.inv(ruhe[i]) for i in mod.netze}
+    n_bilder = max(1, int(schritte))
+    zeiten = [dauer * b / n_bilder for b in range(n_bilder + 1)] if dauer > 0 else [0.0]
+    stand = []
+    alle_bewegt: set[int] = set()
+    for t in zeiten:
+        trs = [[list(x) for x in r] for r in ruhe_trs]
+        for ni, slot, pfad, zt, wt, art in kanaele:
+            trs[ni][slot] = _abtasten(zt, wt, art, t, pfad).tolist()
+        welt = _weltmatrizen(nodes, mod.eltern, trs)
+        mats = {i: welt[i] @ inv[i] for i in mod.netze}
+        bewegt = [i for i in mod.netze if not np.allclose(mats[i], np.eye(4), atol=1e-6)]
+        alle_bewegt.update(bewegt)
+        stand.append((t, mats, bewegt))
+    alle_b = sorted(alle_bewegt)
+    ausnahmen = _verbunden(mod.teile(alle_b), mod.teile(mod.netze)) if alle_b else set()
+    bilder, schlecht = [], (math.inf, None)
+    for t, mats, bewegt in stand:
+        ruhend = [i for i in mod.netze if i not in bewegt]
+        r = _messen(mod.teile(bewegt, mats), mod.teile(ruhend, mats), ausnahmen, grenze) if bewegt and ruhend else \
+            {"abstand_m": None, "schnitt": False, "schnittpaare": 0, "punkt": None, "teil": None}
+        bilder.append({"zeit_s": round(t, 4), **r, "bewegt": sorted(mod.teile(bewegt)) if bewegt else []})
+        d = 0.0 if r["schnitt"] else (r["abstand_m"] if r["abstand_m"] is not None else math.inf)
+        if bewegt and d < schlecht[0]:
+            schlecht = (d, (t, mats, bewegt))
+    betroffen = []
+    if schlecht[1] is not None:
+        t, mats, bewegt = schlecht[1]
+        ruhend = [i for i in mod.netze if i not in bewegt]
+        betroffen = _betroffen(mod.teile(bewegt, mats), mod.teile(ruhend, mats), ausnahmen, grenze, luft)
+    mit_schnitt = sum(1 for z in bilder if z["schnitt"])
+    kleinster = None if math.isinf(schlecht[0]) else schlecht[0]
+    return {"clip": clip, "dauer_s": round(dauer, 4), "bilder": bilder, "kleinster_abstand_m": kleinster,
+            "schlechteste_zeit_s": None if schlecht[1] is None else round(schlecht[1][0], 4),
+            "bilder_mit_schnitt": mit_schnitt, "luft_m": luft, "grenze_m": grenze,
+            "frei": mit_schnitt == 0 and (kleinster is None or kleinster >= luft), "betroffen": betroffen,
+            "bewegte_teile": sorted(mod.teile(alle_b)) if alle_b else [],
+            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)]}

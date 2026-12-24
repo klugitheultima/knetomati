@@ -7,6 +7,13 @@ Ablauf: Schalter an → alle 30 s prüfen (Jobs der Warteschlange, abholbare Fre
 hintereinander → Countdown-Dialog (120 s, „Nicht ausschalten“). Abgelaufen → letzte Prüfung → Programm sauber beenden
 → ``systemctl poweroff`` (Ausweichbefehle siehe core). Fehler-Jobs verhindern das Ausschalten nicht.
 In Testumgebungen (Temp-/fremde Werkstatt, offscreen, KNETOMATI_KEIN_AUSSCHALTEN=1) nur „würde jetzt ausschalten“.
+
+Fenster schließen bei eingeschaltetem Nachtbetrieb (``Hauptfenster.closeEvent`` / ``app/beenden.py``): Der Dialog sagt
+„Nachtbetrieb ist an – der Rechner geht aus, wenn alles fertig ist“. „Fertig machen / im Hintergrund warten“ versteckt
+das Fenster (Symbol im Systembereich); das Programm läuft weiter, knetet neue Freigaben und wartet auch auf
+Wach-Sperren. Dieser Taktgeber bleibt dabei aktiv und schaltet wie gewohnt mit Countdown aus. So gibt es nie einen
+zweiten Wächter: Ein neuer Programmstart holt nur das versteckte Fenster nach vorn (Einzelinstanz).
+„Rechner bleibt an“ schaltet den Nachtbetrieb aus und beendet sofort.
 """
 
 from __future__ import annotations

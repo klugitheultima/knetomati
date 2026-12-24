@@ -1,0 +1,2 @@
+# Knet-O-MatI – nur für die Tests (./tests.sh). Abwählen: ./installieren.sh --ohne-tests
+pytest>=8

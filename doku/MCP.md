@@ -18,6 +18,8 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `baugruppen_wissen` | Wann zerlegen? Allgemeine Regeln + passende Modellarten zu einem Text (Stichworte), mit prozeduralen Bausteinen, abzutrennenden Teilen und Standard-Bewegungen. Nur lesen |
 | `baugruppe_bauen` | Aus einer Version (KI-Form) und einer Teileliste eine neue Version als Baugruppe bauen (Blender, keine GPU, etwa eine Minute). `nur_pruefen: true` prüft nur die Spec. Liefert Teile, Dreiecke, Maße und die Prüfliste |
 | `freilauf_pruefen` | Freilauf eines Gelenkteils: `beweglich` (Knotenpfad samt Kindern) dreht um `achse` (Punkt: Standard Knotenlage) von `von` bis `bis` in `schritt` Grad; je Stellung kleinster Abstand und Durchdringung gegen `fest` (Standard alle anderen Netze), dazu `frei`, `kleinster_abstand_m`, `schlechteste_pose`. `luft` = geforderter Mindestabstand. Nur lesen, numpy, keine GPU (`core/dienste/freilauf.py`) |
+| `gelenke_lesen` | Alle Gelenke eines Modells (GLB-extras `knetomati.beweglich`/`gelenk_fuer`, `teile.json`, Skelett-Knochen) mit Art, Achse, Drehpunkt, Grenzen, Eltern und abhängigen Grenzen (z. B. `senkung_grenzen`), dazu die Animations-Clips mit Dauer. Nur lesen (`core/dienste/gelenke.py`) |
+| `bewegung_pruefen` | Durchdringung beim Bewegen: `gelenk` über seinen Bereich (optional `stellung` anderer Gelenke, z. B. Turm auf 180°) oder `clip` Bild für Bild; Paare, die sich schon in der Grundstellung berühren, zählen nicht (`verbunden`). Ergebnis: `kleinster_abstand_m`, `beruehrt_bei`/`bilder_mit_schnitt`, `betroffen` (Teile mit Ort). Nicht für Figuren mit Skin. Nur lesen |
 | `lieferungen` | bereitgestellte Modelle |
 | `rundum_ansehen`, `rundum_ansicht_ausschneiden`, `rundum_als_quelle` | 360°-Fotos (Equirect, Doppel-Fischauge, `.insp`): ansehen (Equirect-Vorschau, 8 Ansichten, Fassaden-Vorschläge), perspektivische Ansichten ausschneiden (`yaw`/`pitch`/`fov`/`breite`/`hoehe`), eine Ansicht als Quelle ins Modell übernehmen (Lizenz eigen, Ausschnitt und Stitch-Parameter unter `rundum`). Siehe `core/dienste/rundum.py` |
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
@@ -34,6 +36,9 @@ Arbeitest du als KI-Sitzung länger, ohne dass ein Job in der Warteschlange lieg
   Bilanz der Nacht, letzte Prüfung der App, `ausschalten_gesperrt` (Testumgebung).
 Andere Programme dürfen die Datei auch selbst anlegen. Abgelaufene Sperren, Sperren mit totem Prozess und unlesbare Dateien gelten nicht.
 Protokoll: `werkstatt/logs/nachtbetrieb.log`.
+Schließt Timo das Fenster bei eingeschaltetem Nachtbetrieb und wählt „Fertig machen / im Hintergrund warten, dann Rechner aus“,
+läuft die App unsichtbar weiter (Symbol im Systembereich). Sie holt weiter Freigaben ab und wartet auch auf Wach-Sperren.
+Deine Sperre gilt also auch dann, wenn das Fenster zu ist.
 
 ## Materialplätze
 `kneten` und `auftrag_anlegen` nehmen `materialplaetze` an, z. B. `["ConcreteDark", "Concrete", "Steel", "Team", "LightWarm"]`. Das steht im Auftrag (`auftrag.json`: `materialplaetze`; `auftrag.md` unter „Vorgaben“: `- materialplaetze: A, B, C`).

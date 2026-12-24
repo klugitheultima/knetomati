@@ -1,0 +1,7 @@
+# Knet-O-MatI – optionale Abhängigkeiten. Das Programm läuft auch ohne sie; die Funktion ist dann abgeschaltet.
+# Standardmäßig installiert ./installieren.sh sie mit (abwählen: ./installieren.sh --ohne-diktat).
+
+# Diktat (Mikrofon -> Text, läuft auf der CPU). Groß: zieht onnxruntime, ctranslate2 und PyAV nach (ca. 300 MB).
+# sounddevice braucht die Systembibliothek PortAudio (Paket libportaudio2).
+faster-whisper>=1.2
+sounddevice>=0.5

@@ -92,6 +92,9 @@ def _bruecke_klasse():
         sig_bild = Signal(str)
         sig_ansicht = Signal(str)
         sig_vergleich = Signal(int)
+        sig_gelenk_wert = Signal(str, float)
+        sig_clip = Signal(str)
+        sig_abfahren_fertig = Signal()
 
         @Slot()
         def bereit(self): self.sig_bereit.emit()
@@ -119,6 +122,15 @@ def _bruecke_klasse():
 
         @Slot(int)
         def vergleichGeladen(self, n): self.sig_vergleich.emit(n)
+
+        @Slot(str, float)
+        def gelenkWert(self, name, wert): self.sig_gelenk_wert.emit(name, wert)
+
+        @Slot(str)
+        def clipStand(self, t): self.sig_clip.emit(t)
+
+        @Slot()
+        def abfahrenFertig(self): self.sig_abfahren_fertig.emit()
     return Bruecke
 
 
@@ -132,6 +144,9 @@ class Ansicht3D(QWidget):
     ansicht_gewaehlt = Signal(str)        # Ansichtswürfel/Ansichtsknopf: vorne | hinten | links | rechts | oben | unten | iso | einpassen
     webgl_status = Signal(bool, str)
     vergleich_geladen = Signal(int)       # Vergleichsversion geladen (Dreiecke)
+    gelenk_wert = Signal(str, float)      # Bewegung: Gelenkstellung beim Abfahren (Name, Grad bzw. m)
+    clip_stand = Signal(dict)             # Bewegung: {name, zeit, dauer, laeuft, tempo}
+    abfahren_fertig = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -195,6 +210,9 @@ class Ansicht3D(QWidget):
         self._br.sig_flaeche.connect(self._js_flaeche)
         self._br.sig_ansicht.connect(self.ansicht_gewaehlt)
         self._br.sig_vergleich.connect(self.vergleich_geladen)
+        self._br.sig_gelenk_wert.connect(self.gelenk_wert)
+        self._br.sig_clip.connect(self._js_clip)
+        self._br.sig_abfahren_fertig.connect(self.abfahren_fertig)
         self._kanal = QWebChannel(self._ansicht.page())
         self._kanal.registerObject("bruecke", self._br)
         self._ansicht.page().setWebChannel(self._kanal)
@@ -244,6 +262,12 @@ class Ansicht3D(QWidget):
         except ValueError:
             return
         self.markiert.emit(d["punkt"], d["kamera"])
+
+    def _js_clip(self, text: str):
+        try:
+            self.clip_stand.emit(json.loads(text))
+        except ValueError:
+            pass
 
     def _js_flaeche(self, text: str):
         try:
@@ -363,6 +387,57 @@ class Ansicht3D(QWidget):
         """Kollisionskörper als Drahtgitter einblenden (sonst unsichtbar)."""
         self._kollision = bool(an)
         self._js(f"viewer.kollisionZeigen({'true' if an else 'false'})")
+
+    # ---------- Bewegung (Gelenke, Clips, Skelett, Durchdringung) ----------
+    def bewegung_an(self, gelenke: list[dict]):
+        """Gelenke im Viewer anlegen (Liste aus core.dienste.gelenke.lesen) und Drehpunkte/Achsen/Bereiche zeigen."""
+        self._js(f"viewer.bewegungAn({json.dumps(gelenke)})")
+
+    def bewegung_aus(self):
+        self._js("viewer.bewegungAus && viewer.bewegungAus()")
+
+    def gelenk_setzen(self, name: str, wert: float):
+        self._js(f"viewer.gelenkSetzen({json.dumps(name)}, {float(wert)})")
+
+    def gelenk_grenzen(self, name: str, grenzen):
+        self._js(f"viewer.gelenkGrenzen({json.dumps(name)}, {json.dumps(list(grenzen) if grenzen else None)})")
+
+    def gelenk_waehlen(self, name: str | None):
+        self._js(f"viewer.gelenkWaehlen({json.dumps(name)})")
+
+    def gelenke_zurueck(self):
+        self._js("viewer.gelenkeZurueck()")
+
+    def helfer_zeigen(self, an: bool):
+        self._js(f"viewer.helferZeigen({'true' if an else 'false'})")
+
+    def abfahren(self, name: str | None, sek: float = 3.0):
+        self._js(f"viewer.abfahren({json.dumps(name)}, {float(sek)})")
+
+    def abfahren_stopp(self):
+        self._js("viewer.abfahrenStopp()")
+
+    def skelett_zeigen(self, an: bool):
+        self._js(f"viewer.skelettZeigen({'true' if an else 'false'})")
+
+    def clip_spielen(self, name: str):
+        self._js(f"viewer.clipSpielen({json.dumps(name)})")
+
+    def clip_pause(self, pause: bool):
+        self._js(f"viewer.clipPause({'true' if pause else 'false'})")
+
+    def clip_zeit(self, t: float):
+        self._js(f"viewer.clipZeit({float(t)})")
+
+    def clip_tempo(self, f: float):
+        self._js(f"viewer.clipTempo({float(f)})")
+
+    def clip_stopp(self):
+        self._js("viewer.clipStopp()")
+
+    def teile_markieren(self, namen: list[str], punkte: list | None = None):
+        """Teile rot einfärben und Berührstellen als rote Punkte zeigen (leere Liste = aufheben)."""
+        self._js(f"viewer.teileMarkieren({json.dumps(list(namen or []))}, {json.dumps(list(punkte or []))})")
 
     def js_wert(self, code: str, rueck):
         """Wertet einen JS-Ausdruck aus (für Tests und Diagnose); rueck(wert) kommt asynchron."""

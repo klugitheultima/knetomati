@@ -165,6 +165,23 @@ TOOLS = [
               "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"},
               "grenze": {"type": "number", "description": "Abstände bis zu diesem Wert genau messen (Standard 0,5 m)"}},
              ["projekt", "bereich", "modell", "beweglich", "achse"]), True),
+    ("gelenke_lesen", "Gelenke und Animationen eines Modells: je Gelenk Name, bewegter Knoten, Art (drehen, scharnier, schiene, "
+     "knochen), Achse, Drehpunkt, Grenzen (Grad bzw. m; null = frei), Elternteil und Elterngelenk, abhängige Grenzen; dazu "
+     "die Clips (Name, Dauer). Quellen: GLB-extras, teile.json, Skelett. Nur lesen.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer", "description": "Standard: neueste"}},
+             ["projekt", "bereich", "modell"]), True),
+    ("bewegung_pruefen", "Durchdringung beim Bewegen prüfen: entweder ein Gelenk über seinen Bereich (Grenzen, sonst ganze "
+     "Drehung) oder einen Animations-Clip Bild für Bild. Gemessen wird gegen alle anderen sichtbaren Teile; Teile, die sich "
+     "schon in der Grundstellung berühren (Gelenkverbindung), zählen nicht. Ergebnis: kleinster Abstand, Stellungen/Bilder "
+     "mit Schnitt, betroffene Teile mit Ort. Nicht für Figuren mit Skin. Nur lesen, keine GPU.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer", "description": "Standard: neueste"},
+              "gelenk": {"type": "string", "description": "Name des Gelenks (siehe gelenke_lesen)"},
+              "clip": {"type": "string", "description": "Name des Clips (statt gelenk)"},
+              "stellung": {"type": "object", "description": "andere Gelenke vorher stellen, z. B. {\"Turret\": 180} (Grad bzw. m)"},
+              "schritt": {"type": "number", "description": "Schrittweite (Standard: Bereich/24)"},
+              "bilder": {"type": "integer", "description": "Clip: Zahl der Bilder (Standard 24)"},
+              "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"}},
+             ["projekt", "bereich", "modell"]), True),
     ("wach_halten", "Wach-Sperre setzen: „ich arbeite noch“ – der Nachtbetrieb schaltet den Rechner nicht aus, solange sie gilt. "
      "Gilt bis „bis“ (ISO-Zeit oder Minuten ab jetzt), ohne „bis“ höchstens 12 h, und nur solange diese KI-Sitzung "
      "(MCP-Server) läuft. Danach wach_freigeben(wer).",
@@ -288,6 +305,25 @@ def call_tool(name: str, args: dict) -> dict:
                                         float(a.get("bis", 360)), float(a.get("schritt", 10)), a.get("fest"),
                                         a.get("ohne"), float(a.get("grenze", 0.5)), float(a.get("luft", 0)))
             return _text({"version": n, **erg})
+        if name in ("gelenke_lesen", "bewegung_pruefen"):
+            from core.dienste import gelenke
+            md = projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"])
+            vs = projekte.versionen_liste(md)
+            n = a.get("version", vs[-1] if vs else None)
+            if n is None:
+                raise ValueError("Das Modell hat noch keine Version")
+            g = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n) / "modell.glb"
+            if not g.is_file():
+                raise FileNotFoundError(f"Version {n} hat keine modell.glb")
+            if name == "gelenke_lesen":
+                return _text({"version": n, **gelenke.lesen(g)})
+            if a.get("clip"):
+                return _text({"version": n, **gelenke.clip_pruefen(g, a["clip"], int(a.get("bilder", 24)),
+                                                                   float(a.get("luft", 0)))})
+            if not a.get("gelenk"):
+                raise ValueError("gelenk oder clip angeben")
+            return _text({"version": n, **gelenke.gelenk_pruefen(g, a["gelenk"], a.get("schritt"), float(a.get("luft", 0)),
+                                                                 stellung=a.get("stellung"))})
         if name.startswith("rundum_"):
             return _rundum(name, a)
         if name == "feedback_liste":

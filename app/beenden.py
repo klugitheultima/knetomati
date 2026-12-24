@@ -1,7 +1,10 @@
 """Sauber beenden: Fenster zu = Programm zu, ohne Reste.
 
 * ``aktive_jobs(ws)`` – was in der Warteschlange noch wartet oder läuft.
-* ``SchliessenFrage`` – „Abbrechen & beenden“ / „Fertig machen, dann beenden“ / „Zurück“.
+* ``frage_beim_schliessen`` – „Abbrechen & beenden“ / „Fertig machen, dann beenden“ / „Zurück“.
+  Ist der Nachtbetrieb an, steht das deutlich im Dialog („der Rechner geht aus, wenn alles fertig ist“), und
+  „Fertig machen“ heißt dann: Fenster weg, im Hintergrund weiterarbeiten und warten (auch auf Wach-Sperren),
+  danach Countdown und Ausschalten (siehe ``app/nachtbetrieb.py``).
 * ``abbrechen_und_warten(ws, …)`` – Jobs abbrechen, kurz warten, hängende Blender-Läufe beenden,
   Aufträge nicht auf „In Arbeit“ hängen lassen.
 * ``kinder_beenden()`` – Blender-Prozesse, die dieses Programm gestartet hat (eigene Prozessgruppe), beenden.
@@ -50,17 +53,31 @@ def _jobtext(jobs: list[dict]) -> str:
     return "<br>".join(teile)
 
 
-def frage_beim_schliessen(fenster, jobs: list[dict]) -> str:
-    """Zeigt die Wahl und gibt ZURUECK, ABBRECHEN oder FERTIG zurück (ohne Bildschirm: ABBRECHEN)."""
+NACHT_HINWEIS = "🌙 Nachtbetrieb ist an – der Rechner geht aus, wenn alles fertig ist."
+
+
+def frage_beim_schliessen(fenster, jobs: list[dict], nacht: str | None = None) -> str:
+    """Zeigt die Wahl und gibt ZURUECK, ABBRECHEN oder FERTIG zurück (ohne Bildschirm: ABBRECHEN).
+
+    ``nacht`` = worauf der Nachtbetrieb noch wartet (z. B. „wartet auf: 2 Wach-Sperren (AN1, CM2)“) oder None,
+    wenn er aus ist. Mit Nachtbetrieb kommt die Frage auch ohne laufende Jobs."""
     if niemand_sieht_zu():
         return ABBRECHEN
     from app.ui.bausteine import knopf, label
     from app.ui.dialoge import _Dialog
     from app.ui import hovercard
-    dlg = _Dialog(fenster, "Knet-O-MatI ist noch beschäftigt", 520)
-    t = label(_jobtext(jobs), "text", wort=True)
-    t.setTextFormat(Qt.RichText)
-    dlg.l.addWidget(t)
+    titel = "Knet-O-MatI ist noch beschäftigt" if jobs else "Nachtbetrieb ist an"
+    dlg = _Dialog(fenster, titel, 560)
+    if nacht is not None:
+        n = label(NACHT_HINWEIS, "fett", wort=True)
+        n.setStyleSheet("font-size: 16px; padding: 4px 0 6px 0;")
+        dlg.l.addWidget(n)
+        if nacht:
+            dlg.l.addWidget(label(f"Nachtbetrieb {nacht}.", "dim", wort=True))
+    if jobs:
+        t = label(_jobtext(jobs), "text", wort=True)
+        t.setTextFormat(Qt.RichText)
+        dlg.l.addWidget(t)
     dlg.l.addWidget(label("Was soll passieren?", "dim"))
     dlg.l.addSpacing(8)
     wahl = [ZURUECK]
@@ -70,12 +87,28 @@ def frage_beim_schliessen(fenster, jobs: list[dict]) -> str:
         wahl[0] = w
         dlg.accept()
     b_zur = knopf("Zurück", "leise", lambda: setze(ZURUECK))
-    b_ab = knopf("Abbrechen & beenden", "gefahr", lambda: setze(ABBRECHEN))
-    hovercard.karte(b_ab, "Abbrechen & beenden", "Hört sofort auf. Halb fertige Aufträge kommen zurück in den Eingang "
-                                                 "(oder nach „Wartet auf dich“, wenn schon eine Version da ist).")
-    b_fertig = knopf("Fertig machen, dann beenden", "primaer", lambda: setze(FERTIG))
-    hovercard.karte(b_fertig, "Fertig machen, dann beenden", "Das Fenster geht zu, die Arbeit läuft weiter. "
-                                                            "Nach dem letzten Auftrag beendet sich das Programm selbst.")
+    if jobs:
+        ab_text = "Abbrechen & beenden"
+        ab_hilfe = ("Hört sofort auf. Halb fertige Aufträge kommen zurück in den Eingang "
+                    "(oder nach „Wartet auf dich“, wenn schon eine Version da ist).")
+    else:
+        ab_text, ab_hilfe = "Jetzt beenden", "Das Programm geht sofort zu."
+    if nacht is not None:
+        ab_text += " (Rechner bleibt an)"
+        ab_hilfe += " Der Nachtbetrieb wird ausgeschaltet, der Rechner bleibt an."
+        fertig_text = "Fertig machen, dann Rechner aus" if jobs else "Im Hintergrund warten, dann Rechner aus"
+        fertig_hilfe = ("Das Fenster geht zu, die Arbeit läuft im Hintergrund weiter (Symbol im Systembereich). "
+                        "Wenn alle Aufträge fertig sind und keine KI-Sitzung mehr arbeitet (Wach-Sperren), "
+                        "kommt ein Countdown von 2 Minuten mit „Nicht ausschalten“, dann geht der Rechner aus. "
+                        "Ein neuer Start von Knet-O-MatI holt das Fenster zurück.")
+    else:
+        fertig_text = "Fertig machen, dann beenden"
+        fertig_hilfe = ("Das Fenster geht zu, die Arbeit läuft weiter. "
+                        "Nach dem letzten Auftrag beendet sich das Programm selbst.")
+    b_ab = knopf(ab_text, "gefahr", lambda: setze(ABBRECHEN))
+    hovercard.karte(b_ab, ab_text, ab_hilfe)
+    b_fertig = knopf(fertig_text, "primaer", lambda: setze(FERTIG))
+    hovercard.karte(b_fertig, fertig_text, fertig_hilfe)
     b_zur.setDefault(True)
     h.addWidget(b_zur)
     h.addStretch(1)

@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
+import { erstelleBewegung } from './bewegung.js';
 
 // Hüllkasten nur über sichtbare Netze (Kollisionskörper zählen nicht mit)
 function sichtBox(obj) {
@@ -101,6 +102,7 @@ function modusAnwenden() {
     else if (modus === 'draht') { setz(lehm); lehm.wireframe = true; }
     else { setz(orig); }
   }));
+  if (bew) bew.rotAnwenden(originale);      // Bewegung: berührende Teile rot
 }
 
 // Kamera auf das Modell richten. richtung: Blickrichtung (vom Modell zur Kamera) oder null = Standardblick.
@@ -141,6 +143,7 @@ const api = {
       if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
       kollisionMarkieren(modell);
+      if (bew) bew.geladen(gltf, modell);
       if (mass) { szene.remove(mass); mass = null; }
       modusAnwenden(); einpassen(null, behalten && hatteModell); meldung('');
       let tri = 0; modell.traverse(o => { if (o.isMesh && !o.userData.istKollision) { const g = o.geometry; tri += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
@@ -203,6 +206,9 @@ const api = {
   rechteTaste(m) { if (!renderer) return; steuerung.mouseButtons.RIGHT = m === 'verschieben' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE; },
   kameraRichtung() { return renderer ? kamera.position.clone().sub(steuerung.target).normalize().toArray() : null; },
 };
+// Modus „Bewegung“ (Gelenke, Clips, Skelett, Durchdringung) – eigene Datei bewegung.js
+const bew = renderer ? erstelleBewegung({ szene, holeModell: () => modell, sende }) : null;
+if (bew) { bew.api._rotNeu = () => modusAnwenden(); Object.assign(api, bew.api); }
 window.viewer = api;
 
 // ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------
@@ -381,11 +387,14 @@ function zeichnen() {
   renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h);
 }
 
+let uhrZuletzt = performance.now();
+const uhrDelta = () => { const j = performance.now(), d = Math.min((j - uhrZuletzt) / 1000, 0.1); uhrZuletzt = j; return d; };
 function schleife() {
   requestAnimationFrame(schleife);
   if (!renderer) return;
   flugSchritt();
   steuerung.update();
+  if (bew) { bew.schritt(uhrDelta()); bew.ausrichten(kamera); }
   const w = window.innerWidth, h = window.innerHeight;
   zeichnen();
   // kleiner Ansichtswürfel oben rechts: dreht sich mit der Hauptkamera

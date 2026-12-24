@@ -104,6 +104,45 @@ def baum(projekt_id: str) -> dict:
     return {"bereiche": bereiche}
 
 
+def stand() -> tuple:
+    """Fingerabdruck aller Projektbäume auf der Platte (nur Verzeichnisnamen und Änderungszeiten, kein Dateiinhalt).
+
+    Ändert sich, sobald jemand von außen (KI/MCP, ein anderer Worker, der Dateimanager) ein Projekt, einen Bereich,
+    ein Modell oder eine Version anlegt, löscht oder umbenennt – oder den Status/die Wünsche eines Modells ändert.
+    Billig genug, um ihn alle paar Sekunden abzufragen."""
+    import os
+
+    def mtime(p) -> int:
+        try:
+            return os.stat(p).st_mtime_ns
+        except OSError:
+            return 0
+
+    def ordner(p) -> list[str]:
+        try:
+            return sorted(e.name for e in os.scandir(p) if e.is_dir(follow_symlinks=False))
+        except OSError:
+            return []
+
+    out = []
+    wurzel = pfade.projekte_dir()
+    for pid in ordner(wurzel):
+        pp = wurzel / pid
+        if not (pp / "projekt.toml").is_file():
+            continue
+        out.append(("p", pid, mtime(pp / "projekt.toml")))
+        for bid in ordner(pp / "bereiche"):
+            bp = pp / "bereiche" / bid
+            out.append(("b", pid, bid, mtime(bp / "bereich.json")))
+            for mid in ordner(bp):
+                mp = bp / mid
+                if not (mp / "modell.json").is_file():
+                    continue
+                out.append(("m", pid, bid, mid, mtime(mp / "modell.json"), mtime(mp / "modell.md"),
+                            tuple(v for v in ordner(mp / "versionen") if v.startswith("v"))))
+    return tuple(out)
+
+
 def bereich_anlegen(projekt_id: str, name: str) -> str:
     wurzel = projekt_pfad(projekt_id) / "bereiche"
     bid = d.slug(name)

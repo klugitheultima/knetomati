@@ -124,3 +124,48 @@ def test_rig_vergleich_findet_aenderung(tmp_path):
     diff = gs.rig_vergleich(p, ziel)
     assert any("translation" in d for d in diff)
     assert any("Clips" in d for d in diff)
+
+
+def test_gelenke_anhaengen_und_kanal_setzen(tmp_path):
+    p = _testdatei(tmp_path)
+    g = gs.Glb.lesen(p)
+    neu = gs.gelenke_anhaengen(g, [
+        {"name": "z1", "eltern": "b", "translation": [0, 0.2, 0], "extras": {"zusatz": True}},
+        {"name": "z2", "eltern": "z1", "translation": [0, 0.2, 0]}])
+    assert len(neu) == 2
+    zeiten = [0.0, 0.5, 1.0]
+    gs.kanal_setzen(g, "Gehen", "z1", "rotation", zeiten, [[0, 0, 0, 1], [0.2, 0, 0, 0.98], [0, 0, 0, 1]])
+    gs.kanal_setzen(g, "Gehen", "z1", "rotation", zeiten, [[0, 0, 0, 1], [0.1, 0, 0, 0.995], [0, 0, 0, 1]])
+    ziel = tmp_path / "zusatz.glb"
+    g.speichern(ziel)
+    r = gs.pruefen(ziel)
+    assert r["ok"], r["fehler"]
+    assert r["gelenke"] == 4
+    assert r["skins"][0]["gelenke"][:2] == ["Rig/a", "Rig/a/b"]
+    assert r["skins"][0]["gelenke"][2:] == ["Rig/a/b/z1", "Rig/a/b/z1/z2"]
+    # alte Bindematrizen unverändert, neue = Inverse der Ruhepose
+    h = gs.Glb.lesen(ziel)
+    ibm = h.wert(h.j["skins"][0]["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
+    alt = gs.Glb.lesen(p)
+    assert np.allclose(ibm[:2].transpose(0, 2, 1).reshape(2, 16), alt.wert(alt.j["skins"][0]["inverseBindMatrices"]))
+    welt = gs.welt_matrizen(h)
+    for k, ji in enumerate(h.j["skins"][0]["joints"][2:], start=2):
+        assert np.allclose(ibm[k] @ welt[ji], np.eye(4), atol=1e-5)
+    # Kanal ersetzt statt verdoppelt
+    an = h.j["animations"][0]
+    assert sum(1 for c in an["channels"] if c["target"]["node"] == neu[0]) == 1
+    # Vergleich: streng verschieden, mit erlaubten Zusätzen gleich
+    assert gs.rig_vergleich(p, ziel) != []
+    assert gs.rig_vergleich(p, ziel, zusaetze_erlaubt=True) == []
+    # Änderung an einem alten Gelenk fällt auch mit erlaubten Zusätzen auf
+    gs.kanal_setzen(h, "Gehen", "a", "rotation", zeiten, [[0, 0, 0, 1]] * 3)
+    h.speichern(tmp_path / "zusatz2.glb")
+    assert any("Kanäle" in d for d in gs.rig_vergleich(p, tmp_path / "zusatz2.glb", zusaetze_erlaubt=True))
+
+
+def test_gelenke_anhaengen_name_doppelt(tmp_path):
+    g = gs.Glb.lesen(_testdatei(tmp_path))
+    with pytest.raises(ValueError):
+        gs.gelenke_anhaengen(g, [{"name": "a", "eltern": "Rig"}])
+    with pytest.raises(ValueError):
+        gs.kanal_setzen(g, "Gehen", "a", "rotation", [0.0, 0.0], [[0, 0, 0, 1]] * 2)
