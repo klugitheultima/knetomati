@@ -28,11 +28,13 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
         if (vd / name).is_file():
             d.kopieren(vd / name, ziel / name)
             zeilen.append(f"{d.sha256_datei(ziel / name)}  {name}")
-    if (vd / "vorschau").is_dir():
-        for p in sorted((vd / "vorschau").iterdir()):
-            if p.is_file():
-                d.kopieren(p, ziel / "vorschau" / p.name)
-                zeilen.append(f"{d.sha256_datei(ziel / 'vorschau' / p.name)}  vorschau/{p.name}")
+    # vorschau/ und beilagen/ (z. B. Clip-Zeiten für den Einbau) gehen vollständig mit.
+    for unter in ("vorschau", "beilagen"):
+        if (vd / unter).is_dir():
+            for p in sorted((vd / unter).iterdir()):
+                if p.is_file():
+                    d.kopieren(p, ziel / unter / p.name)
+                    zeilen.append(f"{d.sha256_datei(ziel / unter / p.name)}  {unter}/{p.name}")
     d.schreiben(ziel / "pruefsummen.sha256", "\n".join(zeilen) + "\n")
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "bereitgestellt"})
     for a in auftraege.liste(projekt_id):

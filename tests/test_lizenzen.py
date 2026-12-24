@@ -123,3 +123,15 @@ def test_lieferung_nimmt_detailstufen_mit(tmp_path):
     assert not (ziel / "ki_vorlage_s42.glb").exists()
     summen = (ziel / "pruefsummen.sha256").read_text()
     assert "modell_lod1.glb" in summen and "modell_jung.glb" in summen
+
+
+def test_lieferung_nimmt_beilagen_mit(tmp_path):
+    pid, b, m, n, vp = _modell_mit_version(tmp_path, lizenz="eigen")
+    (vp / "beilagen").mkdir()
+    (vp / "beilagen" / "nachruecken.json").write_text("{}")
+    (vp / "teile.json").write_text("{}")
+    versionen.manifest_aendern(vp, status="abgenommen")
+    ziel = lieferung.bereitstellen(pid, b, m, n)
+    assert (ziel / "beilagen" / "nachruecken.json").is_file()
+    assert not (ziel / "teile.json").exists()
+    assert "beilagen/nachruecken.json" in (ziel / "pruefsummen.sha256").read_text()
