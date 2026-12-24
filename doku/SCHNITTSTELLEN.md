@@ -53,6 +53,7 @@ projekte/<projekt_id>/
     auftrag.json                # maschinenlesbar, Quelle der Wahrheit für Status
     anhaenge/
   lieferungen/<modell_id>_v<n>/ # eingefroren: modell.glb, manifest.json, bericht.md, vorschau/, pruefsummen.sha256
+  lieferungen/<modell_id>_v<n>.zip # Lieferpaket: derselbe Inhalt + paket.json (core/dienste/pakete.py)
   wissen/
   CREDITS.md
 ```

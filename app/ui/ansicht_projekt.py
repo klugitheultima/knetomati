@@ -126,6 +126,10 @@ class ProjektAnsicht(QWidget):
         bk2.layout().addWidget(self.bestand_status)
         rechts.addWidget(bk2)
 
+        from app.ui.pakete_karte import PaketKarte        # PK1: Lieferungen als ZIP-Paket exportieren/prüfen
+        self.pakete = PaketKarte(kontext)
+        rechts.addWidget(self.pakete.rahmen)
+
         nk = karte()
         nk.layout().addWidget(h3("Neues Projekt"))
         nk.layout().addWidget(label("Ein Projekt ist ein Ordner für alle Modelle eines Spiels oder Vorhabens.", "klein", wort=True))
@@ -179,6 +183,7 @@ class ProjektAnsicht(QWidget):
             self.ziel_bereich.addItem(b["name"], b["id"])
         self.bestand_karte.setVisible(bool(spiel))
         self.bestand_laden()
+        self.pakete.neu()
 
     def _baum_fuellen(self, wurzel: Path | None, tiefe=3):
         self.baum.clear()
@@ -319,6 +324,12 @@ class ProjektAnsicht(QWidget):
             return None
         m = QMenu()                    # ohne Eltern: lebt nur so lange wie der Rechtsklick (sauberer Abbau)
         m.addAction("📂  Im Dateimanager zeigen").triggered.connect(lambda: self._dateimanager(item))
+        p = Path(item.data(0, Qt.UserRole))
+        if p.parent.name == "lieferungen" and (p.is_dir() or p.suffix == ".zip") and "_v" in p.name:   # PK1
+            name = p.stem if p.suffix == ".zip" else p.name
+            m.addAction("📦  Als Paket exportieren …").triggered.connect(lambda: self.pakete.exportieren([name], False))
+            if p.suffix == ".zip":
+                m.addAction("🔍  Paket prüfen").triggered.connect(lambda: self.pakete.pruefen(str(p)))
         ziel = papierkorb.ziel_aus_pfad(self.kontext.projekt, item.data(0, Qt.UserRole)) if self.kontext.projekt else None
         if ziel is not None:
             m.addSeparator()

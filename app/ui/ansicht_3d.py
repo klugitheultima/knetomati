@@ -611,6 +611,10 @@ class Ansicht3DSeite(QWidget):
         bf.addWidget(self.b_notiz)
         self.b_ordner = AktionsKnopf("📂", "Ordner öffnen", "Zeigt die fertige Datei im Dateimanager.", self._ordner_oeffnen)
         bf.addWidget(self.b_ordner)
+        self.b_paket = AktionsKnopf("📦", "Paket exportieren …",                  # PK1
+                                    "Die ganze Lieferung (Detailstufen, Varianten, Beilagen, Prüfsummen) als eine ZIP-Datei "
+                                    "mit Paketbeschreibung in einen Ordner deiner Wahl.", self._paket_exportieren)
+        bf.addWidget(self.b_paket)
         self.b_speichern_neben = AktionsKnopf("💾", "Zusätzlich woanders speichern …",
                                               "Nicht nötig: die KI holt das Modell aus den Lieferungen. Nur falls du eine eigene Kopie willst.",
                                               self._speichern_unter)
@@ -1249,6 +1253,7 @@ class Ansicht3DSeite(QWidget):
                                           + (f" Die anfragende KI ({ki}) kann es dort abholen." if ki else ""))
             self.liefer_karte.setVisible(bereit)
             self.b_notiz.setVisible(bereit)
+            self.b_paket.setVisible(bereit)
             if ki:
                 self.fertig_text.setText("Du musst nichts selbst speichern – die KI holt das Modell aus den Lieferungen. "
                                          "Mit der Übergabe-Notiz weiß sie gleich, was drin ist.")
@@ -1434,6 +1439,18 @@ class Ansicht3DSeite(QWidget):
             ziel = k.version_dir()
         if ziel is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(ziel)))
+
+    def _paket_exportieren(self):
+        """PK1: Lieferung dieser Version als ZIP-Paket in einen Zielordner (Kern: pakete.pakete_exportieren)."""
+        from app.hintergrund import Hintergrund
+        from app.ui.pakete_karte import exportieren_dialog
+        k = self.kontext
+        if not k.projekt or not k.modell or k.version is None:
+            return
+        if not hasattr(self, "_paket_hg"):
+            self._paket_hg = Hintergrund(self)
+        exportieren_dialog(self, k.projekt, [{"modell": k.modell, "version": int(k.version)}], False, self._paket_hg,
+                           lambda text, ok: self._meld(text, ok))
 
     def _notiz_kopieren(self):
         from PySide6.QtGui import QGuiApplication

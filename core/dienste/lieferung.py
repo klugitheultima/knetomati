@@ -63,6 +63,8 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
     alt = credits.read_text(encoding="utf-8") if credits.is_file() else "# Credits\n\n"
     if zusatz not in alt:
         d.schreiben(credits, alt + zusatz)
+    from core.dienste import pakete       # PK1: ZIP-Paket daneben (Einstellung, Standard an); wirft nie
+    pakete.nach_bereitstellen(projekt_id, modell_id, n)
     return ziel
 
 
@@ -98,6 +100,8 @@ def zuruecknehmen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> d
     ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
     if ziel.exists():
         shutil.rmtree(ziel)
+    from core.dienste import pakete       # PK1: das ZIP-Paket der Lieferung verschwindet mit
+    pakete.entfernen(projekt_id, modell_id, n)
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "abnahme"})
     a = _gelieferter_auftrag(projekt_id, bereich_id, modell_id, n)
     if a is None:

@@ -252,6 +252,44 @@ def _schaden(name: str, a: dict) -> dict:
 # --- Ende Schadenszustände ---------------------------------------------------------------------------------------------
 
 
+# --- Lieferpakete (PK1): eigener Block, damit Zusammenführungen mit anderen Werkzeug-Änderungen leicht bleiben ---------
+_PAKET_AUSWAHL = {"description": "\"alle\" = alle bereitgestellten Lieferungen, neueste Version je Modell; \"alle_versionen\"; "
+                  "oder Liste aus \"<modell>_v<n>\" bzw. {modell, version, projekt?}",
+                  "anyOf": [{"type": "string"}, {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}}]}
+TOOLS += [
+    ("paket_bauen", "Lieferpaket als ZIP bauen: lieferungen/<modell>_v<n>.zip mit paket.json (Dateiliste mit Art, Größe, "
+     "sha256; Detailstufen, Varianten, Beilagen mit Schema, Zustände, Lizenz/Credits). Deterministisch: gleicher Inhalt = "
+     "gleiche Prüfsumme. Nur für bereitgestellte Lieferungen (siehe lieferungen). Ohne version: Paketliste des Projekts.",
+     _schema({"projekt": _S, "modell": _S, "version": {"type": "integer"}}, ["projekt"]), False),
+    ("pakete_exportieren", "Lieferpakete in einen Ordner exportieren: einzeln (je ein ZIP) oder sammel=true als ein Sammel-ZIP "
+     "mit Unterordnern und Gesamt-paket.json.",
+     _schema({"projekt": _S, "auswahl": _PAKET_AUSWAHL, "ziel_ordner": _S, "sammel": {"type": "boolean"},
+              "name": {"type": "string", "description": "Dateiname des Sammel-ZIPs (ohne .zip)"}},
+             ["projekt", "auswahl", "ziel_ordner"]), False),
+    ("paket_pruefen", "Ein Paket- oder Sammel-ZIP prüfen: paket.json, Vollständigkeit, Größen und sha256 jeder Datei, "
+     "pruefsummen.sha256. Nur lesen.",
+     _schema({"zip": {"type": "string", "description": "Pfad zur ZIP-Datei oder Name im lieferungen-Ordner (dann mit projekt)"},
+              "projekt": _S}, ["zip"]), True),
+]
+
+
+def _pakete(name: str, a: dict) -> dict:
+    from core.dienste import pakete, projekte
+    if name == "paket_bauen":
+        if a.get("modell") and a.get("version") is not None:
+            z = pakete.paket_bauen(a["projekt"], a["modell"], a["version"])
+            return _text({"paket": z.name, "groesse": z.stat().st_size, "pfad": str(z)})
+        return _text(pakete.liste(a["projekt"]))
+    if name == "pakete_exportieren":
+        return _text(pakete.pakete_exportieren(a["auswahl"], a["ziel_ordner"], projekt=a["projekt"],
+                                               sammel=bool(a.get("sammel")), name=a.get("name")))
+    z = Path(a["zip"]).expanduser()
+    if not z.is_absolute() and a.get("projekt"):
+        z = projekte.projekt_pfad(a["projekt"]) / "lieferungen" / z
+    return _text(pakete.paket_pruefen(z))
+# --- Ende Lieferpakete -------------------------------------------------------------------------------------------------
+
+
 # --- Grundriss-Beilage (GR1): eigener Block ----------------------------------------------------------------------------
 TOOLS += [
     ("grundriss_pruefen", "Grundriss-Beilage eines Gebäudes (beilagen/grundriss.json, Format 1: geschosse mit waende, "
@@ -447,6 +485,8 @@ def call_tool(name: str, args: dict) -> dict:
             return _text(nachtbetrieb.status())
         if name in ("schaden_erzeugen", "zustaende_pruefen"):   # SC1
             return _schaden(name, a)
+        if name in ("paket_bauen", "pakete_exportieren", "paket_pruefen"):   # PK1
+            return _pakete(name, a)
         if name == "grundriss_pruefen":   # GR1
             return _grundriss(a)
         return _fehler(f"Unbekanntes Werkzeug: {name}")
