@@ -1,6 +1,7 @@
 # Knet-O-MatI per MCP
 
-Server: `python mcp_server.py` (stdio). Einrichten: `claude mcp add --scope user knetomati -- <venv>/bin/python <pfad>/programm/mcp_server.py`.
+Server: `python mcp_server.py` (stdio). Einrichten: `claude mcp add --scope user knetomati --env KNETOMATI_WERKSTATT=<werkstatt> -- <venv>/bin/python <pfad>/programm/mcp_server.py`
+(fertige Befehle für Claude Code und Codex mit den richtigen Pfaden: in der App unter ⚙ Einstellungen → KI-Verbindung).
 Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 
 ## Werkzeuge
@@ -24,7 +25,36 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `paket_bauen`, `pakete_exportieren`, `paket_pruefen` | Lieferpakete: eine Lieferung als ZIP mit `paket.json` (Dateiliste mit Art, Größe, sha256; Detailstufen, Varianten, Beilagen, Lizenz) bauen, einzeln/Auswahl/`"alle"` (neueste Version je Modell) exportieren, wahlweise als Sammel-ZIP (`sammel: true`), und ein ZIP prüfen. Deterministisch. Siehe `core/dienste/pakete.py` |
 | `rundum_ansehen`, `rundum_ansicht_ausschneiden`, `rundum_als_quelle` | 360°-Fotos (Equirect, Doppel-Fischauge, `.insp`): ansehen (Equirect-Vorschau, 8 Ansichten, Fassaden-Vorschläge), perspektivische Ansichten ausschneiden (`yaw`/`pitch`/`fov`/`breite`/`hoehe`), eine Ansicht als Quelle ins Modell übernehmen (Lizenz eigen, Ausschnitt und Stitch-Parameter unter `rundum`). Siehe `core/dienste/rundum.py` |
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
+| `ki_anmelden`, `chat_lesen`, `chat_schreiben`, `chat_offen`, `chat_warten` | Werkstatt-Chat mit Timo (siehe unten) |
 | `wach_halten`, `wach_freigeben`, `nachtbetrieb_status` | Nachtbetrieb: „ich arbeite noch“ sagen (Wach-Sperre), wieder freigeben, und abfragen, worauf der Nachtbetrieb wartet. Siehe unten |
+
+## Werkstatt-Chat (Modellbau-KI)
+Modellarbeit läuft als Chat: Timo schreibt (oder diktiert) in der App, die Modellbau-KI arbeitet die Nachrichten über MCP ab.
+EIN Chat je Projekt (`projekte/<id>/chat.jsonl`, nur anhängen, mit Dateisperre gegen gleichzeitiges Schreiben von App und
+MCP) plus ein allgemeiner ohne Projekt (`daten/chat/chat.jsonl`). Nachricht: `nr` (Lesezeiger), `id`, `zeit`,
+`von` (`timo` | `ki` | `spiel` | `system`), `name`, `text`, `bilder` / `bilder_pfade`, `bezug` {projekt, bereich, modell,
+version, auftrag, markierung}, `art` (nachricht | wunsch | status | notiz), `arten` (Kategorie: form, oberflaeche, teile,
+detailgrad), `pose`, `antwort_auf` [ids], `frage`, `braucht_antwort`.
+
+Automatisch im Chat: jeder Wunsch beim „Nachbessern“ (eine Timo-Nachricht je Markierung bzw. Anmerkung, mit Bild der Stelle
+beim Markieren oder der Vorschau, Kategorie und Pose), neue Aufträge und Statuswechsel (freigegeben, in Arbeit,
+„vN liegt zur Abnahme“ mit Vorschaubild, bereitgestellt, verworfen, zurück), `auftrag_bearbeitung` („KI arbeitet daran“).
+Eine Notiz, die du über den MCP-Server in den Verlauf schreibst, erscheint als KI-Nachricht. Den alten Verlauf aller
+Aufträge übernimmt die App beim ersten Start einmal (ohne Duplikate; die Aufträge bleiben unverändert).
+
+| Werkzeug | Zweck |
+|---|---|
+| `ki_anmelden(name, art)` | Als Modellbau-KI anmelden (`art`: claude-code \| codex \| sonstige). Timo sieht „🟢 <name> verbunden – zuletzt aktiv vor …“. Herzschlag: jeder Aufruf und `chat_warten` halten ihn frisch; endet der Server-Prozess, gilt die KI als getrennt |
+| `chat_offen(projekt?)` | Timo-Nachrichten ohne Antwort (`an_ki`, mit Bildern) und deine noch offenen Rückfragen (`fragen_an_timo`). Ohne `projekt`: alle Chats |
+| `chat_lesen(projekt?, seit?, modell?, bereich?, auftrag?, von?, grenze?, bilder?)` | Verlauf lesen; `seit` = `nr` (oder ISO-Zeit), Antwort mit `letzte_nr` |
+| `chat_schreiben(text, projekt?, bezug?, bilder?, antwort_auf?, frage?)` | Antworten (`antwort_auf` = IDs, damit gelten sie als beantwortet), Rückfragen (`frage: true`), Bilder als Pfade (werden verkleinert kopiert). Mit `bezug.modell` zeigt die App ein klickbares Schild „modell vN“ |
+| `chat_warten(projekt?, timeout?, seit?)` | Blockiert, bis Neues kommt (nicht von dir) oder `timeout` (Standard 50 s, höchstens 900 s) um ist. Kein Dauerabfragen: der Server prüft alle 0,5 s nur Dateigröße/-zeit. Gib den `stand` der Antwort beim nächsten Mal als `seit` mit |
+
+Beantwortet ist ein Wunsch durch `chat_schreiben(antwort_auf=[id])` oder – bei 3D-Markierungen – durch `markierung_erledigt`.
+Codex bricht Werkzeuge standardmäßig nach 60 s ab: `tool_timeout_sec` in `config.toml` erhöhen (der Schnipsel in den
+Einstellungen setzt 900) oder `chat_warten` mit kurzem `timeout` aufrufen. Ein allgemeiner Beispiel-Startauftrag für die
+Sitzung liegt in `doku/modellbau_session_beispiel.md`; die App zeigt den Startauftrag aus einer frei wählbaren Datei
+(Standard `<werkstatt>/../planung/modellbau_session.md`, oder Umgebungsvariable `KNETOMATI_STARTAUFTRAG`).
 
 ## Nachtbetrieb und Wach-Sperren
 Ist in der App der Schalter **Nachtbetrieb** an, knetet sie alle freigegebenen Aufträge fertig und schaltet danach den Rechner aus

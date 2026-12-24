@@ -48,6 +48,7 @@ projekte/<projekt_id>/
       markierungen.json         # [{nr, text, punkt:[x,y,z], kamera:{pos:[..], ziel:[..]}, erledigt:false,
                                 #   pose?: {id, name, art, clip?, stelle?, zeit?, gelenke?}}]  (pose fehlt = Ruhe)
       vorschau/*.png
+      wunschbilder/m<nr>.png    # Blick auf die Stelle beim Markieren (3D-Ansicht), geht beim Nachbessern in den Chat
   auftraege/<YYYY-MM-DD>_<auftrag_id>/
     auftrag.md                  # menschlich lesbar, Abschnitte "## Was", "## Maße", "## Vorgaben", "## Lieferung"
     auftrag.json                # maschinenlesbar, Quelle der Wahrheit für Status
@@ -56,6 +57,11 @@ projekte/<projekt_id>/
   lieferungen/<modell_id>_v<n>.zip # Lieferpaket: derselbe Inhalt + paket.json (core/dienste/pakete.py)
   wissen/
   CREDITS.md
+  chat.jsonl                    # Werkstatt-Chat: eine Nachricht je Zeile, nur anhängen (Sperre chat.jsonl.lock),
+                                # siehe core/dienste/chat.py und doku/MCP.md „Werkstatt-Chat“
+  chat_bilder/  chat_gelesen.json  chat_uebernahme.json
+daten/chat/chat.jsonl           # allgemeiner Chat ohne Projekt (gleicher Aufbau)
+daten/ki_sitzungen/pid_<pid>.json   # Herzschlag der MCP-Sitzungen {name, art, pid, zuletzt, modellbau, wartet}
 ```
 IDs: klein, `a-z0-9_`, aus Namen erzeugt (`slug()`), Umlaute → ae/oe/ue/ss.
 Schreiben immer atomar (tmp-Datei + `os.replace`).
@@ -182,7 +188,7 @@ Blender-Skripte drucken als letzte Zeile `ERGEBNIS {json}`. Remesh/Decimate-Erke
 ## 5. Oberfläche – `app/` (W3)
 
 - `main.py` (PROG-Wurzel): QApplication, Theme, `app.hauptfenster.Hauptfenster`; Option `--offscreen-test` (Fenster bauen, alle Ansichten einmal zeigen, Screenshot je Ansicht nach `/tmp/knetomati_<ansicht>.png`, beenden).
-- Aufbau exakt wie Entwurf `planung/entwurf/oberflaeche.html`: Kopfzeile, linke Leiste (Aufträge, Werkstatt, 3D-Ansicht, Abnahme, Projekt & Dateien, Bibliothek, Wissen, Chat später), Projektbaum, Fußzeile Warteschlange.
+- Aufbau exakt wie Entwurf `planung/entwurf/oberflaeche.html`: Kopfzeile, linke Leiste (Aufträge, Werkstatt, 3D-Ansicht, Abnahme, Projekt & Dateien, Bibliothek, Wissen, Chat, unten ⚙ Einstellungen), Chat-Leiste rechts in Werkstatt/3D/Entscheiden, Projektbaum, Fußzeile Warteschlange.
 - `app/ui/diktat_knopf.py`: `DiktatKnopf(ziel_widget)` 🎤 neben jedem Textfeld; nutzt `core.motoren.diktat` im Thread; fehlt Mikrofon → Tooltip, kein Absturz.
 - `app/ansicht3d/`: `Ansicht3D(QWidget)` mit QWebEngineView, lädt `web/index.html` (three.js lokal, keine CDN), Methoden `laden(glb_pfad)`, `modus(textur|draht|ohne_farbe)`, Markier-Modus: Klick auf Modell → Raycast → Signal `markiert(punkt, kamera)`; vorhandene Markierungen anzeigen. Fallback wenn WebGL fehlt: Vorschau-PNG anzeigen.
 - Import-Dialog, Neuer-Auftrag-Dialog (mit Maßen), Feedback-Dialog (Screenshot des Fensters per `grab()`), Abnahme mit Prüfliste und Knöpfen (Abnehmen nur in der GUI).

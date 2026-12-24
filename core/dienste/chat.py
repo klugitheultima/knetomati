@@ -49,7 +49,7 @@ QUELLE: dict = {"von": "system", "name": ""}
 STATUS_TEXT = {
     "eingang": "📥 Neuer Auftrag", "freigegeben": "▶ Freigegeben", "in_arbeit": "⚙ In Arbeit",
     "abnahme": "🔍 Liegt zur Abnahme", "bereitgestellt": "📦 Bereitgestellt", "zurueck": "↩ Zurück zur Bearbeitung",
-    "verworfen": "🗑 Verworfen",
+    "verworfen": "🗑 Verworfen", "zusammengefuehrt": "🔗 Zusammengeführt",
 }
 # Notizen, die das Programm selbst schreibt (kein Inhalt von Timo/KI): stehen nur klein unter dem Statuswechsel
 _FLOSKELN = ("in der oberfläche", "in der werkstatt", "in der 3d-ansicht", "automatisch abgeholt", "schnellstart",
@@ -479,6 +479,36 @@ def _still(fn):
         return None
 
 
+# Notizen des Programms (kein Wunsch von Timo), auch beim Status „zurück“: bleiben Systemnachrichten mit Text
+_PROGRAMM = ("abnahme von", "fehler", "kneten (", "version v", "lieferung", "modell „", "aus dem papierkorb")
+_KI_NOTIZ = ("ki arbeitet daran",)
+_KATEGORIE = {"form / 3d": "form", "oberfläche & farbe": "oberflaeche", "teile": "teile", "detailgrad": "detailgrad"}
+
+
+def wuensche_zerlegen(notiz: str) -> list[tuple[str, list[str]]]:
+    """„1) [Form / 3D] Dach flacher; 2) (allgemein, ohne Stelle) Farbe heller“ → [(Text, Arten), …] – so standen
+    mehrere Wünsche bisher in EINER Verlaufsnotiz. Ohne Nummerierung: ein Wunsch."""
+    import re
+    teile = re.split(r"(?:^|;\s+)\d+\)\s+", notiz.strip())
+    teile = [t.strip().rstrip(";").strip() for t in teile if t.strip()]
+    if not re.match(r"^\d+\)\s+", notiz.strip()) or not teile:
+        teile = [notiz.strip()]
+    out = []
+    for t in teile:
+        arten = []
+        m = re.match(r"^\[([^\]]+)\]\s*", t)
+        if m:
+            arten = [_KATEGORIE[x.strip().lower()] for x in m.group(1).split(",") if x.strip().lower() in _KATEGORIE]
+            if arten:
+                t = t[m.end():]
+        out.append((t.strip(), arten))
+    return out
+
+
+def _hat_schluessel(projekt: str | None, basis: str) -> bool:
+    return any(m.get("schluessel") == basis or str(m.get("schluessel", "")).startswith(basis + ":") for m in alle(projekt))
+
+
 def _ist_floskel(notiz: str) -> bool:
     n = (notiz or "").strip().lower()
     return not n or n.startswith(_FLOSKELN)
@@ -522,6 +552,9 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
     """Ein Eintrag im Verlauf eines Auftrags (Statuswechsel) als Chat-Nachricht. Schlüssel ``verlauf:<auftrag>:<index>``:
     Live-Eintrag und spätere Übernahme ergeben nie zwei Nachrichten."""
     quelle = quelle or QUELLE
+    schl = f"verlauf:{a.get('id')}:{index}"
+    if uebernahme and _hat_schluessel(projekt, schl):
+        return None
     status = eintrag.get("status", "")
     notiz = str(eintrag.get("notiz") or "").strip()
     bezug = _auftrag_bezug(a)
@@ -536,26 +569,36 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
             if bild:
                 bilder = [bild]
     text = kopf
-    if notiz:
-        if quelle.get("von") == "ki" and not _ist_floskel(notiz):
-            von, name, art, text = "ki", quelle.get("name") or "KI", "notiz", f"{notiz}\n\n({kopf})"
-        elif status == "zurueck" and not _ist_floskel(notiz):
-            if not uebernahme and _kuerzlich_wuensche(projekt, a):
-                text = f"↩ Zurück an die KI – {titel} (Wünsche siehe oben)"
-            else:
-                von, name, art, braucht, text = "timo", "Timo", "wunsch", not uebernahme, notiz
-        elif status in ("in_arbeit",) and not uebernahme and _kuerzlich_wuensche(projekt, a):
-            pass
-        elif not _ist_floskel(notiz):
-            text = f"{kopf}\n{notiz}"
+    klein = notiz.lower()
     if eintrag.get("arten"):
         from core.dienste.auftraege import arten_normal
         arten = arten_normal(eintrag["arten"])
     else:
         arten = None
+    zeit = eintrag.get("zeit") if uebernahme else None
+    if notiz:
+        if (quelle.get("von") == "ki" or klein.startswith(_KI_NOTIZ)) and not _ist_floskel(notiz):
+            von, name, art, text = "ki", quelle.get("name") or (a.get("bearbeitung") or {}).get("wer") or "KI", "notiz", \
+                f"{notiz}\n\n({kopf})"
+        elif status == "zurueck" and not _ist_floskel(notiz) and not klein.startswith(_PROGRAMM):
+            if not uebernahme and _kuerzlich_wuensche(projekt, a):
+                text = f"↩ Zurück an die KI – {titel} (Wünsche siehe oben)"
+            else:
+                # Timos Wünsche: je Wunsch eine Nachricht (früher stand alles in einer Notiz)
+                stuecke = wuensche_zerlegen(notiz) if uebernahme else [(notiz, [])]
+                erste = None
+                for k, (t, ar) in enumerate(stuecke):
+                    m = schreiben(projekt, "timo", t or notiz, name="Timo", bezug=bezug, art="wunsch", status=status,
+                                  arten=ar or arten, braucht_antwort=not uebernahme,
+                                  schluessel=schl if k == 0 else f"{schl}:{k}", zeit=zeit)
+                    erste = erste or m
+                return erste
+        elif status in ("in_arbeit",) and not uebernahme and _kuerzlich_wuensche(projekt, a):
+            pass
+        elif not _ist_floskel(notiz):
+            text = f"{kopf}\n{notiz}"
     return schreiben(projekt, von, text, name=name, bilder=bilder, bezug=bezug, art=art, status=status, arten=arten,
-                     braucht_antwort=braucht, schluessel=f"verlauf:{a.get('id')}:{index}",
-                     zeit=eintrag.get("zeit") if uebernahme else None, gelesen=uebernahme)
+                     braucht_antwort=braucht, schluessel=schl, zeit=zeit)
 
 
 def bei_status(projekt: str, a: dict, eintrag: dict) -> None:
@@ -571,7 +614,7 @@ def angelegt_nachricht(projekt: str, a: dict, *, uebernahme: bool = False) -> di
         text += "\n" + str(a["beschreibung"]).strip()
     return schreiben(projekt, von, text, name=("Timo" if von == "timo" else absender), bezug=_auftrag_bezug(a),
                      art="status", status="eingang", braucht_antwort=False, schluessel=f"angelegt:{a.get('id')}",
-                     zeit=a.get("erstellt") if uebernahme else None, gelesen=uebernahme)
+                     zeit=a.get("erstellt") if uebernahme else None)
 
 
 def bei_anlegen(projekt: str, a: dict) -> None:
@@ -604,18 +647,17 @@ def uebernahme(projekt: str) -> int:
     Liest nur aus auftraege/ – an den Aufträgen ändert sich nichts. Übernommene Nachrichten tragen ihre alte Zeit und
     gelten als gelesen. Rückgabe: Zahl der neuen Nachrichten."""
     from core.dienste import auftraege
-    neu = 0
+    vor = letzte_nr(projekt)
     for a in auftraege.liste(projekt):
-        if angelegt_nachricht(projekt, a, uebernahme=True):
-            neu += 1
+        angelegt_nachricht(projekt, a, uebernahme=True)
         for i, e in enumerate(a.get("verlauf") or []):
-            if not isinstance(e, dict):
-                continue
-            if status_nachricht(projekt, a, e, i, quelle={"von": "system"}, uebernahme=True):
-                neu += 1
-    ordner = chat_dir(projekt)
-    d.json_schreiben(ordner / UEBERNAHME_DATEI, {"zeit": d.jetzt(), "neu": neu, "version": 1})
-    return neu
+            if isinstance(e, dict):
+                status_nachricht(projekt, a, e, i, quelle={"von": "system"}, uebernahme=True)
+    neu = [m["id"] for m in alle(projekt) if int(m.get("nr") or 0) > vor and str(m.get("schluessel", "")).startswith(("angelegt:", "verlauf:"))]
+    if neu:
+        gelesen_setzen(projekt, neu)                   # Geschichte: gilt als gelesen (in einem Rutsch)
+    d.json_schreiben(chat_dir(projekt) / UEBERNAHME_DATEI, {"zeit": d.jetzt(), "neu": len(neu), "version": 1})
+    return len(neu)
 
 
 def uebernahme_noetig(projekt: str) -> bool:

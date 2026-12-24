@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -140,7 +140,7 @@ class NachrichtBlase(QFrame):
         if bilder:
             bz = QHBoxLayout()
             bz.setSpacing(6)
-            kante = 150 if kompakt else 220
+            kante = 120 if kompakt else 220
             for rel in bilder[:4]:
                 p = kern.wert("chat.bild_pfad", projekt, rel, standard=None)
                 if p is not None:
@@ -173,6 +173,12 @@ class ChatVerlauf(QScrollArea):
         self.lay.addStretch(1)
         self.setWidget(innen)
         self.blasen: list[NachrichtBlase] = []
+        # Am Ende kleben wie im Messenger: wächst der Inhalt (neue Nachricht, Bilder geladen), bleibt der Blick unten –
+        # außer man hat selbst hochgescrollt.
+        self._unten = True
+        sb = self.verticalScrollBar()
+        sb.rangeChanged.connect(lambda _a, b: sb.setValue(b) if self._unten else None)
+        sb.valueChanged.connect(lambda v: setattr(self, "_unten", v >= sb.maximum() - 30))
 
     def zeige(self, msgs: list[dict], projekt, stand: dict, offen_ids: set, leer_text: str, verbinden):
         leeren(self.lay)
@@ -190,23 +196,27 @@ class ChatVerlauf(QScrollArea):
             reihe = QHBoxLayout()
             reihe.setContentsMargins(0, 0, 0, 0)
             von = m.get("von")
-            if self.kompakt or von == "system":
-                if von == "system" and not self.kompakt:
-                    reihe.addStretch(1)
-                    b.setMaximumWidth(620)
-                reihe.addWidget(b, 1 if self.kompakt else 0)
-                if von == "system" and not self.kompakt:
-                    reihe.addStretch(1)
-            elif von == "timo":
+            # Breiten über Dehnfaktoren (Text mit Umbruch würde sonst auf seine Mindestbreite schrumpfen)
+            if self.kompakt:
+                reihe.addWidget(b, 1)
+            elif von == "system":
+                b.setMaximumWidth(640)
                 reihe.addStretch(1)
-                b.setMaximumWidth(680)
-                reihe.addWidget(b)
+                reihe.addWidget(b, 4)
+                reihe.addStretch(1)
+            elif von == "timo":
+                b.setMaximumWidth(720)
+                reihe.addStretch(1)
+                reihe.addWidget(b, 3)
             else:
-                b.setMaximumWidth(680)
-                reihe.addWidget(b)
+                b.setMaximumWidth(720)
+                reihe.addWidget(b, 3)
                 reihe.addStretch(1)
             self.lay.addLayout(reihe)
             self.blasen.append(b)
+        self._unten = True                                   # neu aufgebaut: ans Ende
+        self.widget().layout().activate()                    # Größen sofort ausrechnen (sonst kurz gestauchte Blasen)
+        self.widget().updateGeometry()
         QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(self.verticalScrollBar().maximum()))
 
 
@@ -256,8 +266,14 @@ class ChatEingabe(QWidget):
         knoepfe.addWidget(self.b_bild, 0, Qt.AlignRight)
         h.addLayout(knoepfe)
         v.addLayout(h)
-        for taste in ("Ctrl+Return", "Ctrl+Enter"):
-            QShortcut(QKeySequence(taste), self, activated=self.b_senden.click, context=Qt.WidgetWithChildrenShortcut)
+        self.feld.installEventFilter(self)            # Strg+Enter im Feld sendet (wie bei den Wünschen, UI9)
+
+    def eventFilter(self, obj, e):
+        if obj is self.feld and e.type() == QEvent.KeyPress and e.key() in (Qt.Key_Return, Qt.Key_Enter) \
+                and e.modifiers() & Qt.ControlModifier:
+            self.b_senden.click()
+            return True
+        return super().eventFilter(obj, e)
 
     def _los(self):
         text = self.feld.toPlainText().strip()
@@ -458,16 +474,21 @@ class ChatAnsicht(QWidget):
         fl.addWidget(self.modellwahl)
         fl.addStretch(1)
         v.addWidget(self.panel, 1)
-        kontext.projekt_geaendert.connect(lambda _p: self.neu())
-        self.neu()
+        self.panel.gelesen.connect(lambda: fenster._badges() if hasattr(fenster, "_badges") else None)
+        kontext.projekt_geaendert.connect(lambda _p: self.neu(projekt_zuerst=True))
+        self.neu(projekt_zuerst=True)
 
-    def _quellen_fuellen(self):
+    def _quellen_fuellen(self, projekt_zuerst=False):
+        """Auswahl „Projekt-Chat / Allgemein“; nach einem Projektwechsel steht sie auf dem Projekt."""
         self.quelle.blockSignals(True)
-        alt = self.quelle.currentData()
+        alt = None if projekt_zuerst else self.quelle.currentData()
         self.quelle.clear()
+        def zahl(p):
+            n = kern.wert("chat.ungelesen", p, standard=0) or 0
+            return f"  ({n} neu)" if n else ""
         if self.kontext.projekt:
-            self.quelle.addItem(f"📁 {self.kontext.projekt_name()}", self.kontext.projekt)
-        self.quelle.addItem("💬 Allgemein (ohne Projekt)", "")
+            self.quelle.addItem(f"📁 {self.kontext.projekt_name()}{zahl(self.kontext.projekt)}", self.kontext.projekt)
+        self.quelle.addItem(f"💬 Allgemein (ohne Projekt){zahl(None)}", "")
         i = self.quelle.findData(alt if alt is not None else self.kontext.projekt)
         self.quelle.setCurrentIndex(max(0, i))
         self.quelle.blockSignals(False)
@@ -519,8 +540,8 @@ class ChatAnsicht(QWidget):
         self.filter.setze(2)
         self._filter_gewaehlt()
 
-    def neu(self):
-        self._quellen_fuellen()
+    def neu(self, projekt_zuerst=False):
+        self._quellen_fuellen(projekt_zuerst)
         self.panel.projekt = self.quelle.currentData() or None
         self._modelle_fuellen()
         self.titel.setText("💭 Werkstatt-Chat" + (f" – {self.kontext.projekt_name()}" if self.panel.projekt else " – Allgemein"))
@@ -530,6 +551,7 @@ class ChatAnsicht(QWidget):
         """Neue Nachrichten (Zeitgeber im Hauptfenster)."""
         if self.isVisible():
             self.panel.neu_laden()
+            self._quellen_fuellen()
         st = kern.wert("ki_verbindung.status", standard=None)
         if st:
             self.ki_status.setText(st["text"])

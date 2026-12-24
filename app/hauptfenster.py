@@ -326,6 +326,7 @@ class Hauptfenster(QMainWindow):
         self.resize(1600, 950)
         self.setMinimumWidth(MIN_BREITE)      # fest, damit Projektbaum und Kopfleiste das Fenster nicht aufspannen (sie passen sich an)
         self.kontext = Kontext()
+        self._autostart = autostart
         self.hg = hintergrund.Hintergrund(self)
         self._bruecke = _Bruecke()
         self._bruecke.ereignis.connect(self._job_ereignis)
@@ -845,9 +846,15 @@ class Hauptfenster(QMainWindow):
     # ---------- Werkstatt-Chat ----------
     def _chat_einrichten(self):
         """Übernahme alter Auftragsverläufe (einmal je Projekt), Zeitgeber für neue Nachrichten, Nachbessern → Leiste."""
-        ok, w = kern.rufe("chat.uebernahme_alle")
-        if ok and any(w.values()):
-            protokoll.log(f"Chat: Verlauf übernommen {w}")
+        def uebernahme():
+            ok, w = kern.rufe("chat.uebernahme_alle")
+            if ok and any(w.values()):
+                protokoll.log(f"Chat: Verlauf übernommen {w}")
+        if self._autostart:                  # echter Start: im Hintergrund (bei vielen Aufträgen dauert es ein paar Sekunden)
+            import threading
+            threading.Thread(target=uebernahme, name="chat-uebernahme", daemon=True).start()
+        else:
+            uebernahme()
         self._chat_sig = None
         self._timer_chat = QTimer(self)
         self._timer_chat.setInterval(1500)

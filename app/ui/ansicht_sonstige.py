@@ -1,4 +1,4 @@
-"""Bibliothek, Wissen, Chat (später)."""
+"""Bibliothek und Wissen (der Chat liegt in app/ui/chat.py)."""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
 from app import kern, merker
@@ -24,6 +24,7 @@ def _code(text: str, hoehe: int) -> QPlainTextEdit:
     t.setFixedHeight(hoehe)
     f = QFontDatabase.systemFont(QFontDatabase.FixedFont)
     f.setPixelSize(GROESSE["klein"])
+    f.setStyleStrategy(QFont.PreferNoShaping)          # keine Ligaturen: „--scope“ bleibt zwei Striche
     t.setFont(f)
     t.setLineWrapMode(QPlainTextEdit.WidgetWidth)
     return t
