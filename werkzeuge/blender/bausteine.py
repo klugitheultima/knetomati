@@ -1260,6 +1260,7 @@ def _trittflaechen(o):
 
 import bausteine_strecke; bausteine_strecke.registrieren(sys.modules[__name__])  # Strecken-Bausteine (BG5)
 import bausteine_fahrzeug; bausteine_fahrzeug.registrieren(sys.modules[__name__])  # rad, leuchte, fuge, sticker_flaeche, kette (BG4)
+import bausteine_bau; bausteine_bau.registrieren(sys.modules[__name__])  # behaelter, mauerfeld (Bauwerke)
 
 if __name__ == "__main__":
     try:

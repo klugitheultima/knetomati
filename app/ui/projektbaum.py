@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPolygonF
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMenu, QSizePolicy, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget
 
 from app import kern
 from app.ui import entscheidung
-from app.theme import STATUS, etikett_stil, status_art, status_klasse
+from app.theme import STATUS, status_art
 from app.ui.deko import male_flaeche
 from app.ui.bausteine import Ablage, h3, label
 
@@ -41,6 +41,24 @@ class _Baum(QTreeWidget):
         painter.setBrush(self.PFEIL)
         painter.drawPolygon(QPolygonF(pkt))
         painter.restore()
+
+
+class _Name(QLabel):
+    """Einzeilige Beschriftung, die bei Platzmangel mit „…“ gekürzt wird (der volle Text steht im Tooltip des Eintrags)."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def minimumSizeHint(self):
+        return QSize(20, super().minimumSizeHint().height())
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft,
+                   self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
 
 
 class Projektbaum(QWidget):
@@ -92,6 +110,7 @@ class Projektbaum(QWidget):
             f.setBold(True)
             wurzel.setFont(0, f)
             wurzel.setData(0, ROLLE, ("projekt", p["id"]))
+            wurzel.setToolTip(0, f"Projekt: {p['name']}")
             self.baum.addTopLevelItem(wurzel)
             pid = p["id"]
             aktiv = pid == k.projekt
@@ -101,32 +120,35 @@ class Projektbaum(QWidget):
             for b in baum.get("bereiche", []):
                 bi = QTreeWidgetItem([f"🧱 {b['name']}"])
                 bi.setData(0, ROLLE, ("bereich", b["id"], pid))
+                bi.setToolTip(0, f"Bereich: {b['name']}")
                 wurzel.addChild(bi)
                 for m in b["modelle"]:
                     mi = QTreeWidgetItem([""])
                     mi.setData(0, ROLLE, ("modell", b["id"], m["id"], (m.get("versionen") or [None])[-1], pid))
                     bi.addChild(mi)
-                    mi.setSizeHint(0, QSize(0, 30))
-                    text, farbe = status_klasse(m.get("status", ""))
-                    w = QWidget()
-                    h = QHBoxLayout(w)
-                    h.setContentsMargins(0, 1, 4, 1)
-                    h.addWidget(label(m["name"]))
-                    h.addStretch(1)
+                    mi.setSizeHint(0, QSize(0, 50))
+                    art = status_art(m.get("status", ""))
+                    farbe = STATUS[art]["farbe"]
                     ok_, md_ = kern.rufe("projekte.modell_pfad", pid, b["id"], m["id"])
                     offen = entscheidung.offene_anmerkungen(md_) if ok_ else []
+                    # Zwei Zeilen statt Etiketten: oben der Name (ganze Breite, zu lang = „…“), darunter Status in Worten
+                    w = QWidget()
+                    v = QVBoxLayout(w)
+                    v.setContentsMargins(2, 4, 6, 4)
+                    v.setSpacing(0)
+                    v.addWidget(_Name(m["name"]))
+                    unter = f"{STATUS[art]['symbol']} {STATUS[art]['text']}"
                     if offen:                                   # gespeicherte Wünsche, die noch niemand abgeholt hat
-                        chip = QLabel(f"✎ {len(offen)}")
-                        chip.setProperty("rolle", "etikett")
-                        chip.setProperty("art", "ki")
-                        mi.setToolTip(0, entscheidung.anmerkungs_chip(len(offen)) + ": Du hast Wünsche notiert, aber noch nicht „Nachbessern“ "
-                                         "geklickt. Sie stehen in „Entscheiden“ und in der 3D-Ansicht.")
-                        h.addWidget(chip)
-                    st = QLabel(f"{STATUS[status_art(m.get('status', ''))]['symbol']} {text}")
-                    st.setProperty("rolle", "statusetikett")
-                    st.setStyleSheet(etikett_stil(farbe))
-                    st.setFixedHeight(18)
-                    h.addWidget(st)
+                        unter += f"  ·  ✎ {len(offen)} {'Wunsch' if len(offen) == 1 else 'Wünsche'} offen"
+                    st = _Name(unter)
+                    st.setProperty("rolle", "statuszeile")
+                    st.setStyleSheet(f"color: {QColor(farbe).lighter(125).name()}; font-size: 13px;")
+                    v.addWidget(st)
+                    tip = f"{m['name']}\nStatus: {STATUS[art]['text']}"
+                    if offen:
+                        tip += ("\n" + entscheidung.anmerkungs_chip(len(offen)) + ": Du hast Wünsche notiert, aber noch nicht „Nachbessern“ "
+                                "geklickt. Sie stehen in „Entscheiden“ und in der 3D-Ansicht.")
+                    mi.setToolTip(0, tip)
                     w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
                     self.baum.setItemWidget(mi, 0, w)
                     if aktiv and k.modell == m["id"] and k.bereich == b["id"]:

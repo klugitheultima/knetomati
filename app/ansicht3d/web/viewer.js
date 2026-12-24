@@ -120,7 +120,7 @@ function einpassen(richtung = null, behalten = false) {
   }
   let dir;
   if (richtung) dir = new THREE.Vector3(...richtung).normalize();
-  else dir = new THREE.Vector3(1.3, 0.7, 1.8).normalize();
+  else dir = new THREE.Vector3(1.3, 0.7, -1.8).normalize();       // Standardblick: schräg von vorne (vorne = −Z)
   steuerung.target.copy(mitte);
   kamera.position.copy(mitte).addScaledVector(dir, abstand);
   kamera.near = r / 200; kamera.far = r * 200; kamera.updateProjectionMatrix();
@@ -186,7 +186,7 @@ const api = {
   kamera(pos, ziel) { if (!renderer) return; kamera.position.set(...pos); steuerung.target.set(...ziel); steuerung.update(); },
   kameraInfo() { return { pos: kamera.position.toArray(), ziel: steuerung.target.toArray() }; },
   rts() { if (!modell) return; const t = steuerung.target.clone(); const d = kamera.position.distanceTo(t);
-    kamera.position.set(t.x + d * 0.5, t.y + d * 0.75, t.z + d * 0.65); steuerung.update(); },
+    kamera.position.set(t.x + d * 0.5, t.y + d * 0.75, t.z - d * 0.65); steuerung.update(); },
   masstab(an) { if (!renderer) return;
     if (mass) { szene.remove(mass); mass = null; }
     if (!an) return;
@@ -206,9 +206,12 @@ const api = {
 window.viewer = api;
 
 // ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------
-const RICHTUNG = { vorne: [0, 0, 1], hinten: [0, 0, -1], rechts: [1, 0, 0], links: [-1, 0, 0], oben: [0, 1e-4, 1e-3], unten: [0, -1, 1e-3], iso: [1, 0.8, 1] };
-RICHTUNG.oben = [0, 1, 0.001]; RICHTUNG.unten = [0, -1, 0.001];
-const FLAECHEN = [['Rechts', 'rechts'], ['Links', 'links'], ['Oben', 'oben'], ['Unten', 'unten'], ['Vorne', 'vorne'], ['Hinten', 'hinten']];  // Reihenfolge der Box-Seiten +x −x +y −y +z −z
+// Projektkonvention (wie Godot): vorne = −Z, oben = +Y, rechts = +X (die rechte Seite des Modells, wenn es nach vorne schaut).
+// RICHTUNG = Blickrichtung vom Modell zur Kamera: „vorne“ heißt, die Kamera steht vor dem Modell (bei −Z).
+const RICHTUNG = { vorne: [0, 0, -1], hinten: [0, 0, 1], rechts: [1, 0, 0], links: [-1, 0, 0],
+  oben: [0, 1, -0.001], unten: [0, -1, -0.001], iso: [1, 0.8, -1] };   // oben/unten: vorne liegt im Bild unten
+const FLAECHEN = [['Rechts', 'rechts'], ['Links', 'links'], ['Oben', 'oben'], ['Unten', 'unten'], ['Hinten', 'hinten'], ['Vorne', 'vorne']];  // Reihenfolge der Box-Seiten +x −x +y −y +z −z
+window.viewerKonvention = { RICHTUNG, FLAECHEN };     // für Tests: Würfelbeschriftung und Ansichten müssen zusammenpassen
 const wuerfelSzene = new THREE.Scene();
 const wuerfelKamera = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
 let wuerfelFlaechen = [], wuerfelHover = -1;

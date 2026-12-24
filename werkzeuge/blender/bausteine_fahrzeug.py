@@ -65,7 +65,8 @@ STANDARD = {
         "oben_richtung": [0, 1, 0],   # Bezug für „oben“ bei rechteckigen Leuchten
         "farbe": None,                # None = Farbe der Art
         "staerke": None,              # Emissionsstärke; None = Wert der Art
-        "gehaeuse": True,             # dunkler Gehäusering (Material Plastic)
+        "gehaeuse": True,             # dunkler Gehäusering (Material `material_gehaeuse`)
+        "material_gehaeuse": "Plastic",   # z. B. ein vorhandener Platz wie „SteelDark“, wenn nur feste Plätze erlaubt sind
         "segmente": 16,
         "material": None,             # eigener Materialname je Leuchte; None = gleich dem Namen
         "kollision": False,
@@ -412,7 +413,8 @@ def baue_leuchte(p):
     if p["gehaeuse"]:
         rand = max(0.006, 0.1 * min(ru, rv))
         sk = (min(ru, rv) + rand) / min(ru, rv)
-        netz.ringe([ring(sk, -eins), ring(sk, 0.62 * tiefe)], "Plastic", glatt=form == "rund", laengs_scharf=form != "rund")
+        netz.ringe([ring(sk, -eins), ring(sk, 0.62 * tiefe)], p.get("material_gehaeuse") or "Plastic", glatt=form == "rund",
+                   laengs_scharf=form != "rund")
     else:
         netz.ringe([ring(1.0, -eins), ring(1.0, 0.55 * tiefe)], mat, glatt=form == "rund")
     kol = None

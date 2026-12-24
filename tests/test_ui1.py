@@ -289,20 +289,85 @@ def test_versionsvergleich_texte():
 
 
 # ---------------------------------------------------------------- Rechte Spalte der 3D-Ansicht
-def test_3d_spalte_nummerierte_einklappbare_abschnitte_und_material_leerzustand(fenster, ws):
+def test_3d_spalte_vier_kacheln_schublade_und_material_leerzustand(fenster, ws):
+    """Rechts vier große Bereiche; 1–3 öffnen daneben eine Schublade (3D bleibt sichtbar), 4 trägt die Entscheidungsknöpfe."""
     _auswahl(fenster, ws)
     fenster.zeige("ansicht")
     s = fenster.seiten["ansicht"]
-    assert s.s1.ist_offen() and s.s2.ist_offen() and not s.s3.ist_offen() and not s.material.ist_offen()
-    assert s.s3.rumpf.isHidden()
-    s.s3.setze_offen(True)
-    assert not s.s3.rumpf.isHidden()
+    warte(sek=0.1)
+    assert [k.titel.text() for k in s.kacheln.values()] == ["Modell & Prüfung", "Deine Wünsche", "Anpassen & Materialien"]
+    assert s.s4.titel.text() == "Entscheiden" and s.b_ok.isVisibleTo(s)
+    assert "12 Dreiecke" in s.kacheln["modell"].info.text() and "Noch keine Wünsche" in s.kacheln["wuensche"].info.text()
+    assert "Keine Materialien" in s.kacheln["anpassen"].info.text()
+    assert not s.schublade.isVisibleTo(s) and not s.anmerkung.isVisibleTo(s)
+    _klick(s.kacheln["wuensche"])                                                  # Klick auf die Kachel: Schublade auf
+    assert s.schublade.ist_offen("wuensche") and s.anmerkung.isVisibleTo(s) and s.kacheln["wuensche"].gewaehlt
+    assert s.ansicht.isVisibleTo(s) and s.schublade.titel.text() == "Deine Wünsche"
+    _klick(s.kacheln["anpassen"])                                                  # andere Kachel: wechselt die Seite
+    assert s.schublade.ist_offen("anpassen") and not s.kacheln["wuensche"].gewaehlt and s.b_reduz.isVisibleTo(s)
     mat = s.material
-    assert mat.leer_text.isVisibleTo(s) is False                                  # zugeklappt: Text steckt im Rumpf
+    assert not mat.ist_offen() and mat.leer_text.isVisibleTo(s) is False                # ohne Materialien: zugeklappt
     mat.setze_offen(True)
     assert mat.leer_text.isVisibleTo(s) and "keine Materialien festgelegt" in mat.leer_text.text()
     assert not mat.b_zuordnen.isVisibleTo(s) and not mat.schritt_leiste.isVisibleTo(s)
     assert [c.text() for c in mat._schritt_chips] == ["1  Ansehen", "2  Korrigieren", "3  Ergebnis"]
+    _klick(s.kacheln["anpassen"])                                                  # gleiche Kachel nochmal: zu
+    assert not s.schublade.ist_offen() and not any(k.gewaehlt for k in s.kacheln.values())
+    s.schublade_oeffnen("modell")
+    assert s.kv.count() >= 3 and "v1 ist die erste Version" in s.vergleich_lang.text()
+    s.schublade.b_zu.click()
+    assert not s.schublade.ist_offen()
+
+
+def test_3d_kopf_zeigt_modellname_pfad_und_auftragstitel(fenster, ws):
+    from core.dienste import auftraege
+    pid, b, m, n, vd = _auswahl(fenster, ws, name="concrete_segment_4m")
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    assert s.titel.text() == "concrete_segment_4m · v1" and s.titel.property("rolle") == "h1"
+    assert "Testprojekt  ›  Tests" in s.pfad.text() and not s.auftrag_titel.isVisibleTo(s)
+    auftraege.anlegen(pid, {"titel": "Demo – Betonsegment 4 m", "bereich": b, "modell": m, "weg": "ki"})
+    fenster.kontext.aktualisieren()
+    s.neu()
+    assert s.auftrag_titel.isVisibleTo(s) and s.auftrag_titel.text() == "„Demo – Betonsegment 4 m“"
+
+
+def test_3d_baum_standardmaessig_zu_und_alle_modelle_knopf(fenster, ws):
+    _auswahl(fenster, ws)
+    fenster.baum.setVisible(True)
+    fenster.zeige("projekt")
+    assert not fenster.baum.isHidden()
+    fenster.zeige("ansicht")                                                       # 3D: Baum zu, Warteleiste ist der Hauptweg
+    s = fenster.seiten["ansicht"]
+    assert fenster.baum.isHidden() and not s.b_alle.isChecked()
+    s.b_alle.click()                                                               # „☰ Alle Modelle“ holt ihn
+    assert not fenster.baum.isHidden() and fenster.b_baum.isChecked()
+    fenster.zeige("projekt")
+    assert not fenster.baum.isHidden()
+    fenster.zeige("ansicht")                                                       # in 3D gemerkt: jetzt offen
+    assert not fenster.baum.isHidden() and s.b_alle.isChecked()
+    s.b_alle.click()
+    fenster.zeige("auftraege")                                                     # beim Verlassen: alter Zustand
+    assert not fenster.baum.isHidden()
+
+
+def test_baum_eintraege_zweizeilig_ohne_abschneiden(fenster, ws):
+    from PySide6.QtWidgets import QTreeWidgetItemIterator
+    from app.ui.projektbaum import _Name
+    from core.dienste import versionen
+    pid, b, m, n, vd = _auswahl(fenster, ws, name="Burgtor mit Fallgitter und Zinnen und Wehrgang")
+    versionen.manifest_aendern(vd, anmerkung="Zinnen höher")
+    fenster.kontext.aktualisieren()
+    fenster.baum.neu()
+    it = QTreeWidgetItemIterator(fenster.baum.baum)
+    while it.value() and (it.value().data(0, Qt.UserRole) or ("",))[0] != "modell":
+        it += 1
+    item = it.value()
+    zeilen = [w.text() for w in fenster.baum.baum.itemWidget(item, 0).findChildren(_Name)]
+    assert zeilen[0] == "Burgtor mit Fallgitter und Zinnen und Wehrgang"
+    from app.theme import STATUS
+    assert zeilen[1].split("  ·  ")[0] in [f"{v['symbol']} {v['text']}" for v in STATUS.values()] and "1 Wunsch offen" in zeilen[1]
+    assert "Burgtor mit Fallgitter und Zinnen und Wehrgang" in item.toolTip(0) and "1 Anmerkung offen" in item.toolTip(0)
 
 
 # ---------------------------------------------------------------- Entscheiden direkt in der Ansicht
@@ -405,3 +470,157 @@ def test_neu_kneten_neuer_seed_und_budget_aus_auftrag(fenster, ws):
         auftraege.status_setzen(pid, a["id"], "verworfen")
     projekte.modell_speichern(pid, b, m, {"einstellungen": {"max_dreiecke": 20000}})
     assert entscheidung.dreiecks_ziel(entscheidung.zu_ziel(fenster.kontext, b, m, n2)) == 20000
+
+
+# ---------------------------------------------------------------- Versionen vergleichen (UI3)
+def _drei_versionen(fenster, ws):
+    from core.dienste import projekte, versionen
+    pid, b, m, n, vd = _auswahl(fenster, ws)
+    dirs = {n: vd}
+    for masse, tri in (([2.0, 1.0, 1.0], 500), ([1.0, 1.0, 1.0], 12)):
+        n2, vd2 = projekte.neue_version(pid, b, m)
+        glb_wuerfel(vd2 / "modell.glb")
+        man = versionen.manifest_lesen(vd)
+        man.update(version=n2, masse_m=masse, dreiecke=tri)
+        versionen.manifest_schreiben(vd2, man)
+        dirs[n2] = vd2
+    fenster.kontext.aktualisieren()
+    fenster.kontext.waehle(b, m, 3)
+    return pid, b, m, dirs
+
+
+def test_versionen_vergleichen_nebeneinander_wischen_und_versionsleiste(fenster, ws):
+    pid, b, m, dirs = _drei_versionen(fenster, ws)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    assert s.vergleich_aktiv() is None and not s.vgl_leiste.isVisibleTo(s)
+    _klick(s.b_vergleich)                                                          # ohne Angabe: mit der vorigen Version
+    assert s.vergleich_aktiv() == (3, 2) and s.b_vergleich.isChecked()
+    assert s.vgl_leiste.isVisibleTo(s) and s.kennzahlen.isVisibleTo(s)
+    z = s.ansicht.vergleich_zustand()
+    assert z["art"] == "nebeneinander" and str(z["glb"]).endswith("v2/modell.glb") and z["namen"] == ("v3", "v2")
+    texte = [s.versionen.item(i).text() for i in range(s.versionen.count())]
+    assert "v3 ◧" in texte and "v2 ◨" in texte                                      # Versionsleiste zeigt links/rechts
+    kz = {s.kz_gitter.itemAtPosition(r, 0).widget().text(): (s.kz_gitter.itemAtPosition(r, 1).widget().text(),
+                                                            s.kz_gitter.itemAtPosition(r, 2).widget().text()) for r in range(1, 5)}
+    assert set(kz) == {"Dreiecke", "Maße", "Teile", "Materialien"} and kz["Teile"] == ("1", "1")
+    # Klick auf eine Version unten setzt im Vergleich die rechte Seite (die Kamera bleibt, links bleibt v3)
+    for i in range(s.versionen.count()):
+        if s.versionen.item(i).text().startswith("v1"):
+            s.versionen.setCurrentRow(i)
+    assert s.vergleich_aktiv() == (3, 1) and fenster.kontext.version == 3
+    assert str(s.ansicht.vergleich_zustand()["glb"]).endswith("v1/modell.glb")
+    # Wischen mit Regler
+    _klick(s.vgl_art_knoepfe["wischen"])
+    assert s.ansicht.vergleich_zustand()["art"] == "wischen" and s.vgl_regler.isVisibleTo(s)
+    s.vgl_regler.setValue(30)
+    assert abs(s.ansicht.vergleich_zustand()["teil"] - 0.30) < 1e-6
+    # links die rechte Version wählen: Seiten tauschen
+    s._vgl_links_gewaehlt(1)
+    assert s.vergleich_aktiv() == (1, 3) and s.titel.text().endswith("v1")
+    # beenden
+    _klick(s.b_vgl_aus)
+    assert s.vergleich_aktiv() is None and s.ansicht.vergleich_zustand()["art"] == "aus" and not s.kennzahlen.isVisibleTo(s)
+    assert not any("◧" in s.versionen.item(i).text() for i in range(s.versionen.count()))
+
+
+def test_vergleich_endet_bei_anderem_modell_und_braucht_zwei_versionen(fenster, ws):
+    pid, b, m, dirs = _drei_versionen(fenster, ws)
+    m2, n2, vd2 = _zweites_modell(ws, pid, b)
+    fenster.kontext.aktualisieren()
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    assert s.vergleich_starten(1) and s.vergleich_aktiv() == (3, 1)
+    fenster.kontext.waehle(b, m2, n2)                                              # anderes Modell: Vergleich aus
+    warte(sek=0.1)
+    assert s.vergleich_aktiv() is None and not s.vgl_leiste.isVisibleTo(s)
+    assert not s.vergleich_starten() and not s.b_vergleich.isChecked()             # nur eine Version: geht nicht
+
+
+def test_versionsleiste_rechtsklick_mit_version_vergleichen(fenster, ws):
+    pid, b, m, dirs = _drei_versionen(fenster, ws)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    gesehen = []
+    for i in range(s.versionen.count()):
+        if s.versionen.item(i).text().startswith("v1"):
+            menue = s.versionen_menue_fuer(s.versionen.item(i))
+            gesehen.append([x.text() for x in menue.actions()])
+            next(x for x in menue.actions() if "vergleichen" in x.text()).trigger()
+    assert gesehen and "⇄  Mit v1 vergleichen" in gesehen[0] and s.vergleich_aktiv() == (3, 1)
+
+
+def test_kennzahlen_zeilen_markieren_unterschiede():
+    from app.ui.versionsvergleich import kennzahlen_zeilen
+    a = {"dreiecke": 30000, "masse": [12.1, 11.6, 13.6], "teile": 1, "kollision": 0, "materialien": ["Beton", "Rost", "Stahl"]}
+    b = {"dreiecke": 19999, "masse": [12.1, 11.6, 13.6], "teile": 3, "kollision": 2, "materialien": ["Stahl", "Rost", "Beton"]}
+    z = {n: (wa, wb, anders) for n, wa, wb, anders in kennzahlen_zeilen(a, b)}
+    assert z["Dreiecke"] == ("30 000", "19 999", True) and z["Maße"][2] is False
+    assert z["Teile"] == ("1", "3 (+2 Kollision)", True) and z["Materialien"][2] is False and z["Materialien"][0].startswith("3: ")
+
+
+def test_kollision_zeigen_in_den_ansicht_optionen(fenster, ws):
+    _auswahl(fenster, ws)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    assert s.b_kollision in s.optionen_menue.actions() and not s.b_kollision.isChecked() and s.ansicht._kollision is False
+    s.b_kollision.setChecked(True)
+    assert s.ansicht._kollision is True
+
+
+def test_vergleich_im_viewer_gemeinsame_kamera(fenster, ws):
+    """Echter Viewer: Die Vergleichsversion lädt, ohne die Kamera zu bewegen; beide Seiten nutzen dieselbe Kamera."""
+    pid, b, m, dirs = _drei_versionen(fenster, ws)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    if not _webgl_bereit(s):
+        import pytest
+        pytest.skip("kein WebGL")
+    geladen = []
+    s.ansicht.geladen.connect(geladen.append)
+    s.neu()
+    assert warte(lambda: geladen, 10)
+    werte = {}
+    s.ansicht.js_wert("viewer.kamera([3,2,4],[0,0.5,0])", lambda _w: None)
+    warte(sek=0.3)
+    s.ansicht.js_wert("JSON.stringify(viewer.kameraInfo())", lambda w: werte.update(vor=json.loads(w)))
+    assert warte(lambda: "vor" in werte, 5)
+    vgl = []
+    s.ansicht.vergleich_geladen.connect(vgl.append)
+    s.vergleich_starten(1)
+    assert warte(lambda: vgl, 10) and vgl[0] == 12
+    s.ansicht.js_wert("JSON.stringify([viewer.kameraInfo(), viewer.vergleichInfo()])", lambda w: werte.update(nach=json.loads(w)))
+    assert warte(lambda: "nach" in werte, 5)
+    kam, info = werte["nach"]
+    assert info["art"] == "nebeneinander" and info["geladen"] and info["namen"] == ["v3", "v1"]
+    for a_, b_ in zip(werte["vor"]["pos"] + werte["vor"]["ziel"], kam["pos"] + kam["ziel"]):
+        assert abs(a_ - b_) < 0.05                                                  # Kamera ist stehen geblieben
+    s._vergleich_beenden()
+    s.ansicht.js_wert("JSON.stringify(viewer.vergleichInfo())", lambda w: werte.update(aus=json.loads(w)))
+    assert warte(lambda: "aus" in werte, 5) and werte["aus"]["art"] == "aus" and not werte["aus"]["geladen"]
+
+
+def test_ansichtswuerfel_vorne_ist_minus_z(fenster, ws):
+    """Projektkonvention: vorne = −Z. Würfelbeschriftung, Ansicht „vorne“ und Kamera müssen dazu passen."""
+    _auswahl(fenster, ws)
+    fenster.zeige("ansicht")
+    s = fenster.seiten["ansicht"]
+    if not _webgl_bereit(s):
+        import pytest
+        pytest.skip("kein WebGL")
+    geladen = []
+    s.ansicht.geladen.connect(geladen.append)
+    s.neu()
+    assert warte(lambda: geladen, 10)
+    werte = {}
+    s.ansicht.js_wert("JSON.stringify(window.viewerKonvention)", lambda w: werte.update(k=json.loads(w)))
+    assert warte(lambda: "k" in werte, 5)
+    flaechen = [f[1] for f in werte["k"]["FLAECHEN"]]              # Box-Seiten in der Reihenfolge +x −x +y −y +z −z
+    assert flaechen[5] == "vorne" and flaechen[4] == "hinten" and flaechen[0] == "rechts"
+    assert werte["k"]["RICHTUNG"]["vorne"][2] < 0 and werte["k"]["RICHTUNG"]["hinten"][2] > 0
+    s.ansicht.ansicht_setzen("vorne")
+    warte(sek=0.8)                                                   # Kameraflug abwarten
+    s.ansicht.js_wert("JSON.stringify(viewer.kameraInfo())", lambda w: werte.update(kam=json.loads(w)))
+    assert warte(lambda: "kam" in werte, 5)
+    pos, ziel = werte["kam"]["pos"], werte["kam"]["ziel"]
+    assert pos[2] < ziel[2] - 0.1 and abs(pos[0] - ziel[0]) < 0.05    # Kamera steht bei −Z vor dem Modell

@@ -328,7 +328,7 @@ def test_abnehmen_nur_in_der_gui(fenster, ws):
     fenster.zeige("ansicht")
     s = fenster.seiten["ansicht"]
     assert s.box_offen.isVisibleTo(s) and not s.box_fertig.isVisibleTo(s)
-    assert s.panel.mitte.count() >= 5
+    assert set(s.kacheln) == {"modell", "wuensche", "anpassen"} and s.entscheid_karte.isVisibleTo(s)   # vier Bereiche rechts
     s._abnehmen()
     assert lieferung.liste(pid) and versionen.manifest_lesen(vd)["status"] == "abgenommen"
     assert s.box_fertig.isVisibleTo(s) and not s.box_offen.isVisibleTo(s)
@@ -731,7 +731,7 @@ def test_3d_nach_abnehmen_geht_es_weiter(fenster, ws, monkeypatch):
     assert versionen.manifest_lesen(entscheidung.zu_ziel(fenster.kontext, o[0]["bereich"], o[0]["modell"], o[0]["version"]).version_dir())["status"] == "abgenommen"
     assert fenster.kontext.modell == o[1]["modell"]          # automatisch beim nächsten
     assert s.wl_hinweis.text() == f"Abgenommen ✓ – weiter mit {namen[1]}"
-    assert s.box_offen.isVisibleTo(s) and "1 von 1" in s.warteleiste.findChildren(type(s.titel))[0].text()
+    assert s.box_offen.isVisibleTo(s) and "1 von 1" in s.warteleiste.findChildren(type(s.pfad))[0].text()
     # letztes Modell verwerfen: nichts mehr offen
     _klick(s.b_weg)
     warte(sek=0.3)
@@ -964,6 +964,7 @@ def test_3d_materialliste_zeigen_und_flaeche_lernen(ws):
         f.zeige("ansicht")
         s = f.seiten["ansicht"]
         mat = s.material
+        s.schublade_oeffnen("anpassen")                    # Materialien stecken in der Schublade „Anpassen & Materialien“
         warte(sek=0.3)
         # 1) Plätze verlangt, Materialien noch nicht angewendet: Abschnitt da, Knopf „zuordnen“
         assert mat.isVisibleTo(s) and mat.b_zuordnen.isVisibleTo(s) and not mat.b_zeigen.isVisibleTo(s)
@@ -1036,8 +1037,10 @@ def _speichere(f, name):
     ziel = os.environ.get("KNETOMATI_BILDER")
     pfad = Path(ziel) / f"{name}.png" if ziel else Path("/tmp") / f"knetomati_test_{name}.png"
     s = f.seiten["ansicht"]
-    s.panel.scroll.ensureWidgetVisible(s.material.box if s.material.box.isVisibleTo(s) else s.material.liste.itemAt(0).widget() if s.material.liste.count() else s.material)
-    s.panel.scroll.verticalScrollBar().setValue(s.panel.scroll.verticalScrollBar().value() + 120)
+    s.schublade_oeffnen("anpassen")
+    sc = s.schublade.scroll("anpassen")
+    sc.ensureWidgetVisible(s.material.box if s.material.box.isVisibleTo(s) else s.material.liste.itemAt(0).widget() if s.material.liste.count() else s.material)
+    sc.verticalScrollBar().setValue(sc.verticalScrollBar().value() + 120)
     warte(sek=0.4)
     f.grab().save(str(pfad))
 

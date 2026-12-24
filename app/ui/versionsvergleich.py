@@ -124,7 +124,9 @@ def kennzahlen_zeilen(a: dict, b: dict) -> list[tuple[str, str, str, bool]]:
 
     def mat(k):
         m = k.get("materialien") or []
-        return f"{len(m)}: " + ", ".join(m[:4]) + (" …" if len(m) > 4 else "") if m else "keine"
+        if not m:
+            return "keine"
+        return f"{len(m)}: " + ", ".join(m[:2]) + (" …" if len(m) > 2 else "")
 
     zeilen = []
     for name, f, gleich in (("Dreiecke", tri, lambda: a.get("dreiecke") == b.get("dreiecke")),

@@ -19,7 +19,8 @@ from pathlib import Path
 from core.dienste import _datei as d
 from core.dienste import projekte
 
-ARTEN = ("ki", "prozedural", "abgetrennt", "anker")   # anker = leerer Knoten (Licht, Auspuff, Kamera …)
+ARTEN = ("ki", "prozedural", "abgetrennt", "anker", "datei")   # anker = leerer Knoten (Licht, Auspuff, Kamera …);
+# datei = fertiges Teil aus einer GLB (Modellkoordinaten wie die KI-Form, z. B. extern nachmodelliert), zählt als fest
 ZIELE = ("godot", "threejs")
 BEWEGUNGEN = ("scharnier", "schiene", "drehen")
 KOLLISIONEN = ("einfach", "genau")
@@ -219,7 +220,7 @@ def normalisieren(teile_spec) -> list[dict]:
             t["pfad"] = str(roh["name"]).strip().strip("/")
         if roh.get("verbinden"):
             # Geometrie geht in das Netz des Eltern-Teils über (kein eigener Knoten, z. B. Antennen am Rumpf)
-            if art not in ("prozedural", "abgetrennt") or roh.get("beweglich"):
+            if art not in ("prozedural", "abgetrennt", "datei") or roh.get("beweglich"):
                 raise ValueError(f"Teil „{name}“: verbinden geht nur bei festen prozeduralen/abgetrennten Teilen")
             t["verbinden"] = True
         if roh.get("ursprung") is not None:
@@ -254,6 +255,11 @@ def normalisieren(teile_spec) -> list[dict]:
                 raise ValueError(f"Teil „{name}“: parameter muss ein Objekt sein")
             t["baustein"] = str(roh["baustein"])
             t["parameter"] = dict(par)
+        if art == "datei":
+            glb_pfad = Path(str(roh.get("glb") or ""))
+            if not roh.get("glb") or glb_pfad.suffix.lower() != ".glb" or not glb_pfad.is_file():
+                raise ValueError(f"Teil „{name}“: Art „datei“ braucht `glb` (Pfad zu einer vorhandenen .glb)")
+            t["glb"] = str(glb_pfad)
         if art == "abgetrennt":
             if not isinstance(roh.get("quelle"), dict) or not roh["quelle"]:
                 raise ValueError(f"Teil „{name}“: abgetrennte Teile brauchen `quelle` (Trennregel)")
@@ -729,6 +735,8 @@ def baugruppe_bauen(projekt: str, bereich: str, modell: str, quell_version: int 
                 dateien[t["name"]] = Path(rest)
             elif t["art"] == "anker":
                 dateien[t["name"]] = None
+            elif t["art"] == "datei":
+                dateien[t["name"]] = Path(t["glb"])
         prozedural = [t for t in teile if t["art"] == "prozedural"]
         for i, t in enumerate(prozedural):
             melde(f"Baustein „{t['name']}“ ({t['baustein']}) wird gebaut …", 0.3 + 0.3 * i / max(len(prozedural), 1))
