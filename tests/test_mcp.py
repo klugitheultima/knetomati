@@ -33,7 +33,7 @@ def test_initialize_und_liste():
                      "baugruppen_wissen", "baugruppe_bauen", "freilauf_pruefen", "gelenke_lesen", "bewegung_pruefen",
                      "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle",
                      "wach_halten", "wach_freigeben", "nachtbetrieb_status", "auftrag_bearbeitung",
-                     "schaden_erzeugen", "zustaende_pruefen"}
+                     "schaden_erzeugen", "zustaende_pruefen", "grundriss_pruefen"}
     assert not any("abnehm" in n for n in namen)
     assert "error" in rpc("quatsch")
 

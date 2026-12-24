@@ -265,6 +265,12 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
         out += kennzeichen.pruefpunkte(vd, budget, (auftrag or {}).get("max_dreiecke_zustaende"))
     except Exception as e:  # noqa: BLE001
         out.append({"punkt": "Zustände", "ok": False, "text": f"Kennzeichen-Zustände nicht prüfbar: {e}"})
+    # Grundriss-Beilage (Gebäude, beilagen/grundriss.json): nur wenn die Version eine hat
+    try:
+        from core.dienste import grundriss
+        out += grundriss.pruefpunkte(vd)
+    except Exception as e:  # noqa: BLE001
+        out.append({"punkt": "Grundriss", "ok": False, "text": f"Grundriss nicht prüfbar: {e}"})
 
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen

@@ -252,6 +252,43 @@ def _schaden(name: str, a: dict) -> dict:
 # --- Ende Schadenszustände ---------------------------------------------------------------------------------------------
 
 
+# --- Grundriss-Beilage (GR1): eigener Block ----------------------------------------------------------------------------
+TOOLS += [
+    ("grundriss_pruefen", "Grundriss-Beilage eines Gebäudes (beilagen/grundriss.json, Format 1: geschosse mit waende, "
+     "oeffnungen, raeume, treppen; dach) gegen das GLB prüfen: Schema, Öffnungen im Lichtmaß frei (mit gemessenem "
+     "Lichtmaß), Knoten beweglicher Türen mit Clip/Gelenk, Wände auf Geometrie, Räume begehbar (Boden, lichte Höhe, "
+     "Mitte frei), Treppenenden auf Geschossböden, Dach sichtbar. Liefert Prüfpunkte, Einzelergebnisse und eine "
+     "Draufsicht (PNG). grundriss = eigener Entwurf statt der Beilage; speichern=true schreibt ihn nach "
+     "beilagen/grundriss.json und die Draufsicht nach vorschau/grundriss.png. Doku: planung/technik/grundriss.md.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer", "description": "Standard: neueste"},
+              "grundriss": {"type": "object", "description": "Grundriss Format 1 (sonst beilagen/grundriss.json)"},
+              "speichern": {"type": "boolean"}, "draufsicht": {"type": "boolean", "description": "Standard: true"}},
+             ["projekt", "bereich", "modell"]), False),
+]
+
+
+def _grundriss(a: dict) -> dict:
+    import base64
+    from core.dienste import grundriss, projekte
+    vs = projekte.versionen_liste(projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"]))
+    n = a.get("version", vs[-1] if vs else None)
+    if n is None:
+        raise ValueError("Das Modell hat noch keine Version")
+    vd = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n)
+    daten = a.get("grundriss") or grundriss.lesen(vd)
+    if not (vd / "modell.glb").is_file():
+        raise FileNotFoundError("modell.glb fehlt")
+    erg = grundriss.pruefen(vd / "modell.glb", daten)
+    if a.get("speichern"):
+        erg["gespeichert"] = str(grundriss.schreiben(vd, daten))
+    antwort = _text({"version": n, **erg})
+    if a.get("draufsicht", True) and erg["schema"]["ok"] is not False:
+        png = grundriss.draufsicht(daten, erg, vd / "vorschau" / "grundriss.png" if a.get("speichern") else None)
+        antwort["content"].append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()})
+    return antwort
+# --- Ende Grundriss ----------------------------------------------------------------------------------------------------
+
+
 def tools() -> list[dict]:
     return [{"name": n, "description": h, "inputSchema": s, "annotations": {"readOnlyHint": ro}}
             for n, h, s, ro in TOOLS]
@@ -410,6 +447,8 @@ def call_tool(name: str, args: dict) -> dict:
             return _text(nachtbetrieb.status())
         if name in ("schaden_erzeugen", "zustaende_pruefen"):   # SC1
             return _schaden(name, a)
+        if name == "grundriss_pruefen":   # GR1
+            return _grundriss(a)
         return _fehler(f"Unbekanntes Werkzeug: {name}")
     except KeyError as e:
         return _fehler(f"Pflichtangabe fehlt: {e.args[0]}")
