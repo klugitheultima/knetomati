@@ -190,7 +190,31 @@ def test_sackpalette_liegt_ohne_spalt_auf():
     for s in unten:
         assert s.oben(s.cx, s.cz) > hp + 0.2
     netz = bs.bauen("sackpalette", {})[0]
-    assert netz.dreiecke() <= 1100 and set(netz.materialien) == {"Paper", "Fabric", "Wood", "SteelDark"}
+    # Die gewölbten Säcke decken das Deck ganz ab: sichtbare Nägel (SteelDark) gibt es dann nicht mehr
+    assert netz.dreiecke() <= 1100 and {"Paper", "Fabric", "Wood"} <= set(netz.materialien) <= {
+        "Paper", "Fabric", "Wood", "SteelDark"}
+
+
+def test_sack_glatt_rund_mit_stoffkoordinaten():
+    """Säcke sind weich schattierte Gitter mit gemeinsamen Punkten (rund statt kantig), mit Bauch, Zipfeln und UVs."""
+    p = bs.parameter_mit_standard("sackpalette", {})
+    p["_oben"] = "+Y"
+    bau, info, h = bk.baue_sackpalette(p)
+    sack = [i for i, t in enumerate(bau.tags) if t == "sack"]
+    assert sack and all(bau.F[i][2] for i in sack)                     # glatt
+    punkte = {k for i in sack for k in bau.F[i][0]}
+    assert len(punkte) < 2.0 * len(sack)                               # Punkte geteilt (nicht je Fläche eigene)
+    assert all(i in bau.UV and len(bau.UV[i]) == len(bau.F[i][0]) for i in sack)
+    s = bk._Sack(0.0, 0.0, 0.62, 0.5, 0.24, 0.0, "M", lambda x, z: 0.15, random.Random(1))
+    # Bauch: auf halber Höhe breiter als am Boden, Zipfel ragen über die Naht hinaus
+    rand = s.punkt(0.0, 1.0)
+    flanke = s.punkt(0.0, 0.92)
+    assert flanke[2] > rand[2] - 1e-9 and flanke[1] > 0.15 + 0.05
+    ecke = s.punkt(1.0, 1.0)
+    assert ecke[0] > 0.31 and abs(ecke[1] - 0.15) < 1e-9
+    # Oberseite rund: Mitte am höchsten, zum Rand hin stetig fallend
+    hs = [s.punkt(0.0, t)[1] for t in (0.0, 0.4, 0.72, 0.92)]
+    assert hs == sorted(hs, reverse=True)
 
 
 def test_sackpalette_huelle_und_drei_plaetze():

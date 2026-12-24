@@ -43,6 +43,7 @@ class Glb:
         self.j = j
         self.bin = bin_
         self._neu: dict[int, np.ndarray] = {}   # Accessor-Index -> Daten (neu angelegt)
+        self._bilder: dict[int, bytes] = {}      # Bild-Index -> Bytes (neu angelegt, eingebettet)
 
     # ---- Lesen / Schreiben -------------------------------------------------------------------
     @classmethod
@@ -110,6 +111,24 @@ class Glb:
         self._neu[i] = arr.astype(arr.dtype.newbyteorder("<"), copy=False)
         return i
 
+    def bild_daten(self, i: int) -> bytes:
+        """Bytes eines eingebetteten Bilds (images[i] mit bufferView)."""
+        if i in self._bilder:
+            return self._bilder[i]
+        bv = self.j["bufferViews"][self.j["images"][i]["bufferView"]]
+        start = bv.get("byteOffset", 0)
+        return bytes(self.bin[start:start + bv["byteLength"]])
+
+    def bild_neu(self, daten: bytes, mime: str = "image/png", name: str | None = None) -> int:
+        """Bild einbetten (beim Speichern als eigene bufferView). Gibt den Index in ``images`` zurück."""
+        bild = {"mimeType": mime}
+        if name:
+            bild["name"] = name
+        self.j.setdefault("images", []).append(bild)
+        i = len(self.j["images"]) - 1
+        self._bilder[i] = bytes(daten)
+        return i
+
     def _benutzte_accessoren(self) -> list[tuple[int, int | None]]:
         """(Accessor, bufferView-Ziel) in Reihenfolge der ersten Nutzung."""
         out: dict[int, int | None] = {}
@@ -150,8 +169,21 @@ class Glb:
             a["bufferView"] = len(neu_bv) - 1
             karte[i] = len(neu_acc)
             neu_acc.append(a)
+        # eingebettete Bilder (images[].bufferView) mitnehmen
+        bild_bv = {}
+        for i, bild in enumerate(self.j.get("images", []) or []):
+            if "bufferView" not in bild and i not in self._bilder:
+                continue
+            daten = self.bild_daten(i)
+            _ausrichten(puffer, 4)
+            neu_bv.append({"buffer": 0, "byteOffset": len(puffer), "byteLength": len(daten)})
+            puffer.extend(daten)
+            bild_bv[i] = len(neu_bv) - 1
         _ausrichten(puffer, 4)
         j = json.loads(json.dumps(self.j))
+        for i, bv in bild_bv.items():
+            j["images"][i]["bufferView"] = bv
+            j["images"][i].pop("uri", None)
         for m in j.get("meshes", []):
             for p in m.get("primitives", []):
                 p["attributes"] = {k: karte[v] for k, v in p.get("attributes", {}).items()}

@@ -76,6 +76,21 @@ function kollisionAnwenden() {
   }));
 }
 function vergessen(obj) { if (obj) obj.traverse(o => originale.delete(o)); }
+// Laubkarten (glTF alphaMode MASK + doubleSided + COLOR_0 mit Alpha, z. B. Blatt-/Nadelbüschel aus bausteine_baum):
+// Die Karten tragen „Kronen-Normalen“ (aus der Krone heraus). three.js dreht die Normale auf der Rückseite um –
+// dann wirken halbe Kronen dunkel bzw. in der Farbe des Bodenlichts. Für solche Karten bleibt die Normale stehen.
+const LAUB_NORMALE = THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '');
+function laubkartenAnpassen(obj) {
+  obj.traverse(o => {
+    if (!o.isMesh || o.userData.istKollision) return;
+    const m = o.material, c = o.geometry && o.geometry.attributes.color;
+    if (!m || !(m.alphaTest > 0) || m.side !== THREE.DoubleSide || !c || c.itemSize !== 4 || m.userData.laubkarte) return;
+    m.userData.laubkarte = true;
+    m.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', LAUB_NORMALE); };
+    m.customProgramCacheKey = () => 'laubkarte';
+    m.needsUpdate = true;
+  });
+}
 
 if (renderer) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -156,7 +171,7 @@ const api = {
       const hatteModell = !!modell;
       if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
-      kollisionMarkieren(modell);
+      kollisionMarkieren(modell); laubkartenAnpassen(modell);
       if (bew) bew.geladen(gltf, modell);
       if (zust) zust.geladen('a', modell, gltf.animations);     // gewählter Zustand gilt auch für die neue Version
       if (mass) { szene.remove(mass); mass = null; }
@@ -175,7 +190,7 @@ const api = {
       if (vmodell) { szene.remove(vmodell); vergessen(vmodell); }
       vmodell = gltf.scene; szene.add(vmodell);
       if (zust) zust.geladen('b', vmodell, gltf.animations);   // Vergleich: gleicher Zustand auf beiden Seiten
-      kollisionMarkieren(vmodell); modusAnwenden(); vergleichAnzeigen();
+      kollisionMarkieren(vmodell); laubkartenAnpassen(vmodell); modusAnwenden(); vergleichAnzeigen();
       if (!modell) einpassenVergleich();
       let tri = 0; vmodell.traverse(o => { if (o.isMesh && !o.userData.istKollision) { const g = o.geometry; tri += (g.index ? g.index.count : g.attributes.position.count) / 3; } });
       sende('vergleichGeladen', Math.round(tri));

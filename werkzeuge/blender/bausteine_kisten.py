@@ -73,6 +73,8 @@ STANDARD = {
         "kufen_breiten": [0.10, 0.145, 0.10],
         "naegel": True,
         "ausbrueche": 6,
+        "deck_fase": 0.004,            # Fase der oberen Längskanten der Deckbretter (0 = kantig, spart Dreiecke)
+        "deck_teilung": True,          # Deckbrett in der Mitte geteilt (Farbverlauf); False spart Dreiecke
         "fern": False,
         "abnutzung": 0.7,
         "seed": 1,
@@ -106,7 +108,8 @@ STANDARD = {
     "sackpalette": {
         "palette": {"laenge": 1.2, "breite": 1.0, "hoehe": 0.15,
                     "deck_bretter": [0.10, 0.10, 0.10, 0.10, 0.10, 0.10, 0.10],
-                    "klotz_z": [0.10, 0.145, 0.10], "kufen_breiten": [0.10, 0.145, 0.10]},
+                    "klotz_z": [0.10, 0.145, 0.10], "kufen_breiten": [0.10, 0.145, 0.10],
+                    "deck_fase": 0.0, "deck_teilung": False},   # Deck liegt fast ganz unter den Säcken
         "saecke": None,                # [{x, z, laenge, breite, hoehe, drehung, material, oben}] None = Standardlage
         "huelle": None,                # [xmin, xmax, zmin, zmax, hoehe] Säcke werden darauf eingepasst (None = frei)
         "fern": False,
@@ -204,6 +207,7 @@ class _Bau:
         self.F = []            # (idx, material, glatt)
         self.C = []            # Grauwert oder (r, g, b) je Punkt (wahrgenommen, wird später linearisiert)
         self.tags = []         # je Fläche ein Stichwort (für Prüfungen)
+        self.UV = {}           # Flächenindex -> UV je Ecke (optional, für Texturen)
         self.farbe = lambda q, n, m, tag: 1.0
 
     def flaeche(self, pts, material, aussen=None, farbe=None, tag=""):
@@ -300,6 +304,57 @@ class _Bau:
                 aussen = _sub(_mitte(ring), _mitte(nachbar))
                 self.flaeche(ring, material, aussen, farbe, tag)
 
+    def gitter(self, gitter, material, innen_punkt, uv=None, tag="", farbe=None):
+        """Glattes Flächengitter mit gemeinsamen Punkten (weich schattiert, z. B. Säcke, Planen).
+        gitter[r][i] = Punkt; Vierecke (r, i)-(r, i+1)-(r+1, i+1)-(r+1, i). Außen = weg von innen_punkt(q).
+        uv[r][i] = (u, v) optional (Textur-Koordinaten). Rückgabe: Liste der Flächenindizes."""
+        R, K = len(gitter), len(gitter[0])
+        # Normale je Punkt (zentrale Differenzen im Gitter) für die Vertexfarbe
+        def P_(r, i):
+            return gitter[max(0, min(R - 1, r))][max(0, min(K - 1, i))]
+        idx = []
+        b = len(self.P)
+        for r in range(R):
+            zeile = []
+            for i in range(K):
+                q = tuple(float(c) for c in gitter[r][i])
+                du = _sub(P_(r + 1, i), P_(r - 1, i))
+                dv = _sub(P_(r, i + 1), P_(r, i - 1))
+                n = (du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0])
+                aus = _sub(q, innen_punkt(q))
+                if _dot(n, aus) < 0:
+                    n = _mul(n, -1)
+                ln = math.sqrt(_dot(n, n)) or 1.0
+                n = _mul(n, 1 / ln)
+                self.P.append(q)
+                if callable(farbe):
+                    self.C.append(farbe(q, n))
+                elif farbe is not None:
+                    self.C.append(farbe)
+                else:
+                    self.C.append(self.farbe(q, n, material, tag))
+                zeile.append(b + r * K + i)
+            idx.append(zeile)
+        neu = []
+        for r in range(R - 1):
+            for i in range(K - 1):
+                f = [idx[r][i], idx[r][i + 1], idx[r + 1][i + 1], idx[r + 1][i]]
+                pts = [self.P[k] for k in f]
+                n = _newell(pts)
+                if n == (0.0, 0.0, 0.0):
+                    continue
+                m = _mitte(pts)
+                uvf = [uv[r][i], uv[r][i + 1], uv[r + 1][i + 1], uv[r + 1][i]] if uv else None
+                if _dot(n, _sub(m, innen_punkt(m))) < 0:
+                    f = f[::-1]
+                    uvf = uvf[::-1] if uvf else None
+                self.F.append((tuple(f), material, True))
+                self.tags.append(tag)
+                if uvf:
+                    self.UV[len(self.F) - 1] = [tuple(map(float, x)) for x in uvf]
+                neu.append(len(self.F) - 1)
+        return neu
+
     def bewegen(self, ab, fn, bis=None):
         """Alle Punkte ab Index `ab` (bis ausschließlich `bis`) mit fn umrechnen (Drehen, Verformen)."""
         for i in range(ab, len(self.P) if bis is None else bis):
@@ -314,6 +369,8 @@ class _Bau:
             if isinstance(c, (int, float)):
                 c = (c, c, c)
             netz.farben.append(tuple(max(0.0, min(1.0, float(v))) ** 2.2 for v in c))
+        if self.UV:
+            netz.uvs = dict(self.UV)
         bb._material_defs_kuerzen(netz)
         return netz
 
@@ -982,14 +1039,16 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
         fs = farbe_holz(i, stirn=True)
         if art == "deck":
             # Deckbrett: Mitte geteilt (Farbverlauf), Stirnholz an den Enden, obere Längskanten leicht gefast
-            fa = 0.004
+            fa = float(p.get("deck_fase", 0.004) or 0.0)
             x0, x1 = mn[0], mx[0]
             y0, y1 = mn[1], mx[1] - 0.0004
             z0, z1 = mn[2], mx[2]
-            prof = [(z0, y0), (z1, y0), (z1, y1 - fa), (z1 - fa, y1), (z0 + fa, y1), (z0, y1 - fa)]
-            if i in ausbruch:   # Ausbruch an der Vorder-/Hinterkante (außen) nahe einem Klotz
-                pass
-            xsplit = [x0, (x0 + x1) / 2 - 0.2 * L * rnd.random(), x1]
+            if fa > 0:
+                prof = [(z0, y0), (z1, y0), (z1, y1 - fa), (z1 - fa, y1), (z0 + fa, y1), (z0, y1 - fa)]
+            else:
+                prof = [(z0, y0), (z1, y0), (z1, y1), (z0, y1)]
+            teilung = (x0 + x1) / 2 - 0.2 * L * rnd.random()
+            xsplit = [x0, teilung, x1] if p.get("deck_teilung", True) else [x0, x1]
             ringe = [[V((x, y, z)) for z, y in prof] for x in xsplit]
             for r in range(len(ringe) - 1):
                 for k in range(len(prof)):
@@ -1231,7 +1290,18 @@ def baue_gitterbox(p):
 # sackpalette
 # ----------------------------------------------------------------------------
 class _Sack:
-    """Kissenförmiger Sack: Länge entlang u (lokal), Breite v, Höhe h; Enden flach vernäht, Ecken abgesackt."""
+    """Gefüllter Sack (Kissen) als glattes Gitter: Länge entlang u (lokal), Breite v, Höhe h.
+
+    Form wie ein echter Schüttgutsack: Querschnitt mit runder, leicht flacher Oberseite und steilen, nach außen
+    gewölbten Flanken (Bauch), zu den vernähten Enden hin flach auslaufend; an den vier Ecken stehen Zipfel ab.
+    Unregelmäßige Beulen (glattes Rauschen je Sack), Falten zu den Ecken, Druckmulde, wo ein Sack obenauf liegt.
+    Der Sack liegt mit seinem Rand genau auf der Auflage (``unterlage(x, z)``); die Unterseite wird nicht gebaut.
+    Gemeinsame Punkte + weiche Schattierung: rund trotz weniger Dreiecke (nah 9 × 8 Vierecke, fern 3 × 3)."""
+
+    S_NAH = [-1.0, -0.9, -0.7, -0.46, -0.22, 0.0, 0.22, 0.46, 0.7, 0.9, 1.0]
+    T_NAH = [-1.0, -0.92, -0.72, -0.4, 0.0, 0.4, 0.72, 0.92, 1.0]
+    S_FERN = [-1.0, -0.45, 0.45, 1.0]
+    T_FERN = [-1.0, -0.55, 0.55, 1.0]
 
     def __init__(self, cx, cz, laenge, breite, hoehe, drehung, material, unterlage, rnd, fern=False):
         self.cx, self.cz, self.L, self.B, self.H = cx, cz, laenge, breite, hoehe
@@ -1241,31 +1311,52 @@ class _Sack:
         self.rnd = rnd
         self.fern = fern
         self.falten = [rnd.uniform(-0.5, 0.5) for _ in range(2)]
+        self.beulen = [(rnd.uniform(-0.8, 0.8), rnd.uniform(-0.7, 0.7), rnd.uniform(-1, 1)) for _ in range(4)]
+        self.zipfel = [rnd.uniform(0.6, 1.4) for _ in range(4)]
+        self.druck = []                 # [(x, z, laenge, breite, drehung, tiefe)] Mulden, wo etwas aufliegt
+        self.liegt_auf_saecken = False
         self._ebene = None
 
     def welt(self, u, v):
         c, s = math.cos(self.w), math.sin(self.w)
         return self.cx + u * c - v * s, self.cz + u * s + v * c
 
-    def dicke(self, u):
-        """Halbe Höhe je Längenposition: zu den Nähten hin flach."""
-        t = min(1.0, abs(u) / (self.L / 2))
-        return max(0.006, (1 - t ** 5) ** 0.4)
-
-    def oben(self, x, z):
-        """Höhe der Oberseite über (x, z) (für einen Sack obendrauf) oder None."""
+    def lokal(self, x, z):
         c, s = math.cos(-self.w), math.sin(-self.w)
         dx, dz = x - self.cx, z - self.cz
-        u, v = dx * c - dz * s, dx * s + dz * c
-        if abs(u) > self.L / 2 or abs(v) > self.B / 2:
-            return None
-        tv = abs(v) / (self.B / 2)
-        return self.ebene(u, v) + self.H * self.dicke(u) * self.quer(tv)
+        return dx * c - dz * s, dx * s + dz * c
+
+    def dicke(self, u):
+        """Höhenfaktor je Längenposition: in der Mitte voll, zu den Nähten hin flach."""
+        t = min(1.0, abs(u) / (self.L / 2))
+        return max(0.0, 1 - t ** 3.2) ** 0.55
+
+    def halbbreite(self, s):
+        return self.B / 2 * (1.0 + 0.05 * (1 - s * s))
 
     @staticmethod
     def quer(tv):
-        """Querschnitt: breit flache Oberseite, zu den Seiten abgerundet."""
-        return max(0.0, 1 - tv ** 4) ** 0.35
+        """Querschnitt (0 = Mitte, 1 = Rand): rund, oben leicht flach, Flanken steil."""
+        return max(0.0, 1 - tv ** 2.4) ** 0.55
+
+    def beule(self, s, t):
+        """Glatte Unregelmäßigkeit der Oberseite (Faktor um 1)."""
+        f = 1.0
+        for su, tv, a in self.beulen:
+            f += 0.07 * a * math.exp(-((s - su) ** 2 + (t - tv) ** 2) / 0.18)
+        return f
+
+    def mulde(self, x, z):
+        """Eindrückung (m) durch aufliegende Last."""
+        d = 0.0
+        for (mx, mz, ml, mb, mw, tiefe) in self.druck:
+            c, sn = math.cos(-math.radians(mw)), math.sin(-math.radians(mw))
+            dx, dz = x - mx, z - mz
+            a_, b_ = dx * c - dz * sn, dx * sn + dz * c
+            ta, tb = abs(a_) / (ml / 2), abs(b_) / (mb / 2)
+            if ta < 1 and tb < 1:
+                d = max(d, tiefe * (1 - ta ** 4) * (1 - tb ** 2) ** 2)
+        return d
 
     def basis(self, u, v):
         x, z = self.welt(u, v)
@@ -1278,57 +1369,76 @@ class _Sack:
             self._ebene = sum(hs) / len(hs)
         return max(self._ebene, self.basis(u, v) - 0.6 * self.H * self.dicke(u) * self.quer(abs(v) / (self.B / 2)))
 
-    def bauen(self, bau):
-        if self.fern:
-            us = [-1.0, 0.0, 1.0]          # Enden nicht flach (nur 3 Ringe: sonst Zeltform), Kissen bleibt kastig
-            vs = [-1.0, -0.5, 0.5, 1.0]
+    def hoehe(self, u, v):
+        """Oberseite über der Auflage (m) an lokaler Stelle (ohne Bauch-Versatz)."""
+        s = max(-1.0, min(1.0, u / (self.L / 2)))
+        t = max(-1.0, min(1.0, v / self.halbbreite(s)))
+        return self.H * self.dicke(u) * self.quer(abs(t)) * self.beule(s, t)
+
+    def oben(self, x, z):
+        """Höhe der Oberseite über (x, z) (für einen Sack obendrauf) oder None."""
+        u, v = self.lokal(x, z)
+        if abs(u) > self.L / 2 or abs(v) > self.halbbreite(u / (self.L / 2)):
+            return None
+        return self.ebene(u, v) + self.hoehe(u, v) - self.mulde(x, z)
+
+    def punkt(self, s, t):
+        """Gitterpunkt (Datei) für Längenparameter s und Querparameter t (je −1..1)."""
+        L2 = self.L / 2
+        hb = self.halbbreite(s)
+        u = s * L2
+        v = t * hb
+        h = self.hoehe(u, v)
+        # Bauch: Flanken wölben sich auf halber Höhe nach außen
+        if abs(t) > 0.5:
+            v += math.copysign(1, t) * 0.10 * self.H * self.dicke(u) * math.sin(math.pi * min(1.0, self.quer(abs(t)) * 1.4))
+        # Zipfel an den Ecken: Naht ragt etwas heraus
+        if abs(s) >= 0.999 and abs(t) >= 0.999:
+            k = (0 if s < 0 else 2) + (0 if t < 0 else 1)
+            u += math.copysign(0.018, s) * self.zipfel[k]
+            v += math.copysign(0.022, t) * self.zipfel[k]
+        # Falten zu den Ecken (abwechselnd hoch/tief nahe der Naht)
+        if not self.fern and 0.6 < abs(s) < 0.999 and 0.1 < abs(t) < 0.999:
+            i = self.T_NAH.index(t) if t in self.T_NAH else 0
+            h += (0.010 if i % 2 else -0.008) * (1 - abs(t)) * (1.4 + self.falten[0 if s < 0 else 1])
+        x, z = self.welt(u, v)
+        b0 = self.basis(u, v)
+        if abs(s) >= 0.999 or abs(t) >= 0.999:
+            y = b0 + (0.004 if abs(s) >= 0.999 and abs(t) < 0.999 else 0.0)      # Naht und Rand liegen auf
+            if self.liegt_auf_saecken:
+                y -= 0.012          # in die unteren Säcke eingedrückt (kein Lichtspalt)
         else:
-            us = [-1.0, -0.93, -0.62, -0.2 + 0.1 * self.falten[0], 0.25 + 0.1 * self.falten[1], 0.64, 0.94, 1.0]
-            vs = [-1.0, -0.82, -0.45, 0.0, 0.45, 0.82, 1.0]
-        ringe = []
-        for iu, uf in enumerate(us):
-            u = uf * self.L / 2
-            dk = self.dicke(u * 0.88) if self.fern else self.dicke(u)
-            ab = 1.0 - 0.18 * (abs(uf) ** 2)             # Ecken leicht abgesackt (Breite an den Enden)
-            ring = []
-            # Querschnitt: Oberseite von v = +1 nach −1 (Wölbung), dann Unterseite auf der Auflage zurück
-            for vf in vs[::-1]:
-                v = vf * self.B / 2 * (0.96 + 0.04 * ab)
-                tv = abs(vf)
-                hoch = self.H * dk * self.quer(tv)
-                if abs(vf) >= 0.999:
-                    hoch = self.H * dk * 0.42          # Seitenwulst
-                    v *= 1.0 + 0.03 * (1 - abs(uf))
-                if not self.fern and 0 < iu < len(us) - 1 and iu in (3, 4) and 0 < tv < 0.9:
-                    hoch -= 0.012 * (1 - tv)           # Druckfalte quer
-                if abs(uf) >= 0.999 and not self.fern:   # vernähte Kante: flacher Saum
-                    hoch = 0.012 + (0.01 if abs(vf) < 0.999 else 0.004)
-                x, z = self.welt(u, v)
-                b0 = self.basis(u, v)
-                if abs(uf) >= 0.999 or abs(vf) >= 0.999:
-                    ring.append((x, b0 + hoch, z))     # Saum und Seitenwulst sitzen auf der Auflage
-                else:
-                    ring.append((x, max(self.ebene(u, v) + hoch, b0 + 0.02), z))
-            for vf in vs[1:-1]:
-                v = vf * self.B / 2 * (0.96 + 0.04 * ab)
-                x, z = self.welt(u, v)
-                ring.append((x, self.basis(u, v), z))
-            ringe.append(ring)
-        k = len(ringe[0])
-        n_oben = len(vs)
+            y = max(self.ebene(u, v) + h - self.mulde(x, z), b0 + 0.015)
+        return (x, y, z)
+
+    def bauen(self, bau):
+        ss = self.S_FERN if self.fern else self.S_NAH
+        ts = self.T_FERN if self.fern else self.T_NAH
+        if not self.fern:
+            ss = [s + (0.03 * self.falten[0] if 0 < i < len(ss) - 1 else 0.0) for i, s in enumerate(ss)]
+        gitter = [[self.punkt(s, t) for t in ts] for s in ss]
+        # Stoffkoordinaten in Metern (Bogenlänge), für eine kachelbare Gewebe-/Papiertextur
+        uv = []
+        for r, zeile in enumerate(gitter):
+            acc, row = 0.0, []
+            for i, q in enumerate(zeile):
+                if i:
+                    acc += math.dist(q, zeile[i - 1])
+                row.append([acc, 0.0])
+            uv.append(row)
+        for i in range(len(ts)):
+            acc = 0.0
+            for r in range(len(gitter)):
+                if r:
+                    acc += math.dist(gitter[r][i], gitter[r - 1][i])
+                uv[r][i][1] = acc
         cx, cz = self.cx, self.cz
 
-        def achse(q):
-            c, s = math.cos(-self.w), math.sin(-self.w)
-            dx, dz = q[0] - cx, q[2] - cz
-            u = dx * c - dz * s
-            x_, z_ = self.welt(u, 0.0)
-            return (x_, self.basis(u, 0.0) + self.H * 0.45 * self.dicke(u), z_)
-
-        def auslassen(r, i):          # Unterseite liegt auf (unsichtbar); die Seiten bis zur Auflage bleiben
-            return n_oben <= i < k - 1
-        bau.ringe(ringe, self.m, achse, deckel=(True, True), auslassen=auslassen, tag="sack")
-        # Saumkante an den Enden (dunkler Streifen) – Teil der Ringe; Nähte über die Vertexfarbe
+        def innen(q):
+            u, _ = self.lokal(q[0], q[2])
+            x_, z_ = self.welt(u * 0.8, 0.0)
+            return (x_, self.basis(u * 0.8, 0.0) + self.H * 0.15, z_)
+        bau.gitter(gitter, self.m, innen, uv=uv, tag="sack")
         return self
 
 
@@ -1365,12 +1475,16 @@ def baue_sackpalette(p):
         return h
 
     gebaut = []
+    oben_saecke = [sd for sd in saecke if sd.get("oben")]
     for sd in saecke:
         mat = m_p if sd.get("material") == "papier" else m_f
         s_ = _Sack(float(sd["x"]), float(sd["z"]), float(sd["laenge"]), float(sd["breite"]), float(sd["hoehe"]),
                    float(sd.get("drehung", 0.0)), mat, auflage if sd.get("oben") else deck, rnd, fern)
+        s_.liegt_auf_saecken = bool(sd.get("oben"))
         gebaut.append((s_, bool(sd.get("oben"))))
         if not sd.get("oben"):
+            s_.druck = [(float(o["x"]), float(o["z"]), float(o["laenge"]) * 0.95, float(o["breite"]) * 0.8,
+                         float(o.get("drehung", 0.0)), 0.025) for o in oben_saecke]
             unten.append(s_)
     ab_saecke = len(bau.P)
     for s_, ist_oben in gebaut:

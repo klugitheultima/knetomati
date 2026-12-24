@@ -1,4 +1,4 @@
-"""Fahrzeug-Bausteine für die Bauteil-Bibliothek: rad, leuchte, fuge, sticker_flaeche, kette.
+"""Fahrzeug-Bausteine für die Bauteil-Bibliothek: rad, achse, leuchte, fuge, sticker_flaeche, kette.
 
 Wird von `bausteine.py` geladen und dort registriert (`registrieren(bausteine_modul)`), damit Aufruf, Achsen,
 Export und extras genau wie bei den übrigen Bausteinen laufen. Reiner Rechenteil ohne bpy.
@@ -48,8 +48,41 @@ STANDARD = {
                                       # doppelt so viele Segmente (rundere Silhouette) bei gleicher Dreieckszahl
         "material_reifen": "Rubber",
         "material_felge": "Rim",
+        # Radnabe und Anschluss an die Achse (alles rotationssymmetrisch: dreht mit, ohne dass man es sieht)
+        "nabe_d": None,               # Nabendurchmesser; None = 0,24 × Felgendurchmesser (mindestens 5 cm)
+        "nabenkappe": False,          # Kappe außen auf der Nabe (schließt das Achsloch)
+        "radmuttern": 0,              # Anzahl Radmuttern auf der Nabenstirn (0 = keine)
+        "traeger_d": None,            # Nabenträger/Nabenmotor innen (Trommel), Durchmesser; None = keiner.
+                                      # Passt zum Baustein „achse“ mit gleichem traeger_d/traeger_ueberstand
+        "traeger_ueberstand": 0.03,   # so weit ragt der Träger innen über die Reifenflanke hinaus
+        "material_nabe": None,        # Nabe, Kappe, Muttern, Träger; None = material_felge (kein zusätzlicher Platz)
         "kollision": False,           # Zylinder als -colonly (Fahrphysik nutzt meist Strahlen, keinen Körper)
         "name": "Rad",
+    },
+    "achse": {
+        # Feste Radaufhängung einer Achse (beide Seiten) zwischen Rumpf und Rad: obere/untere Querlenker,
+        # Lagerböcke am Rumpf, schräges Federbein. Gehört zum festen Fahrzeugteil (Body oder Axle-Knoten).
+        # Lenkachse = Senkrechte durch die Radmitte (Fahrzeug-Vertrag: Steer-Knoten in der Radmitte).
+        "spur": 1.6,                  # Abstand der Radmitten (Datei-X)
+        "rad_breite": 0.21,           # wie rad.breite
+        "traeger_d": 0.2,             # wie rad.traeger_d (Trommel am Rad, zwischen den Lenkern)
+        "traeger_ueberstand": 0.03,   # wie rad.traeger_ueberstand
+        "lenkbar": False,             # True: Lenker enden in Achsschenkellagern über/unter der Trommel (Lenkachse);
+                                      # False: Lenker enden an einem festen Radträger mit Lagerschild innen vor der Trommel
+        "rumpf_x": 0.45,              # Abstand der Rumpfwand (Lenkerlager) von der Mitte
+        "rumpf_y": [-0.08, 0.10],     # Höhe der Lenkerlager am Rumpf relativ zur Radmitte [unten, oben]
+        "gabel": 0.18,                # halber Abstand (Datei-Z) der zwei Lenkerlager je Lenker am Rumpf
+        "spalt": 0.012,               # Luft zwischen festen Teilen und Rad/Träger (Prüfung: nichts schneidet in Ruhe)
+        "lager_d": None,              # Achsschenkellager; None = 0,25 × traeger_d (mindestens 3 cm)
+        "lager_hoehe": None,          # None = 0,25 × traeger_d (Oberkante muss unter dem Felgenbett bleiben)
+        "lenker_dicke": None,         # Lenkerquerschnitt (Höhe); None = 0,15 × traeger_d (mindestens 2 cm)
+        "daempfer": True,             # Federbein vom unteren Lenker schräg hoch zur Rumpfwand
+        "daempfer_oben_y": None,      # Höhe des oberen Federbeinlagers relativ zur Radmitte; None = rumpf_y[1] + 0,1
+        "seiten": "beide",            # beide | links | rechts
+        "segmente": 8,                # Rundteile (Lager, Federbein)
+        "material": "Steel",          # Lenker, Kolbenstange
+        "material_dunkel": "SteelDark",   # Lagerböcke, Lager, Dämpferrohr, Radträger
+        "name": "Achse",
     },
     "leuchte": {
         "art": "scheinwerfer",        # scheinwerfer | ruecklicht | bremslicht | blinker | rueckfahrlicht |
@@ -127,6 +160,7 @@ STANDARD = {
 
 URSPRUNG = {
     "rad": "Nabe (Radmitte); Drehachse lokal X, Felgen-Außenseite +X (seite=rechts) bzw. −X (links)",
+    "achse": "Achsmitte zwischen den Radmitten (Höhe der Nabe); Räder bei x = ±spur/2",
     "leuchte": "Montagepunkt auf der Fläche (Mitte); die Linse steht `tiefe` in `richtung` davor",
     "fuge": "wie die Pfadpunkte (Dateiachsen)",
     "sticker_flaeche": "Mitte des Aufklebers auf der Fläche (die Fläche liegt `abstand` darüber)",
@@ -243,6 +277,15 @@ def _gerundetes_rechteck(b, h, r, je_ecke=3):
 # ----------------------------------------------------------------------------
 # rad
 # ----------------------------------------------------------------------------
+def _traeger_fase(rd):
+    return min(0.03, 0.15 * rd)
+
+
+def traeger_innen(rad_breite, traeger_d, traeger_ueberstand):
+    """Wie weit der Nabenträger des Rades (rad.traeger_d) innen über die Radmitte hinausragt (m, positiv)."""
+    return rad_breite / 2 + traeger_ueberstand
+
+
 def baue_rad(p):
     D, B = float(p["durchmesser"]), float(p["breite"])
     if D <= 0.05 or B <= 0.01:
@@ -321,6 +364,10 @@ def baue_rad(p):
         bett = [(-wb, rf - t), (-wb, rf), (wb - 0.6 * horn, rf), (wb, rf + horn), (wb, rf - t)]
     drehkoerper(netz, bett, mf, seg_f, scharf_j=range(len(bett)), glatt=False)
     rn = max(0.12 * rf, 0.025)                  # Nabe
+    if p.get("nabe_d") is not None:
+        rn = float(p["nabe_d"]) / 2
+        if not 0.01 <= rn <= 0.75 * rf:
+            raise ValueError(f"rad.nabe_d: 2 cm bis 1,5 × Felgenradius ({1.5 * rf:.3f} m)")
     ra = 0.35 * rn                              # Achsloch
     xs = 0.45 * wb                              # Ebene der Speichen (zur Außenseite versetzt)
     seg_n = max(8, seg // 4) if sparsam else max(8, seg // 2)
@@ -352,6 +399,41 @@ def baue_rad(p):
 
             _keil(netz, quer(r0, b0, xs + st / 2 + 0.3 * st), quer(r1, b1, xs + st / 2), mf)
     tri_felge = sum(len(f[0]) - 2 for f in netz.faces[n1:])
+    # --- Radnabe: Kappe, Muttern, Nabenträger innen (alles rotationssymmetrisch bzw. am Rad befestigt)
+    n2 = len(netz.faces)
+    mn = p.get("material_nabe") or mf
+    x_stirn = xs + 0.55 * wb                    # Außenstirn der Nabe
+    eps = 0.002                                 # Profilpunkte auf der Achse (geschlossener Drehkörper)
+    if p.get("nabenkappe"):
+        rk = 0.55 * rn
+        drehkoerper(netz, [(x_stirn - 0.005, eps), (x_stirn - 0.005, rk), (x_stirn + 0.22 * rn, 0.75 * rk),
+                           (x_stirn + 0.28 * rn, eps)], mn, seg_n, scharf_j=(1, 2), glatt=False)
+    nm = int(p.get("radmuttern") or 0)
+    if nm < 0:
+        raise ValueError("rad.radmuttern: 0 oder mehr")
+    if nm:
+        rm, hm = 0.80 * rn, 0.13 * rn           # Lochkreis, Mutterngröße
+        for i in range(nm):
+            phi = 2 * math.pi * (i + 0.5) / nm
+            radial = (0.0, math.cos(phi), math.sin(phi))
+            tang = (0.0, -math.sin(phi), math.cos(phi))
+            mitte = (x_stirn + hm / 2, rm * radial[1], rm * radial[2])
+            _block_offen(netz, mitte, (radial, tang, (1.0, 0.0, 0.0)), (hm / 2, hm / 2, hm / 2), mn)
+    traeger = None
+    if p.get("traeger_d") is not None:
+        rd = float(p["traeger_d"]) / 2
+        ue = float(p.get("traeger_ueberstand") or 0.0)
+        if not rn < rd <= rf - t - 0.01:
+            raise ValueError(f"rad.traeger_d: größer als die Nabe ({2 * rn:.3f} m) und mindestens 2 cm kleiner als "
+                             f"das Felgenbett ({2 * (rf - t):.3f} m)")
+        x_a = xs - st / 2 - 0.004               # bis an die Speichen bzw. Radscheibe
+        x_i = -(w + ue)                         # innen über die Reifenflanke hinaus
+        f = _traeger_fase(rd)
+        # Trommel mit Fase innen und Mulde in der Mitte (innen offen zur Nabe hin, kein verdeckter Deckel)
+        drehkoerper(netz, [(x_a, 0.9 * rn), (x_a, rd), (x_i + f, rd), (x_i, rd - f), (x_i, 0.45 * rd)], mn,
+                    max(10, seg_f), scharf_j=range(0, 5), glatt=False)
+        traeger = {"d_m": round(2 * rd, 5), "innen_m": round(-x_i, 5), "aussen_m": round(x_a, 5)}   # ab Radmitte
+    tri_nabe = sum(len(f[0]) - 2 for f in netz.faces[n2:])
     if seite == "links":
         _spiegeln_x(netz)
     sx = 1.0 if seite == "rechts" else -1.0
@@ -361,11 +443,113 @@ def baue_rad(p):
         kol.rohr([(-w, 0.0, 0.0), (w, 0.0, 0.0)], R, None, seiten=12, oben=(0.0, 0.0, 1.0))
     anker = {"nabe": (0.0, 0.0, 0.0), "aufstand": (0.0, 0.0, -R), "aussen": (sx * w, 0.0, 0.0)}
     richtung = {"nabe": (sx, 0.0, 0.0), "aufstand": (0.0, 0.0, -1.0), "aussen": (sx, 0.0, 0.0)}
+    if traeger:
+        anker["traeger_innen"] = (-sx * traeger["innen_m"], 0.0, 0.0)
+        richtung["traeger_innen"] = (-sx, 0.0, 0.0)
     info = {"radius_m": round(R, 5), "durchmesser_m": round(D, 5), "breite_m": round(B, 5),
             "felge_d_m": round(2 * rf, 5), "umfang_m": round(2 * math.pi * R, 5), "achse": "x",
             "dreiecke_reifen": tri_reifen, "dreiecke_felge": tri_felge, "rillen": len(rillen), "detail": detail,
-            "abweichung_kreis_m": round(R * (1 - math.cos(math.pi / seg)), 5)}
+            "abweichung_kreis_m": round(R * (1 - math.cos(math.pi / seg)), 5), "nabe_d_m": round(2 * rn, 5),
+            "dreiecke_nabe": tri_nabe}
+    if traeger:
+        info["traeger"] = traeger
     return netz, kol, anker, richtung, info, []
+
+
+# ----------------------------------------------------------------------------
+# achse (feste Radaufhängung zwischen Rumpf und Rad)
+# ----------------------------------------------------------------------------
+def baue_achse(p):
+    """Querlenker-Aufhängung für beide Räder einer Achse. Alles fest (gehört zum Rumpf bzw. Axle-Knoten); das Rad
+    trägt die rotationssymmetrische Trommel (rad.traeger_d), deshalb sieht man beim Rollen nichts drehen.
+    lenkbar: Lenker enden in Achsschenkellagern genau über/unter der Trommel auf der Lenkachse (Senkrechte durch die
+    Radmitte) – beim Lenken dreht die Trommel zwischen den Lagern, alle Abstände bleiben gleich.
+    Sonst: Lenker enden an einem festen Radträger mit Lagerschild, `spalt` vor der Trommel-Innenseite."""
+    oben = p["_oben"]
+    h = float(p["spur"]) / 2
+    w = float(p["rad_breite"]) / 2
+    rd = float(p["traeger_d"]) / 2
+    ue = float(p["traeger_ueberstand"])
+    sp = float(p["spalt"])
+    if h <= 0 or w <= 0 or rd <= 0 or sp < 0:
+        raise ValueError("achse: spur, rad_breite, traeger_d > 0 und spalt ≥ 0 nötig")
+    innen = traeger_innen(2 * w, 2 * rd, ue)     # Trommel-Innenseite ab Radmitte
+    rl = max(0.015, float(p["lager_d"]) / 2) if p.get("lager_d") is not None else max(0.015, 0.125 * 2 * rd)
+    lh = float(p["lager_hoehe"]) if p.get("lager_hoehe") is not None else 0.25 * 2 * rd
+    dl = float(p["lenker_dicke"]) if p.get("lenker_dicke") is not None else max(0.02, 0.15 * 2 * rd)
+    yl = rd + sp + lh / 2                       # Lenkerhöhe an der Lenkachse (±)
+    u_rumpf = float(p["rumpf_x"]) - h           # Rumpfwand, vom Rad aus (negativ = innen)
+    u_knie = -(innen + sp + 0.6 * dl + 0.02)    # hier gabelt sich der Lenker
+    if u_rumpf > u_knie - dl:
+        raise ValueError(f"achse: rumpf_x ({p['rumpf_x']}) liegt zu nah am Rad – höchstens "
+                         f"{h + u_knie - dl:.3f} m (Trommel innen bei {h - innen:.3f} m)")
+    ry = [float(v) for v in p["rumpf_y"]]
+    if len(ry) != 2:
+        raise ValueError("achse.rumpf_y: [unten, oben]")
+    gabel = float(p["gabel"])
+    lenkbar = bool(p["lenkbar"])
+    seiten = {"beide": (-1, 1), "links": (-1,), "rechts": (1,)}.get(p["seiten"])
+    if seiten is None:
+        raise ValueError("achse.seiten: beide | links | rechts")
+    n = max(6, int(p["segmente"]))
+    m, md = p["material"], p["material_dunkel"]
+    netz = bs.Netz(p["name"])
+    oben_b = (0.0, 0.0, 1.0)
+
+    def zyl(a, b, r, mat, seg=n, deckel=True):
+        """Zylinder a -> b (Blenderpunkte)."""
+        d = bs.v_norm(bs.v_sub(b, a))
+        o = (1.0, 0.0, 0.0) if abs(d[2]) > 0.9 else oben_b
+        netz.zug([a, b], bs.kreis_profil(r, seg), mat, oben=o, glatt=True, laengs_scharf=False, deckel=deckel)
+
+    for s in seiten:
+        P = lambda u, y, z, s=s: bs.ein((s * (h + u), y, z), oben)    # u: vom Rad aus nach außen
+        u_end = 0.0 if lenkbar else -(innen + sp + 0.6 * dl)          # Lenkerende (Lager bzw. Radträger)
+        for sy, y_r in ((1, ry[1]), (-1, ry[0])):
+            y = sy * yl
+            # gerader Lenkerarm aus dem Rad heraus bis zum Knie, dann Gabel zu zwei Lagern am Rumpf
+            netz.balken(P(u_end, y, 0.0), P(u_knie, y, 0.0), 1.3 * dl, dl, m, oben=oben_b)
+            for sz in (-1, 1):   # Enden stecken im Knie bzw. in der Lagerleiste: ohne Deckel
+                netz.zug([P(u_knie, y, 0.0), P(u_rumpf + 0.5 * dl, y_r, sz * gabel)], bs.rechteck_profil(dl, 0.9 * dl),
+                         m, oben=oben_b, laengs_scharf=True, deckel=False)
+            # Lagerleiste am Rumpf (steckt halb in der Wand) für beide Gabelenden
+            netz.quader(*_box(P, (u_rumpf - 0.6 * dl, y_r - 0.9 * dl, -gabel - 0.9 * dl),
+                              (u_rumpf + 0.9 * dl, y_r + 0.9 * dl, gabel + 0.9 * dl)), md)
+            if lenkbar:
+                # Achsschenkellager: Zylinder auf der Lenkachse, `spalt` über bzw. unter der Trommel
+                y0, y1 = sy * (rd + sp), sy * (rd + sp + lh)
+                zyl(P(0.0, y0, 0.0), P(0.0, y1, 0.0), rl, md)
+        if not lenkbar:
+            # fester Radträger: senkrechte Platte zwischen den Lenkerenden, Lagerschild vor der Trommel
+            u0, u1 = -(innen + sp + 1.2 * dl), -(innen + sp)
+            netz.quader(*_box(P, (u0, -yl - 0.5 * dl, -0.8 * dl), (u1, yl + 0.5 * dl, 0.8 * dl)), md)
+            zyl(P(u1, 0.0, 0.0), P(u0 - 0.2 * dl, 0.0, 0.0), 0.7 * rd, md, seg=max(n, 10))
+        if p["daempfer"]:
+            y_do = float(p["daempfer_oben_y"]) if p.get("daempfer_oben_y") is not None else ry[1] + 0.1
+            a = P(u_knie, -yl, 0.0)
+            b = P(u_rumpf + 0.6 * dl, y_do, 0.0)
+            mitte = bs.v_add(a, bs.v_mul(bs.v_sub(b, a), 0.45))
+            zyl(a, mitte, 0.35 * dl, m, deckel=False)                    # Kolbenstange (Enden verdeckt)
+            zyl(bs.v_add(a, bs.v_mul(bs.v_sub(b, a), 0.35)), b, 0.7 * dl, md)   # Dämpferrohr
+            netz.quader(*_box(P, (u_rumpf - 0.6 * dl, y_do - 0.9 * dl, -0.9 * dl),
+                              (u_rumpf + 0.9 * dl, y_do + 0.9 * dl, 0.9 * dl)), md)
+    anker = {"mitte": (0.0, 0.0, 0.0), "nabe_links": bs.ein((-h, 0.0, 0.0), oben),
+             "nabe_rechts": bs.ein((h, 0.0, 0.0), oben)}
+    richtung = {"mitte": bs.ein((0.0, 1.0, 0.0), oben), "nabe_links": bs.ein((-1.0, 0.0, 0.0), oben),
+                "nabe_rechts": bs.ein((1.0, 0.0, 0.0), oben)}
+    info = {"spur_m": round(2 * h, 5), "lenkbar": lenkbar, "trommel_innen_m": round(innen, 5),
+            "lenker_y_m": round(yl, 5), "knie_m": round(h + u_knie, 5), "rumpf_x_m": round(h + u_rumpf, 5),
+            "spalt_m": sp, "lager_d_m": round(2 * rl, 5)}
+    hinweise = []
+    if lenkbar and (sp < 0.005):
+        hinweise.append("achse: spalt unter 5 mm – beim Lenken kann die Trommel die Lager streifen")
+    return netz, None, anker, richtung, info, hinweise
+
+
+def _box(P, mn, mx):
+    """Achsparallele Kiste in Rad-Koordinaten (u, y, z) -> (min, max) in Blender (Spiegelung beachtet)."""
+    a, b = P(*mn), P(*mx)
+    return tuple(min(x, y) for x, y in zip(a, b)), tuple(max(x, y) for x, y in zip(a, b))
 
 
 # ----------------------------------------------------------------------------
@@ -698,6 +882,7 @@ def baue_kette(p):
 
 BAUER = {
     "rad": baue_rad,
+    "achse": baue_achse,
     "leuchte": baue_leuchte,
     "fuge": baue_fuge,
     "sticker_flaeche": baue_sticker_flaeche,

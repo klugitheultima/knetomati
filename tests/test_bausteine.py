@@ -311,3 +311,77 @@ def test_gelaender_bogen_und_knieleiste():
     assert grob.dreiecke() < fein.dreiecke()
     mn, mx = grob.bbox()
     assert mx[2] == pytest.approx(10.0 + 1.1 + 0.021, abs=5e-3)
+
+
+# ---------- Radnabe und Achse (Räder sichtbar am Fahrzeug angeschlossen) ----------
+RAD_GROSS = {"durchmesser": 1.24, "breite": 0.5, "felge_d": 0.74, "segmente": 20, "detail": "sparsam", "speichen": 6,
+             "profil": "stollen", "stollen_hoehe": 0.04, "stollen_zahl": 9}
+NABE = {"nabe_d": 0.22, "nabenkappe": True, "radmuttern": 4, "traeger_d": 0.40, "traeger_ueberstand": 0.03}
+
+
+def _dreiecke(netz, versatz=(0.0, 0.0, 0.0), drehung_z=0.0):
+    """Netz (Blender-Koordinaten) -> Dreiecke (n, 3, 3), optional um die Hochachse gedreht und verschoben."""
+    import numpy as np
+    c, s = math.cos(drehung_z), math.sin(drehung_z)
+    v = np.array(netz.verts, float)
+    v = np.stack([c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1], v[:, 2]], 1) + np.array(versatz)
+    tris = [[v[f[0]], v[f[i]], v[f[i + 1]]] for f, _, _ in netz.faces for i in range(1, len(f) - 1)]
+    return np.array(tris)
+
+
+def test_rad_nabe_traeger_ohne_angaben_unveraendert():
+    alt = bs.bauen("rad", RAD_GROSS)[0]
+    gleich = bs.bauen("rad", {**RAD_GROSS, "nabenkappe": False, "radmuttern": 0, "traeger_d": None})[0]
+    assert alt.dreiecke() == gleich.dreiecke() and alt.verts == gleich.verts
+
+
+def test_rad_nabe_traeger_masse_und_materialien():
+    for seite, sx in (("rechts", 1), ("links", -1)):
+        netz, _, anker, richtung, info, _, _ = bs.bauen("rad", {**RAD_GROSS, **NABE, "seite": seite})
+        assert set(netz.materialien) == {"Rubber", "Rim"}            # Nabe/Träger ohne eigenen Materialplatz
+        assert info["traeger"]["d_m"] == pytest.approx(0.40) and info["nabe_d_m"] == pytest.approx(0.22)
+        innen = bs.BAUER["achse"].__globals__["traeger_innen"](0.5, 0.40, 0.03)
+        assert info["traeger"]["innen_m"] == pytest.approx(innen)
+        assert anker["traeger_innen"][0] == pytest.approx(-sx * innen) and richtung["traeger_innen"][0] == -sx
+        xs = [v[0] for v in netz.verts]
+        assert (min(xs) if sx > 0 else -max(xs)) == pytest.approx(-innen, abs=1e-6)   # Träger ragt innen heraus
+        mn, mx = netz.bbox()                                          # Außenmaß bleibt der Reifen
+        assert mx[2] - mn[2] == pytest.approx(1.24, abs=1e-3)
+    netz_mit = bs.bauen("rad", {**RAD_GROSS, **NABE})[0]
+    assert 150 < netz_mit.dreiecke() - bs.bauen("rad", RAD_GROSS)[0].dreiecke() < 400
+    with pytest.raises(ValueError):
+        bs.bauen("rad", {**RAD_GROSS, "traeger_d": 0.74})                 # größer als das Felgenbett
+    with pytest.raises(ValueError):
+        bs.bauen("rad", {**RAD_GROSS, "nabe_d": 0.9})
+
+
+@pytest.mark.parametrize("lenkbar", [True, False])
+def test_achse_haengt_am_rad_ohne_schnitt(lenkbar):
+    """Querlenker, Lager und Federbein reichen vom Rumpf bis ans Rad; bei vollem Lenkeinschlag schneidet nichts."""
+    from core.dienste import freilauf as fl
+    spur, rumpf_x = 2.84, 0.82
+    achse, _, anker, _, info, hinweise, _ = bs.bauen("achse", {
+        "spur": spur, "rad_breite": 0.5, "traeger_d": 0.40, "traeger_ueberstand": 0.03, "lenkbar": lenkbar,
+        "rumpf_x": rumpf_x, "rumpf_y": [-0.12, 0.20], "gabel": 0.26, "segmente": 6})
+    assert set(achse.materialien) == {"Steel", "SteelDark"} and not hinweise
+    assert anker["nabe_rechts"] == pytest.approx((spur / 2, 0.0, 0.0))
+    xs = [abs(v[0]) for v in achse.verts]
+    assert min(xs) < rumpf_x + 0.01                                  # reicht bis an die Rumpfwand
+    assert max(xs) > spur / 2 - info["trommel_innen_m"] - 0.05        # und bis ans Rad (Trommel)
+    ta = _dreiecke(achse)
+    winkel = (-0.45, -0.2, 0.0, 0.2, 0.45) if lenkbar else (0.0,)
+    for seite, sx in (("rechts", 1), ("links", -1)):
+        rad = bs.bauen("rad", {**RAD_GROSS, **NABE, "seite": seite})[0]
+        for w in winkel:
+            r = fl.abstand(_dreiecke(rad, (sx * spur / 2, 0.0, 0.0), w), ta, 0.5)
+            assert not r["schnitt"], (seite, w)
+            assert r["abstand_m"] is not None and r["abstand_m"] >= 0.009, (seite, w, r["abstand_m"])
+    # nur eine Seite: halb so viele Dreiecke
+    halb = bs.bauen("achse", {"spur": spur, "rad_breite": 0.5, "traeger_d": 0.40, "lenkbar": lenkbar,
+                              "rumpf_x": rumpf_x, "seiten": "links", "segmente": 6})[0]
+    assert 2 * halb.dreiecke() == achse.dreiecke()
+
+
+def test_achse_rumpf_zu_nah_am_rad():
+    with pytest.raises(ValueError, match="rumpf_x"):
+        bs.bauen("achse", {"spur": 1.6, "rad_breite": 0.21, "traeger_d": 0.2, "rumpf_x": 0.75})

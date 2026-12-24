@@ -169,3 +169,23 @@ def test_gelenke_anhaengen_name_doppelt(tmp_path):
         gs.gelenke_anhaengen(g, [{"name": "a", "eltern": "Rig"}])
     with pytest.raises(ValueError):
         gs.kanal_setzen(g, "Gehen", "a", "rotation", [0.0, 0.0], [[0, 0, 0, 1]] * 2)
+
+
+def test_bilder_bleiben_beim_neu_packen(tmp_path):
+    """Eingebettete Bilder (images[].bufferView) überleben Speichern/Lesen und mesh_ersetzen; neue Bilder lassen sich
+    einbetten."""
+    g = gs.Glb.lesen(_testdatei(tmp_path))
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(37))
+    i = g.bild_neu(png, name="probe")
+    g.j["textures"] = [{"source": i}]
+    p = g.speichern(tmp_path / "mit_bild.glb")
+    h = gs.Glb.lesen(p)
+    assert h.bild_daten(0) == png and h.j["images"][0]["mimeType"] == "image/png"
+    # erneut packen (z. B. nach mesh_ersetzen): Bild bleibt, bufferView zeigt auf die richtigen Bytes
+    pos, idx = _quader([0, 2, 0])
+    gs.mesh_ersetzen(h, "Teil_A", [{"material": "rot", "positionen": pos, "indizes": idx,
+                                    "gelenke": np.zeros((8, 1), np.uint8), "gewichte": np.ones((8, 1), np.float32)}],
+                     gelenk_namen=["a"])
+    q = gs.Glb.lesen(h.speichern(tmp_path / "wieder.glb"))
+    assert q.bild_daten(0) == png
+    assert gs.pruefen(q)["ok"]
