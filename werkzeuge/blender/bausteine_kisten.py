@@ -213,8 +213,10 @@ def _hash(*werte):
 
 
 def _holz_layout(p):
+    """Holz-Layout in **Blender-UV** (die Kisten gehen über Blender und dessen glTF-Exporter in die GLB, der v umdreht;
+    siehe ``detail_texturen`` „UV-Konvention“). Eine ``richtung`` im Parameter ``holz_atlas`` wird deshalb überstimmt."""
     import detail_texturen as dt
-    return dt.holz_layout(**(p.get("holz_atlas") or {}))
+    return dt.holz_layout(**dict(p.get("holz_atlas") or {}, richtung="blender"))
 
 
 def _norm(v):

@@ -17,6 +17,20 @@ Lage-Wirkungen erhalten; sie darf deshalb **keine** Feinheit doppeln, die schon 
 
 Ergebnis jeder Textur: dict mit ``rgb`` (H, W, 3 linear 0..1), ``rauheit`` (H, W), ``metall`` (H, W), ``hoehe``
 (H, W, Meter), ``kachel_m`` (Breite, Höhe der Kachel in Metern) und ``name``.
+
+**UV-Konvention (gilt für das ganze Modul):**
+
+- Bilder: Bildzeile 0 = **Oberkante** des Bildes (numpy ``[zeile, spalte]``), Spalte 0 = links.
+- UV-Angaben dieses Moduls (``holz_layout``, ``rost_atlas``-Regionen) sind **Blender-UV**: ``v = 0`` unten,
+  ``v = 1`` oben = Bildzeile 0. Das ist die Vorgabe (``richtung="blender"``), passend für Netze, die über Blender
+  (bmesh-UV-Schicht, glTF-Exporter) in die GLB kommen – z. B. ``bausteine_kisten``.
+- **glTF** (``TEXCOORD_0`` in der Datei) zählt umgekehrt: ``v = 0`` = Bildzeile 0 (oben). Der Blender-glTF-Exporter
+  rechnet ``v_gltf = 1 − v_blender`` (der Import zurück). Wer UVs **ohne Blender** direkt in eine GLB schreibt
+  (numpy-Schreiber wie ``bausteine_gebaeude``, ``glb_skin.mesh_ersetzen``), muss deshalb ``v`` umdrehen – sonst liegt
+  das Bild auf dem Kopf (Holz: Stirnholz-Kacheln statt Maserung, Streifen vertauscht).
+- Der Ausgleich steht an **einer** Stelle: ``uv_richtung(uv, von, nach)`` bzw. ``richtung="gltf"`` bei
+  ``holz_layout`` / ``holz_atlas`` (Layout gleich in glTF-UV) und ``richtung="gltf"`` bei ``rost_atlas``
+  (Regionen in glTF-UV angegeben). Die **Bilder** sind in beiden Richtungen pixelgleich; nur die UV-Zahlen ändern sich.
 """
 from __future__ import annotations
 
@@ -24,6 +38,39 @@ import io
 from dataclasses import dataclass
 
 import numpy as np
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# UV-Richtung (siehe Moduldoku): Blender v = 0 unten, glTF v = 0 oben
+# ----------------------------------------------------------------------------------------------------------------------
+UV_RICHTUNGEN = ("blender", "gltf")
+
+
+def _richtung_pruefen(richtung):
+    if richtung not in UV_RICHTUNGEN:
+        raise ValueError(f"UV-Richtung {richtung!r} unbekannt (erlaubt: {', '.join(UV_RICHTUNGEN)})")
+    return richtung
+
+
+def uv_richtung(uv, von="blender", nach="gltf"):
+    """UVs zwischen Blender-UV (v = 0 unten) und glTF-UV (v = 0 oben = Bildzeile 0) umrechnen: ``v -> 1 − v``.
+    ``uv``: Array (..., 2) oder Liste von (u, v); Rückgabe in derselben Form (Liste bleibt Liste von Tupeln).
+    Bei ``von == nach`` unverändert. Für Rechtecke (u0, v0, u1, v1) siehe ``uv_rechteck_richtung``."""
+    if _richtung_pruefen(von) == _richtung_pruefen(nach):
+        return uv
+    if isinstance(uv, np.ndarray):
+        out = np.array(uv, dtype=np.float64, copy=True)
+        out[..., 1] = 1.0 - out[..., 1]
+        return out
+    return [(float(u), 1.0 - float(v)) for u, v in uv]
+
+
+def uv_rechteck_richtung(r, von="blender", nach="gltf"):
+    """Rechteck (u0, v0, u1, v1) mit v0 < v1 in die andere UV-Richtung; bleibt geordnet (v0 < v1)."""
+    if _richtung_pruefen(von) == _richtung_pruefen(nach):
+        return tuple(r)
+    u0, v0, u1, v1 = r
+    return (u0, 1.0 - v1, u1, 1.0 - v0)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -132,7 +179,7 @@ def normalen(hoehe, kachel_m, staerke=1.0):
     sy = kachel_m[1] / h
     gx = (np.roll(hoehe, -1, 1) - np.roll(hoehe, 1, 1)) / (2 * sx) * staerke
     gy = (np.roll(hoehe, -1, 0) - np.roll(hoehe, 1, 0)) / (2 * sy) * staerke
-    n = np.stack([-gx, gy, np.ones_like(hoehe)], -1)          # Bildzeile 0 = oben (v = 1 im glTF)
+    n = np.stack([-gx, gy, np.ones_like(hoehe)], -1)          # +Y (grün) zeigt zur Bildzeile 0 (oben im Bild)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     return n * 0.5 + 0.5
 
@@ -337,11 +384,18 @@ ARTEN = {"schotter": schotter, "rost": rost, "beton": beton}
 # ----------------------------------------------------------------------------------------------------------------------
 # Holz-Atlas: Brettstreifen (Längsholz mit Jahresringen und Fasern) und Stirnholz-Kacheln
 # ----------------------------------------------------------------------------------------------------------------------
-def holz_layout(streifen=6, stirn=(8, 2), laenge_m=1.2):
+def holz_layout(streifen=6, stirn=(8, 2), laenge_m=1.2, richtung="blender"):
     """Aufteilung des Holz-Atlas (ohne numpy, auch für den Netzbau): ``streifen`` waagrechte Brettstreifen über die
     volle Breite (Länge ``laenge_m``), darunter ``stirn`` = (Spalten, Zeilen) quadratische Stirnholz-Kacheln. Alle
-    Zeilen sind gleich hoch. UV in Blender-Richtung (v = 0 unten, v = 1 oben; Bildzeile 0 = v 1).
-    Rückgabe: {streifen: [(v0, v1)], stirn: [(u0, v0, u1, v1)], laenge_m, breite_m, stirn_m, zeilen, spalten}."""
+    Zeilen sind gleich hoch. Im **Bild** liegt Streifen 0 oben (Bildzeile 0), die Stirnholz-Kacheln unten; die Fasern
+    laufen entlang u (Bildbreite).
+
+    ``richtung`` (siehe Moduldoku „UV-Konvention“): ``"blender"`` (Vorgabe, wie bisher) = Blender-UV, v = 0 unten,
+    Bildzeile 0 = v 1 – für Netze, die über Blender exportiert werden. ``"gltf"`` = UV direkt für ``TEXCOORD_0``
+    (v = 0 = Bildzeile 0) – für numpy-Schreiber ohne Blender; dann ist kein eigener v-Ausgleich nötig.
+    Rückgabe: {streifen: [(v0, v1)], stirn: [(u0, v0, u1, v1)], laenge_m, breite_m, stirn_m, zeilen, spalten}, je
+    Bereich v0 < v1; bei ``richtung="gltf"`` zusätzlich ``richtung``."""
+    _richtung_pruefen(richtung)
     sp, zs = int(stirn[0]), int(stirn[1])
     zeilen = int(streifen) + zs
     if streifen < 1 or sp < 1 or zs < 0:
@@ -354,8 +408,13 @@ def holz_layout(streifen=6, stirn=(8, 2), laenge_m=1.2):
         v1 = 1.0 - (int(streifen) + r) * dz
         for c in range(sp):
             ki.append((c / sp, v1 - dz, (c + 1) / sp, v1))
-    return {"streifen": st, "stirn": ki, "laenge_m": float(laenge_m), "breite_m": breite_m,
-            "stirn_m": float(laenge_m) / sp, "zeilen": zeilen, "spalten": sp}
+    lay = {"streifen": st, "stirn": ki, "laenge_m": float(laenge_m), "breite_m": breite_m,
+           "stirn_m": float(laenge_m) / sp, "zeilen": zeilen, "spalten": sp}
+    if richtung != "blender":
+        lay["streifen"] = [(1.0 - v1, 1.0 - v0) for v0, v1 in st]
+        lay["stirn"] = [uv_rechteck_richtung(r, "blender", richtung) for r in ki]
+        lay["richtung"] = richtung
+    return lay
 
 
 def _glatt_1d(n, punkte, rng):
@@ -491,11 +550,12 @@ def holz_stirn(s, groesse_m, seed=1, art="grau"):
     return np.clip(rgb, 0, 1), rau, hoehe
 
 
-def holz_atlas(groesse=1024, streifen=6, stirn=(8, 2), laenge_m=1.2, seed=1, frisch=1):
+def holz_atlas(groesse=1024, streifen=6, stirn=(8, 2), laenge_m=1.2, seed=1, frisch=1, richtung="blender"):
     """Holz-Atlas (Layout siehe ``holz_layout``): die ersten ``streifen - frisch`` Streifen sind verwitterte Bretter
     (jedes anders: Ringlage, Farbe, Äste, Risse), die letzten ``frisch`` Streifen helles frisch gebrochenes Holz (für
     Ausbrüche), dazu Stirnholz-Kacheln. Rückgabe wie die übrigen Texturen plus ``layout``; ``kachel_m`` = Meter je
-    Bildbreite/-höhe (für die Normalen)."""
+    Bildbreite/-höhe (für die Normalen). ``richtung`` betrifft nur die UV-Zahlen in ``layout`` (die Pixel sind in
+    beiden Richtungen gleich)."""
     lay = holz_layout(streifen, stirn, laenge_m)
     W = H = int(groesse)
     zh = H // lay["zeilen"]
@@ -515,7 +575,8 @@ def holz_atlas(groesse=1024, streifen=6, stirn=(8, 2), laenge_m=1.2, seed=1, fri
         c, r, hh = holz_stirn(tw, lay["stirn_m"], seed=seed * 211 + i * 13, art="grau")
         rgb[r0:r0 + zh, c0:c0 + tw], rau[r0:r0 + zh, c0:c0 + tw], hoehe[r0:r0 + zh, c0:c0 + tw] = c, r, hh
     return {"name": "holz", "rgb": rgb, "rauheit": rau, "metall": np.zeros((H, W)), "hoehe": hoehe,
-            "kachel_m": (laenge_m, laenge_m * H / W), "layout": lay}
+            "kachel_m": (laenge_m, laenge_m * H / W),
+            "layout": lay if richtung == "blender" else holz_layout(streifen, stirn, laenge_m, richtung)}
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -557,13 +618,13 @@ def _abwaerts(quelle, laenge_px, seed):
 
 
 def rost_atlas(regionen, groesse=1024, seed=1, stahl_srgb=(120, 126, 130), dunkel_srgb=(59, 62, 67), staerke=1.0,
-               metall=(0.55, 0.45, 0.15), rauheit=(0.5, 0.7, 0.92)):
+               metall=(0.55, 0.45, 0.15), rauheit=(0.5, 0.7, 0.92), richtung="blender"):
     """Atlas für lackierten/verzinkten Stahl mit Rost (z. B. Gitterboxen, Geländer, Rahmen). Jede Region ist eine
     planare Projektion einer Wand oder Deckfläche; Pixel kennen dadurch ihre Lage im Modell (Meter).
 
     regionen: Liste von dicts mit
-      ``uv`` (u0, v0, u1, v1) Blender-UV, ``groesse_m`` (Breite a, Höhe b), ``schwerkraft`` (b ist die Höhe über dem
-      Boden: Rost unten stärker, Laufspuren nach unten), ``dunkel`` [(a0, b0, a1, b1)] dunkel lackierte Bereiche,
+      ``uv`` (u0, v0, u1, v1) Blender-UV (bei ``richtung="gltf"``: glTF-UV, v = 0 oben), ``groesse_m`` (Breite a,
+      Höhe b), ``schwerkraft`` (b ist die Höhe über dem Boden: Rost unten stärker, Laufspuren nach unten), ``dunkel`` [(a0, b0, a1, b1)] dunkel lackierte Bereiche,
       ``schweiss`` [(a, b)] Schweißpunkte (Rost sammelt sich dort, nicht an jedem), ``kanten`` [(a0, b0, a1, b1)]
       Kanten/Stöße als Strecken (Rost am Stoß, abschnittsweise), ``scheuer`` [(a0, b0, a1, b1)] Flächen mit
       Scheuerstellen (Stapeln: blankes Metall mit Rostkern, länglich), ``boden_b`` Höhe des Bodens (Standard 0),
@@ -582,8 +643,9 @@ def rost_atlas(regionen, groesse=1024, seed=1, stahl_srgb=(120, 126, 130), dunke
     met = np.full((H, W), metall[0])
     rau = np.full((H, W), rauheit[0])
     hoehe = np.zeros((H, W))
+    _richtung_pruefen(richtung)
     for ri, reg in enumerate(regionen):
-        u0, v0, u1, v1 = reg["uv"]
+        u0, v0, u1, v1 = uv_rechteck_richtung(reg["uv"], richtung, "blender")
         c0, c1 = int(round(u0 * W)), int(round(u1 * W))
         r0, r1 = int(round((1 - v1) * H)), int(round((1 - v0) * H))
         w, h = max(1, c1 - c0), max(1, r1 - r0)

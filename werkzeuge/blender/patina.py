@@ -28,6 +28,9 @@ Albedo“); ist sie aus, fehlen nur die Spuren, die Grundfarbe bleibt richtig. D
    Faktor über 1 zu heben oder zu kappen. Die Engine muss Faktor **und** Textur multiplizieren.
 3. Patina wird **einmal** angewendet. Ein zweiter Lauf auf dieselbe GLB würde die Vertexfarbe quadrieren; deshalb
    steht ``extras.knetomati.patina`` an jedem behandelten Knoten, und ``glb`` verweigert einen zweiten Lauf.
+4. **Alpha von COLOR_0 bleibt erhalten** (RGBA rein, RGBA raus). Die Patina wirkt nur auf RGB; Glas und
+   BLEND-/MASK-Abziehbilder behalten ihre Vertex-Alpha. Materialien mit Stärke 0 (``"aus"``, Leuchten) behalten
+   ihre Vertexfarbe ganz (RGB × 1).
 """
 from __future__ import annotations
 

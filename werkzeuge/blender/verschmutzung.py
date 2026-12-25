@@ -379,7 +379,9 @@ def verschmutzen(prims, parameter=None, regeln=None, welt=None, kanten=None, kac
 
     welt: 4x4-Matrix lokal -> Welt (Höhe und Richtung zählen in Weltlage); None = Einheitsmatrix.
     kanten: vorgegebene scharfe Kanten in Weltlage; None = aus diesen Primitiven bestimmen (vor dem Verfeinern).
-    Vorhandene ``farben`` werden multipliziert, vorhandene ``uv`` bleiben, außer das Material bekommt Läufer."""
+    Vorhandene ``farben`` werden multipliziert (nur RGB), vorhandene ``uv`` bleiben, außer das Material bekommt
+    Läufer. Hat ``farben`` vier Spalten (RGBA), bleibt die Alpha-Spalte unverändert erhalten (Ausgabe RGBA);
+    ohne Eingangsfarbe oder mit RGB ist die Ausgabe RGB (n, 3)."""
     P = dict(STANDARD)
     P.update(parameter or {})
     M = np.eye(4) if welt is None else np.asarray(welt, dtype=np.float64)
@@ -419,6 +421,10 @@ def verschmutzen(prims, parameter=None, regeln=None, welt=None, kanten=None, kac
         c = farben(wp, wn, P, kanten=kanten, staerke=r["staerke"], mit_kanten=r["kanten"])
         if "farben" in attr:
             c = c * attr["farben"][:, :3]
+            if attr["farben"].shape[1] >= 4:
+                # RGBA rein, RGBA raus: Alpha (Glas, BLEND-/MASK-Abziehbilder) bleibt unverändert, die Patina wirkt
+                # nur auf RGB. Neue Punkte beim Verfeinern haben das linear gemittelte Alpha (sieht gleich aus).
+                c = np.concatenate([c, attr["farben"][:, 3:4]], axis=1)
         neu = {"material": q["material"], "positionen": pos.astype(np.float32), "indizes": idx.astype(np.int64),
                "normalen": nrm.astype(np.float32), "farben": c.astype(np.float32)}
         if r["laeufer"]:
