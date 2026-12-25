@@ -358,6 +358,12 @@ def zerbrechen(bm, op, ref, seed, oben, eps, plan: dict | None) -> tuple[list, d
     erzeugen = plan is None
     if erzeugen:
         plan = {"art": op["modus"]}
+    if float(op.get("kleinteile_weg") or 0) > 0:
+        kleinteile_entfernen(bm, float(op["kleinteile_weg"]))
+    if op["modus"] == "teile":
+        stuecke = [bm.copy()]
+        _lose_abtrennen(stuecke, plan, erzeugen, oben, eps, nur_inseln=True)
+        return stuecke, plan
     stuecke = []
     if op["modus"] == "voronoi" and not op.get("ebenen"):
         if erzeugen:
@@ -405,7 +411,165 @@ def zerbrechen(bm, op, ref, seed, oben, eps, plan: dict | None) -> tuple[list, d
                     stuecke.append(None)
         if erzeugen:
             plan["teilungen"] = teilungen
+    if op.get("lose_teile") == "abtrennen":
+        _lose_abtrennen(stuecke, plan, erzeugen, oben, eps)
     return stuecke, plan
+
+
+# Lose Teile: Bauteile aus getrennten Netzinseln (Bretter, Rohre, Nagelköpfe) -------------------------------------
+def kleinteile_entfernen(bm, groesse: float) -> int:
+    """Netzinseln, deren Hülle in jeder Richtung kleiner als ``groesse`` (m) ist (Nagelköpfe, Aufkleber), löschen.
+    Im Bruchzustand verlieren sie ihren Träger und schwebten sonst. Gibt die Zahl der gelöschten Inseln zurück."""
+    import bmesh
+    insel = _inseln(bm)
+    gruppen: dict = {}
+    for f, k in insel.items():
+        gruppen.setdefault(k, []).append(f)
+    weg, zahl = [], 0
+    for fl in gruppen.values():
+        V = np.array([v.co[:] for f in fl for v in f.verts])
+        if float(np.ptp(V, axis=0).max()) < groesse:
+            weg += fl
+            zahl += 1
+    if weg:
+        bmesh.ops.delete(bm, geom=weg, context="FACES")
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    return zahl
+
+
+def inselgruppen(bm) -> list[list[int]]:
+    """Flächenindizes je Netzinsel."""
+    bm.faces.index_update()
+    gruppen: dict = {}
+    for f, k in _inseln(bm).items():
+        gruppen.setdefault(k, []).append(f.index)
+    return list(gruppen.values())
+
+
+def kontaktgruppen(bm, abstand: float) -> list[list[int]]:
+    """Flächenindizes je Gruppe: Netzinseln (über Kanten verbunden), die sich berühren oder näher als ``abstand``
+    kommen, bilden eine Gruppe (ein Brett auf einem Klotz, ein Rohr auf dem Querholz)."""
+    from mathutils.bvhtree import BVHTree
+    bm.faces.index_update()
+    insel = _inseln(bm)
+    n = (max(insel.values()) + 1) if insel else 0
+    fl = [[] for _ in range(n)]
+    for f, k in insel.items():
+        fl[k].append(f)
+    if n <= 1:
+        return [[f.index for f in x] for x in fl]
+    baeume, proben, lo, hi = [], [], [], []
+    for x in fl:
+        vs = {v: i for i, v in enumerate({v for f in x for v in f.verts})}
+        V = [v.co.copy() for v in vs]
+        baeume.append(BVHTree.FromPolygons(V, [[vs[v] for v in f.verts] for f in x]))
+        proben.append(V + [f.calc_center_median() for f in x])      # Punkte und Flächenmitten
+        P = np.array([v[:] for v in V])
+        lo.append(P.min(0))
+        hi.append(P.max(0))
+
+    def beruehrt(a, b):
+        for x, y in ((a, b), (b, a)):
+            for p in proben[x]:
+                if np.all(np.array(p[:]) >= lo[y] - abstand) and np.all(np.array(p[:]) <= hi[y] + abstand):
+                    r = baeume[y].find_nearest(p, abstand)
+                    if r[0] is not None:
+                        return True
+        return bool(baeume[a].overlap(baeume[b]))
+    lo, hi = np.array(lo), np.array(hi)
+    eltern = list(range(n))
+
+    def finde(a):
+        while eltern[a] != a:
+            eltern[a] = eltern[eltern[a]]
+            a = eltern[a]
+        return a
+    for a in range(n):
+        for b in range(a + 1, n):
+            if finde(a) == finde(b):
+                continue
+            if np.any(lo[a] > hi[b] + abstand) or np.any(lo[b] > hi[a] + abstand):
+                continue
+            if beruehrt(a, b):
+                eltern[finde(b)] = finde(a)
+    gruppen: dict = {}
+    for k in range(n):
+        gruppen.setdefault(finde(k), []).extend(f.index for f in fl[k])
+    return list(gruppen.values())
+
+
+def _bm_teil(bm, flaechen: set):
+    import bmesh
+    t = bm.copy()
+    t.faces.ensure_lookup_table()
+    weg = [f for f in t.faces if f.index not in flaechen]
+    if weg:
+        bmesh.ops.delete(t, geom=weg, context="FACES")
+    bmesh.ops.delete(t, geom=[v for v in t.verts if not v.link_faces], context="VERTS")
+    return t
+
+
+def _lose_abtrennen(stuecke: list, plan: dict, erzeugen: bool, oben: str, eps: float, nur_inseln: bool = False) -> None:
+    """Jedes Stück in seine Kontaktgruppen teilen: die größte bleibt das Stück, die übrigen werden eigene Stücke
+    (hinten angehängt) und fallen so zu Boden, statt im Stück zu schweben. In lod0 werden die Schwerpunkte der
+    Gruppen im Plan gemerkt; gröbere Stufen ordnen ihre Gruppen dem nächsten lod0-Schwerpunkt zu, damit Zahl und
+    Reihenfolge der Stücke in allen Stufen gleich sind. ``nur_inseln``: nach Netzinseln statt Kontaktgruppen teilen
+    (Modus „teile“: aufeinanderliegende Rohre werden einzelne Stücke)."""
+    abstand = max(eps * 50, 0.002)
+    if erzeugen:
+        plan["lose"] = []
+    eintraege = plan.get("lose") or []
+    n0 = len(stuecke)
+    for k in range(n0):
+        s = stuecke[k]
+        teile = []
+        if s is not None and len(s.faces):
+            for g in (inselgruppen(s) if nur_inseln else kontaktgruppen(s, abstand)):
+                t = _bm_teil(s, set(g))
+                if len(t.faces):
+                    teile.append(t)
+                else:
+                    t.free()
+        if erzeugen:
+            if len(teile) <= 1:
+                for t in teile:
+                    t.free()
+                continue
+            groesse = [float(np.prod(np.maximum(np.ptp(_bm_punkte_datei(t, oben), axis=0), 1e-4))) for t in teile]
+            folge = sorted(range(len(teile)), key=lambda i: -groesse[i])
+            teile = [teile[i] for i in folge]
+            plan["lose"].append({"stueck": k, "mitten": [_bm_punkte_datei(t, oben).mean(0).tolist() for t in teile]})
+            s.free()
+            stuecke[k] = teile[0]
+            stuecke.extend(teile[1:])
+            continue
+        e = next((x for x in eintraege if x["stueck"] == k), None)
+        if e is None:                               # in lod0 nicht geteilt: Stück bleibt, wie es ist
+            for t in teile:
+                t.free()
+            continue
+        M = np.asarray(e["mitten"], float)
+        ziel: list = [[] for _ in range(len(M))]
+        for t in teile:
+            i = int(np.argmin(np.linalg.norm(M - _bm_punkte_datei(t, oben).mean(0), axis=1)))
+            ziel[i].append(t)
+        neu = []
+        for ts in ziel:
+            if not ts:
+                neu.append(None)
+                continue
+            b = ts[0]
+            for t in ts[1:]:                        # mehrere Gruppen derselben Stelle wieder vereinen
+                me = __import__("bpy").data.meshes.new("kt_tmp")
+                t.to_mesh(me)
+                b.from_mesh(me)
+                __import__("bpy").data.meshes.remove(me)
+                t.free()
+            neu.append(b)
+        if s is not None:
+            s.free()
+        stuecke[k] = neu[0]
+        stuecke.extend(neu[1:])
 
 
 def _teilen(stuecke, k, q, n, oben, eps, erzwingen=False) -> bool:
@@ -572,11 +736,12 @@ def objekt_aus_bm(bm, me_quelle, name: str, versatz_b=None):
 
 def vereinfachen(bm, grad: float = 1.0) -> None:
     """Hilfsschnitte, die nach dem Verformen eben geblieben sind, wieder auflösen (fast verlustfrei, spart Dreiecke
-    vor dem Reduzieren). Material- und Bruchgrenzen bleiben."""
+    vor dem Reduzieren). Material-, UV- und Bruchgrenzen bleiben (UV: sonst verschmelzen ebene Flächen aus
+    verschiedenen Bereichen eines Textur-Atlas, und die Textur verschmiert)."""
     import bmesh
     try:
         bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(grad), use_dissolve_boundaries=False,
-                                 verts=list(bm.verts), edges=list(bm.edges), delimit={"MATERIAL", "NORMAL"})
+                                 verts=list(bm.verts), edges=list(bm.edges), delimit={"MATERIAL", "NORMAL", "UV"})
     except TypeError:   # ältere Blender ohne delimit-Satz
         bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(grad), use_dissolve_boundaries=False,
                                  verts=list(bm.verts), edges=list(bm.edges))
@@ -608,6 +773,130 @@ def auf_boden(objs, st_info, lagen, boden: float, oben: str) -> None:
         P = P + R.T @ np.array([0.0, boden - y, 0.0])
         o.data.vertices.foreach_set("co", (P @ C).reshape(-1))
         o.data.update()
+
+
+HALT = "kt_halt"
+
+
+def _welt_bm(o, R, t, oben):
+    """bmesh des Objekts in Weltlage (Blender) und die Matrix dorthin (Knotenrahmen R, t in Dateiachsen)."""
+    import bmesh
+    from mathutils import Matrix
+    C = _C(oben)
+    A = np.eye(4)
+    A[:3, :3] = C.T @ R @ C
+    A[:3, 3] = C.T @ t
+    M = Matrix(A.tolist())
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    bm.transform(M)
+    return bm, M
+
+
+def _lagen_von(lagen):
+    return {f"Bruch_{i + 1:02d}": l for i, l in enumerate(lagen or []) if l is not None}
+
+
+def auflage_merken(objs, lagen, oben: str, tol: float = 0.01) -> None:
+    """Vor dem Reduzieren: Flächen von Bauteilen, die aufliegen (Kontakt zur größten Gruppe oder zum Boden), mit
+    dem Flächenattribut kt_halt markieren. ``absacken`` senkt danach nur diese ab – was schon vorher frei lag (so
+    entworfen), bleibt unberührt."""
+    lv = _lagen_von(lagen)
+    for o in objs:
+        if not len(o.data.polygons):
+            continue
+        l = lv.get(o.name)
+        bm, M = _welt_bm(o, np.asarray(l["R"], float) if l else np.eye(3), np.asarray(l["t"], float) if l else np.zeros(3), oben)
+        lay = bm.faces.layers.int.get(HALT) or bm.faces.layers.int.new(HALT)
+        boden = min(v.co.z for v in bm.verts)
+        gruppen = kontaktgruppen(bm, tol)
+        bm.faces.ensure_lookup_table()
+        groesste = max(range(len(gruppen)), key=lambda i: len(gruppen[i])) if gruppen else -1
+        for k, g in enumerate(gruppen):
+            auf = k == groesste or min(v.co.z for i in g for v in bm.faces[i].verts) <= boden + tol
+            for i in g:
+                bm.faces[i][lay] = int(auf)
+        bm.transform(M.inverted())
+        bm.to_mesh(o.data)
+        bm.free()
+
+
+def halt_entfernen(objs) -> None:
+    for o in objs:
+        if HALT in o.data.attributes:
+            o.data.attributes.remove(o.data.attributes[HALT])
+
+
+def _absacken_bm(bm, boden_z: float, tol: float, max_fall: float = 0.1, streng: bool = True) -> int:
+    """bmesh in Weltlage (Blender, Z oben): Kontaktgruppen, die weder den Boden noch den Rest berühren (z. B. ein Klotz,
+    dessen Auflage das Reduzieren abgetragen hat), wieder anlegen. ``streng`` (ganzes Zustandsnetz): nur Gruppen mit
+    kt_halt (lagen vor dem Reduzieren auf), höchstens ``max_fall`` weit an die nächste Stelle des Rests schieben.
+    Sonst (Bruchstück): senkrecht absenken, bis sie aufliegen. Gibt die Zahl der bewegten Gruppen zurück."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    gruppen = kontaktgruppen(bm, tol)
+    if len(gruppen) <= 1:
+        return 0
+    bm.faces.ensure_lookup_table()
+    halt = bm.faces.layers.int.get(HALT)
+    verts_g = [list({v for i in g for v in bm.faces[i].verts}) for g in gruppen]
+    unten = [min(v.co.z for v in vs) for vs in verts_g]
+    zahl = 0
+    for k in sorted(range(len(gruppen)), key=lambda i: unten[i]):
+        vs = verts_g[k]
+        z0 = min(v.co.z for v in vs)
+        if z0 <= boden_z + tol or len(gruppen[k]) == max(len(g) for g in gruppen):
+            continue
+        if streng and (halt is None or not any(bm.faces[i][halt] for i in gruppen[k])):
+            continue                                  # lag schon vor dem Reduzieren nicht auf (so entworfen)
+        rest = [f for i, g in enumerate(gruppen) if i != k for f in (bm.faces[j] for j in g)]
+        idx = {v: n for n, v in enumerate({v for f in rest for v in f.verts})}
+        baum = BVHTree.FromPolygons([v.co.copy() for v in idx], [[idx[v] for v in f.verts] for f in rest]) if rest else None
+        if streng:                                    # ganzes Netz: an die nächste Stelle des Rests anlegen
+            best = None
+            for v in vs if baum is not None else []:
+                r = baum.find_nearest(v.co, max_fall)
+                if r[0] is not None and (best is None or r[3] < best[0]):
+                    best = (r[3], r[0] - v.co)
+            if best is not None and best[0] > 1e-5:
+                for v in vs:
+                    v.co += best[1]
+                zahl += 1
+            continue
+        fall = z0 - boden_z
+        if baum is not None:
+            for v in vs:
+                treffer = baum.ray_cast(v.co + Vector((0, 0, 1e-6)), Vector((0, 0, -1)), fall + 1e-6)
+                if treffer[0] is not None:
+                    fall = min(fall, treffer[3] - 1e-6)
+        if tol < fall and (fall <= max_fall or not streng):
+            for v in vs:
+                v.co.z -= fall
+            zahl += 1
+    return zahl
+
+
+def absacken(objs, st_info, lagen, oben: str, tol: float = 0.01) -> int:
+    """Nach dem Reduzieren: schwebende Bauteile in den Stücken (bzw. im Zustandsnetz) absenken (_absacken_bm).
+    st_info/lagen: Bruchstücke mit ihren Ruhelagen (None = ein Netz an Identität). Boden = Unterkante je Objekt."""
+    lage_von = _lagen_von(lagen)
+    zahl = 0
+    for o in objs:
+        if not len(o.data.polygons):
+            continue
+        l = lage_von.get(o.name)
+        R = np.asarray(l["R"], float) if l else np.eye(3)
+        t = np.asarray(l["t"], float) if l else np.zeros(3)
+        bm, M = _welt_bm(o, R, t, oben)
+        # Bruchstücke: alles im Stück, was frei schwebt, ist ein Artefakt → absenken; ganze Netze: nur, was vorher auflag
+        n = _absacken_bm(bm, min(v.co.z for v in bm.verts), tol, streng=l is None)
+        if n:
+            bm.transform(M.inverted())
+            bm.to_mesh(o.data)
+            o.data.update()
+            zahl += n
+        bm.free()
+    return zahl
 
 
 def budget_halten(objs, budget: int | None, original_d: np.ndarray | None = None, oben: str = "+Y",
@@ -801,11 +1090,20 @@ def zustand_bauen(quelle, z: dict, ref, oben: str, kante: dict, kante_art: str, 
     original = _datei([v.co[:] for v in quelle.data.vertices], oben) if np.allclose(Mb_b, np.eye(4)) else None
     versatz = ({f"Bruch_{i + 1:02d}": l["c"] for i, l in enumerate(plan["lagen"]) if l is not None}
                if stuecke is not None else None)
+    lagen_ab = plan["lagen"] if stuecke is not None else None
+    mit_halt = bool(objs) and (stuecke is not None or np.allclose(Mb_b[:3, :3], np.eye(3)))
+    if mit_halt and stuecke is None and (g.dreiecke(objs) > (sr.budget_von(z.get("budget") or budget_spec, lod) or 10 ** 9)):
+        auflage_merken(objs, lagen_ab, oben)
     red = budget_halten(objs, sr.budget_von(z.get("budget") or budget_spec, lod), original, oben, versatz)
     if red:
         hinweise.append(f"{z['name']} lod{lod}: auf Budget reduziert {red['vorher']} → {red['nachher']}")
     if stuecke is not None:
         auf_boden(objs, info["stuecke"], plan["lagen"], float(ref[0][1]), oben)
+    if (red or stuecke is not None) and mit_halt:
+        n_ab = absacken(objs, info.get("stuecke"), lagen_ab, oben)
+        if n_ab:
+            hinweise.append(f"{z['name']} lod{lod}: {n_ab} Bauteil(e) nach dem Reduzieren auf ihre Auflage abgesenkt")
+    halt_entfernen(objs)
     pfad = os.path.join(tmp, f"{z['name']}_lod{lod}.glb")
     if objs:
         exportieren(objs, pfad, oben)

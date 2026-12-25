@@ -52,7 +52,7 @@ STANDARD = {
         "raster": 6,               # Schnitte je Richtung im Dellenbereich (Auflösung)
     },
     "zerbrechen": {
-        "modus": "voronoi",        # voronoi | ebenen
+        "modus": "voronoi",        # voronoi | ebenen | teile (nur in vorhandene Bauteile zerfallen, ohne Schnitte)
         "stuecke": 5,
         "ebenen": None,            # feste Schnittebenen [{punkt, normale}] (statt Zufall)
         "zentrum": None,           # Einschlagpunkt [x, y, z]: Keime dort dichter (voronoi)
@@ -62,6 +62,8 @@ STANDARD = {
         "drehen": 25.0,            # Grad: zufällige Drehung um die Hochachse beim Ablegen
         "abstand": 0.01,           # m: Mindestabstand der Bruchstücke (Hüllen)
         "stehen_lassen": False,    # Stücke, die schon auf dem Boden stehen (Stumpf, Pfosten), bleiben, wo sie sind
+        "lose_teile": "behalten",  # behalten | abtrennen: Bauteile ohne Kontakt im Stück werden eigene Stücke
+        "kleinteile_weg": 0.0,     # m: Netzinseln kleiner als das (Nagelköpfe, Aufkleber) entfallen im Bruchzustand
     },
 }
 
