@@ -1226,10 +1226,35 @@ def schaden_bauen(spec: dict) -> dict:
 # ----------------------------------------------------------------------------
 # Für Bausteine: ein Objekt verformen (ohne Zerbrechen)
 # ----------------------------------------------------------------------------
+def glatt_schattieren(o, winkel_grad: float = 35.0) -> None:
+    """Glatt schattieren, Kanten mit mehr als ``winkel_grad`` zwischen den Flächen bleiben hart."""
+    import math
+    import bmesh
+    grenze = math.radians(float(winkel_grad))
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    for f in bm.faces:
+        f.smooth = True
+    for e in bm.edges:
+        e.smooth = not (len(e.link_faces) != 2 or e.calc_face_angle(0.0) > grenze)
+    bm.to_mesh(o.data)
+    bm.free()
+
+
 def objekt_verformen(o, schaden: dict, oben: str = "+Y") -> dict:
     """Verformt das Blender-Objekt ``o`` (Netz an Identität, Z oben) nach ``schaden`` = {"seed": n, "operationen": [...]}
-    (stauchen, umknicken, eindruecken; Referenz = Hülle des Objekts). Für bausteine.py (Parameter ``schaden``)."""
+    (stauchen, umknicken, eindruecken; Referenz = Hülle des Objekts). Für bausteine.py (Parameter ``schaden``).
+
+    Optional ``glatt``: true bzw. ``glatt_winkel`` (Grad, Standard 35): danach glatt schattieren, Kanten über dem Winkel
+    bleiben hart – sonst zeichnen sich die Hilfsschnitte der Dellen als helle Kacheln ab.
+    Mit gebackener Textur (patina.backen) erst backen, dann verformen: Die Textur liegt dann auf dem unverformten Netz,
+    und die Hilfsschnitte übernehmen die UV interpoliert (UV-Ebenen bleiben erhalten)."""
     ops = [sr.operation_normalisieren(x) for x in (schaden or {}).get("operationen") or []]
+    winkel = (schaden or {}).get("glatt_winkel")
+    if winkel is None and (schaden or {}).get("glatt"):
+        winkel = 35.0
+    if winkel is not None and not (isinstance(winkel, (int, float)) and not isinstance(winkel, bool) and 0 < winkel <= 180):
+        raise ValueError("glatt_winkel muss eine Zahl zwischen 0 und 180 (Grad) sein")
     if any(x["art"] == "zerbrechen" for x in ops):
         raise ValueError("schaden im Baustein: zerbrechen geht nur über schaden.py auf der fertigen GLB")
     seed = int((schaden or {}).get("seed", 1))
@@ -1248,7 +1273,10 @@ def objekt_verformen(o, schaden: dict, oben: str = "+Y") -> dict:
             (bm.edges if a == "kt_neu" else bm.faces).layers.int.remove(lay)
     bm.to_mesh(o.data)
     bm.free()
-    return {"operationen": [x["art"] for x in ops], "seed": seed, "dreiecke_vorher": vorher, "dreiecke": g.dreiecke([o])}
+    if winkel is not None:
+        glatt_schattieren(o, winkel)
+    return {"operationen": [x["art"] for x in ops], "seed": seed, "dreiecke_vorher": vorher, "dreiecke": g.dreiecke([o]),
+            "glatt_winkel": winkel}
 
 
 def main():

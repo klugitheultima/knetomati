@@ -96,7 +96,7 @@ def verborgene_knoten(glb_pfad, alle=False) -> set[int]:
     return weg
 
 
-def sichtbares_netz(glb_pfad, alle=False) -> dict:
+def sichtbares_netz(glb_pfad, alle=False, verborgen: set[int] | None = None) -> dict:
     """Sichtbare Dreiecke in Modellkoordinaten (Ruhepose): ``tris`` (T, 3, 3), ``knoten`` (T,), ``material`` (T,)
     Namen, ``pfade`` {Knotenindex: Pfad}, ``verborgen`` (Knotenindizes)."""
     _prog_pfad()
@@ -105,7 +105,7 @@ def sichtbares_netz(glb_pfad, alle=False) -> dict:
     from core.dienste import glb_geometrie as gg
     j, bin_ = gg._chunks(Path(glb_pfad))
     nodes = j.get("nodes", [])
-    weg = verborgene_knoten(glb_pfad, alle)
+    weg = verborgene_knoten(glb_pfad, alle) if verborgen is None else set(verborgen)
     eltern = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
     mats = [m.get("name") or f"mat{i}" for i, m in enumerate(j.get("materials", []))]
     tris, knoten, material = [], [], []
@@ -150,10 +150,31 @@ def doppelseitige_materialien(glb_pfad) -> list[str]:
                    if m.get("doubleSided") is True})
 
 
-def sichtbare_kopie(glb_pfad, ziel, alle=False) -> Path:
-    """GLB-Kopie, in der verborgene Knoten (samt Unterbaum) kein Netz mehr haben (für den Blender-Import)."""
+def pose_zustand(pose) -> dict:
+    """Pose für die Prüfbilder als Zustand für ``zustaende.posiertes_glb``: Clipname (Stellung am Clipende),
+    {"clip": Name, "zeit": s | "stelle": anfang|mitte|ende} oder {"gelenke": {Gelenk: Wert}}. Andere Zustandsarten
+    (Sichtbarkeit, Schaden) ändern den Knotenbaum und gehen hier nicht – dafür die Zustandsdatei selbst prüfen."""
+    if isinstance(pose, str):
+        return {"art": "clip", "clip": pose, "stelle": "ende"}
+    if isinstance(pose, dict):
+        z = dict(pose)
+        if z.get("art") is None:
+            z["art"] = "gelenke" if "gelenke" in z else "clip"
+        if z["art"] == "clip" and z.get("clip"):
+            if z.get("zeit") is None and z.get("stelle") is None:
+                z["stelle"] = "ende"
+            return z
+        if z["art"] == "gelenke" and isinstance(z.get("gelenke"), dict):
+            return z
+    raise ValueError("pose: Clipname, {clip, zeit|stelle} oder {gelenke: {…}} erwartet")
+
+
+def sichtbare_kopie(glb_pfad, ziel, alle=False, verborgen: set[int] | None = None) -> Path:
+    """GLB-Kopie, in der verborgene Knoten (samt Unterbaum) kein Netz mehr haben (für den Blender-Import). Animationen
+    fallen weg: Blenders glTF-Import stellt sonst das Modell in die Pose des ersten Clips (z. B. Signal auf Fahrt)."""
     j, rest = _lesen(glb_pfad)
-    for i in verborgene_knoten(glb_pfad, alle):
+    j.pop("animations", None)
+    for i in (verborgene_knoten(glb_pfad, alle) if verborgen is None else verborgen):
         n = j["nodes"][i]
         n.pop("mesh", None)
         n.pop("skin", None)
@@ -725,10 +746,12 @@ def _grundriss_finden(glb):
 
 def pruefbilder(glb, ziel_ordner, name=None, grundriss=None, px=640, samples=24, abstand=3.0, toleranz=0.01,
                 rueckseiten=True, uebersicht=True, alle=False, boden_y=None, innen_blicke=2, ignorieren=(),
-                rendern=True, timeout=3600, threads=6, laengs=None, zusatz_kameras=()) -> dict:
+                rendern=True, timeout=3600, threads=6, laengs=None, zusatz_kameras=(), pose=None) -> dict:
     """Alle Prüfbilder für eine GLB. ``grundriss``: dict, Pfad oder None (dann ``beilagen/grundriss.json`` neben
     der GLB, falls vorhanden). ``rendern=False`` rechnet nur die Verbindungsprobe und die Kameras.
     ``laengs``/``zusatz_kameras``: Längsblicke und eigene Kameras (siehe ``kameras_planen``).
+    ``pose``: Stellung für die Bilder (siehe ``pose_zustand``, z. B. ein Clip „Fahrt“ für ein Signal auf Grün); ohne
+    ``pose`` die Ruhestellung – Animationen werden vor dem Blender-Import immer entfernt.
     Gibt den Bericht zurück und schreibt ``<name>_pruefbilder.json`` und ``<name>_kontaktbogen.png``."""
     glb = Path(glb)
     ziel = Path(ziel_ordner)
@@ -739,57 +762,68 @@ def pruefbilder(glb, ziel_ordner, name=None, grundriss=None, px=640, samples=24,
         grundriss = json.loads(Path(grundriss).read_text())
     if grundriss is None:
         grundriss = _grundriss_finden(glb)
-    netz = sichtbares_netz(glb, alle)
-    if len(netz["tris"]) == 0:
-        raise ValueError("Die GLB hat keine sichtbaren Dreiecke")
-    lo, hi = netz["tris"].reshape(-1, 3).min(0), netz["tris"].reshape(-1, 3).max(0)
-    if boden_y is None:
-        boden_y = 0.0 if lo[1] >= -0.05 else float(lo[1])
-    vp = verbindungsprobe(netz=netz, toleranz=toleranz, boden_y=boden_y, ignorieren=ignorieren)
-    schwebe = schwebe_ansicht(netz, vp, ziel / f"{name}_schwebe.png")
-    kams = kameras_planen(lo, hi, grundriss, abstand=abstand, boden_y=boden_y, innen_blicke=innen_blicke,
-                          uebersicht=uebersicht, laengs=laengs, zusatz=zusatz_kameras)
-    bericht = {"name": name, "glb": str(glb), "abstand_m": abstand, "augenhoehe_m": AUGEN, "boden_y": boden_y,
-               "huelle": {"min": [round(float(x), 4) for x in lo], "max": [round(float(x), 4) for x in hi]},
-               "kameras": kams, "grundriss": grundriss is not None,
-               "ego_aussen": sum(k["art"] == "aussen" for k in kams), "ego_innen": sum(k["art"] == "innen" for k in kams),
-               "verbindung": {k: v for k, v in vp.items() if k not in ("teil_je_dreieck", "gruppe_je_teil", "haupt")},
-               "schwebe_bild": str(schwebe), "bilder": [], "rueckseiten_auffaellig": [],
-               "rueckseiten_ausgenommen": doppelseitige_materialien(glb) if rueckseiten else []}
-    if rendern:
-        _prog_pfad()
-        from core.motoren import blender
-        exe = blender.blender_bin()
-        if not exe:
-            raise RuntimeError("Blender nicht gefunden")
-        with tempfile.TemporaryDirectory(prefix="pruefbilder_") as t:
-            kopie = sichtbare_kopie(glb, Path(t) / "sichtbar.glb", alle)
-            auftrag = {"glb": str(kopie), "prefix": str(ziel / name), "kameras": kams, "px": px, "samples": samples,
-                       "rueckseiten": rueckseiten, "boden_y": boden_y, "px_probe": max(200, px // 2),
-                       "threads": threads, "doppelseitig": bericht["rueckseiten_ausgenommen"]}
-            ap = Path(t) / "auftrag.json"
-            ap.write_text(json.dumps(auftrag))
-            r = subprocess.run([exe, "-b", "--factory-startup", "-noaudio", "--python", str(Path(__file__).resolve()),
-                                "--", str(ap)], capture_output=True, text=True, timeout=timeout)
-            erg = None
-            for zeile in r.stdout.splitlines():
-                if zeile.startswith("ERGEBNIS "):
-                    erg = json.loads(zeile[9:])
-            if erg is None:
-                raise RuntimeError("Blender lieferte kein Ergebnis:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-20:]))
-        probe = {Path(p).name.replace("_rueckseiten", ""): p for p in erg["rueckseiten"]}
-        for k, p in zip(kams, erg["bilder"]):
-            e = {"name": k["name"], "art": k["art"], "datei": p}
-            q = probe.get(Path(p).name)
-            if q:
-                e["rueckseiten"] = q
-                e["magenta_anteil"] = round(magenta_anteil(q), 5)
-                if e["magenta_anteil"] > MAGENTA_GRENZE:
-                    bericht["rueckseiten_auffaellig"].append(k["name"])
-            bericht["bilder"].append(e)
-        bericht["kontaktbogen"] = str(kontaktbogen(bericht, ziel / f"{name}_kontaktbogen.png"))
-    (ziel / f"{name}_pruefbilder.json").write_text(json.dumps(bericht, indent=1, ensure_ascii=False))
-    return bericht
+    import contextlib
+    pz = pose_zustand(pose) if pose is not None else None
+    with contextlib.ExitStack() as stapel:
+        quelle, weg = glb, None
+        if pz is not None:
+            _prog_pfad()
+            from core.dienste import zustaende
+            ptmp = Path(stapel.enter_context(tempfile.TemporaryDirectory(prefix="pruefbilder_pose_")))
+            weg = verborgene_knoten(glb, alle)        # Regeln des Projekts gelten für den Pfad der Originaldatei
+            quelle = zustaende.posiertes_glb(glb, pz, ptmp / "pose.glb")
+        netz = sichtbares_netz(quelle, alle, verborgen=weg)
+        if len(netz["tris"]) == 0:
+            raise ValueError("Die GLB hat keine sichtbaren Dreiecke")
+        lo, hi = netz["tris"].reshape(-1, 3).min(0), netz["tris"].reshape(-1, 3).max(0)
+        if boden_y is None:
+            boden_y = 0.0 if lo[1] >= -0.05 else float(lo[1])
+        vp = verbindungsprobe(netz=netz, toleranz=toleranz, boden_y=boden_y, ignorieren=ignorieren)
+        schwebe = schwebe_ansicht(netz, vp, ziel / f"{name}_schwebe.png")
+        kams = kameras_planen(lo, hi, grundriss, abstand=abstand, boden_y=boden_y, innen_blicke=innen_blicke,
+                              uebersicht=uebersicht, laengs=laengs, zusatz=zusatz_kameras)
+        bericht = {"name": name, "glb": str(glb), "abstand_m": abstand, "augenhoehe_m": AUGEN, "boden_y": boden_y,
+                   "huelle": {"min": [round(float(x), 4) for x in lo], "max": [round(float(x), 4) for x in hi]},
+                   "kameras": kams, "grundriss": grundriss is not None,
+                   "ego_aussen": sum(k["art"] == "aussen" for k in kams), "ego_innen": sum(k["art"] == "innen" for k in kams),
+                   "verbindung": {k: v for k, v in vp.items() if k not in ("teil_je_dreieck", "gruppe_je_teil", "haupt")},
+                   "schwebe_bild": str(schwebe), "bilder": [], "rueckseiten_auffaellig": [],
+                   "rueckseiten_ausgenommen": doppelseitige_materialien(glb) if rueckseiten else [],
+                   "pose": pz}
+        if rendern:
+            _prog_pfad()
+            from core.motoren import blender
+            exe = blender.blender_bin()
+            if not exe:
+                raise RuntimeError("Blender nicht gefunden")
+            with tempfile.TemporaryDirectory(prefix="pruefbilder_") as t:
+                kopie = sichtbare_kopie(quelle, Path(t) / "sichtbar.glb", alle, verborgen=weg)
+                auftrag = {"glb": str(kopie), "prefix": str(ziel / name), "kameras": kams, "px": px, "samples": samples,
+                           "rueckseiten": rueckseiten, "boden_y": boden_y, "px_probe": max(200, px // 2),
+                           "threads": threads, "doppelseitig": bericht["rueckseiten_ausgenommen"]}
+                ap = Path(t) / "auftrag.json"
+                ap.write_text(json.dumps(auftrag))
+                r = subprocess.run([exe, "-b", "--factory-startup", "-noaudio", "--python", str(Path(__file__).resolve()),
+                                    "--", str(ap)], capture_output=True, text=True, timeout=timeout)
+                erg = None
+                for zeile in r.stdout.splitlines():
+                    if zeile.startswith("ERGEBNIS "):
+                        erg = json.loads(zeile[9:])
+                if erg is None:
+                    raise RuntimeError("Blender lieferte kein Ergebnis:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-20:]))
+            probe = {Path(p).name.replace("_rueckseiten", ""): p for p in erg["rueckseiten"]}
+            for k, p in zip(kams, erg["bilder"]):
+                e = {"name": k["name"], "art": k["art"], "datei": p}
+                q = probe.get(Path(p).name)
+                if q:
+                    e["rueckseiten"] = q
+                    e["magenta_anteil"] = round(magenta_anteil(q), 5)
+                    if e["magenta_anteil"] > MAGENTA_GRENZE:
+                        bericht["rueckseiten_auffaellig"].append(k["name"])
+                bericht["bilder"].append(e)
+            bericht["kontaktbogen"] = str(kontaktbogen(bericht, ziel / f"{name}_kontaktbogen.png"))
+        (ziel / f"{name}_pruefbilder.json").write_text(json.dumps(bericht, indent=1, ensure_ascii=False))
+        return bericht
 
 
 def _cli(argv):
@@ -808,10 +842,12 @@ def _cli(argv):
     ap.add_argument("--ohne-rueckseiten", action="store_true")
     ap.add_argument("--alle", action="store_true")
     ap.add_argument("--nur-probe", action="store_true", help="nur Verbindungsprobe, nicht rendern")
+    ap.add_argument("--pose", help="Clipname (Stellung am Clipende) oder JSON {clip, zeit} / {gelenke: {…}}")
     a = ap.parse_args(argv)
     b = pruefbilder(a.glb, a.ziel, a.name, a.grundriss, a.px, a.samples, a.abstand, a.toleranz,
                     rueckseiten=not a.ohne_rueckseiten, alle=a.alle, rendern=not a.nur_probe, boden_y=a.boden_y,
-                    laengs={"auto": None, "ja": True, "nein": False}[a.laengs])
+                    laengs={"auto": None, "ja": True, "nein": False}[a.laengs],
+                    pose=(json.loads(a.pose) if a.pose and a.pose.lstrip().startswith("{") else a.pose))
     schluessel = ["name", "verbindung", "rueckseiten_auffaellig", "ego_aussen", "ego_innen", "kontaktbogen"]
     print(json.dumps({k: b[k] for k in schluessel if k in b}, indent=1, ensure_ascii=False))
 

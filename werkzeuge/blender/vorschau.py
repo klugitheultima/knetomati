@@ -44,11 +44,18 @@ def _kennzeichen_verborgen(objs, glb: str) -> list:
 def _nur_sichtbare(glb: str, tmp: str) -> str:
     """Pfad einer Kopie ohne die per KHR_node_visibility ausgeblendeten Knoten (Zustandsknoten wie Wracks,
     ``<name>_beschaedigt`` oder ``_aktiv``) – Blenders glTF-Import kennt die Erweiterung nicht und zeigte sonst alle
-    Zustände übereinander. Ohne ausgeblendete Knoten bleibt es bei der Datei selbst."""
+    Zustände übereinander. Animationen fallen weg: der Import stellte das Modell sonst in die Pose des ersten Clips
+    (Vorschau = Ruhestellung; Stellungen zeigt ``zustand_vorschau`` über eine posierte Kopie). Ohne ausgeblendete
+    Knoten und ohne Clips bleibt es bei der Datei selbst."""
     try:
+        import copy
         import _glb_bau as gb
         j, b = gb.lesen(glb)
         k = gb.ohne_ausgeblendete(j)
+        if k is None and j.get("animations"):
+            k = copy.deepcopy(j)
+        if k is not None:
+            k.pop("animations", None)
     except Exception:  # noqa: BLE001 – im Zweifel die Datei wie bisher
         return glb
     if k is None:

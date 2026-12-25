@@ -170,12 +170,27 @@ def test_alle_ansichten_ohne_projekt(fenster):
         assert fenster.aktuelle_ansicht() == key
 
 
+def tor_vor_jobs(fenster) -> threading.Event:
+    """Hält die Jobs der Attrappe an, bis das Tor offen ist (``.set()``). So hängen Tests nicht davon ab, dass sie
+    einen Zwischenstand bei hoher CPU-Last innerhalb weniger Zehntelsekunden sehen. Das Programm bleibt unverändert."""
+    wsl = fenster.kontext.warteschlange
+    tor = threading.Event()
+    lauf = wsl._lauf
+
+    def gebremst(job):
+        tor.wait(60)
+        lauf(job)
+    wsl._lauf = gebremst
+    return tor
+
+
 def test_schnellstart_ende_zu_ende(fenster, ws):
     from core.dienste import auftraege, projekte
     bild = png(ws / "wikinger_axt.png")
     s = fenster.seiten["werkstatt"].schnell
     s.setze_bild(bild)
     s.text.setPlainText("Wikinger-Axt mit Wolfskopf")
+    tor = tor_vor_jobs(fenster)
     s.kneten.click()
     # Projekt/Bereich/Modell/Auftrag sind sofort da
     assert [p["name"] for p in projekte.liste()] == ["Schnelltests"]
@@ -183,10 +198,11 @@ def test_schnellstart_ende_zu_ende(fenster, ws):
     a = auftraege.liste(pid)
     assert len(a) == 1 and a[0]["weg"] == "ki" and a[0]["beschreibung"] == "Wikinger-Axt mit Wolfskopf"
     assert a[0]["status"] == "in_arbeit"
-    # Fortschritt sichtbar
-    assert warte(lambda: fenster.f_balken.isVisible() or fenster.f_job.text() != "nichts in Arbeit", 3)
+    # Fortschritt sichtbar (der Job wartet am Tor, bis das geprüft ist)
+    assert warte(lambda: fenster.f_balken.isVisible() or fenster.f_job.text() != "nichts in Arbeit", 30)
+    tor.set()
     # danach automatisch zur 3D-Ansicht mit Ergebnis
-    assert warte(lambda: fenster.aktuelle_ansicht() == "ansicht", 10)
+    assert warte(lambda: fenster.aktuelle_ansicht() == "ansicht", 60)
     k = fenster.kontext
     assert k.modell and k.version == 1
     assert (k.version_dir() / "modell.glb").is_file()
@@ -873,12 +889,14 @@ def test_3d_nachbessern_neue_version_wartet_wieder(fenster, ws):
     s = fenster.seiten["ansicht"]
     warte(sek=0.2)
     s.anmerkung.setPlainText("Griff dünner")
+    tor = tor_vor_jobs(fenster)                      # v2 kommt erst, wenn „Alles entschieden“ gesehen wurde
     s._neu_kneten()
-    warte(sek=0.2)
-    assert s.wl_hinweis.text() == "Alles entschieden 🎉"
-    warte(lambda: entscheidung.wartende_versionen(fenster.kontext), sek=5)
-    w = entscheidung.wartende_versionen(fenster.kontext)
-    assert [(v["modell"], v["version"]) for v in w] == [(m, n + 1)]
+    assert warte(lambda: s.wl_hinweis.text() == "Alles entschieden 🎉", 30), s.wl_hinweis.text()
+    tor.set()
+
+    def wartend():
+        return [(v["modell"], v["version"]) for v in entscheidung.wartende_versionen(fenster.kontext)]
+    assert warte(lambda: wartend() == [(m, n + 1)], 60), wartend()
 
 
 def test_entscheiden_nachbessern_geht_weiter(fenster, ws):

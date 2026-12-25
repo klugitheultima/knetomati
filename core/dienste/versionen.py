@@ -6,7 +6,7 @@ from pathlib import Path
 from core.dienste import _datei as d
 from core.dienste import glb, projekte
 
-_TOL = 0.02
+_TOL = 0.10            # Maße: ±10 %, wenn der Auftrag nichts anderes sagt (Konzept; Maß- oder Auftragsfeld „toleranz“)
 _FAKTOR = {"m": 1.0, "cm": 0.01, "mm": 0.001}
 
 
@@ -142,15 +142,31 @@ def _achsen(masse: list[float]) -> dict:
     return {"hoehe": y, "breite": x, "tiefe": z, "laenge": max(x, z)}
 
 
-def _passt(ist: float, soll: float, soll2, art: str) -> bool:
+def _toleranz(*quellen) -> float:
+    """Relative Maßtoleranz: erstes gültiges ``toleranz`` (Anteil 0.05 oder Prozent 5 bzw. „5 %“), sonst ±10 %."""
+    for v in quellen:
+        if isinstance(v, str):
+            v = v.replace("%", "").replace(",", ".").strip()
+        try:
+            t = float(v)
+        except (TypeError, ValueError):
+            continue
+        if t >= 1.0:                 # Prozentangabe
+            t /= 100.0
+        if 0.0 <= t < 1.0:
+            return t
+    return _TOL
+
+
+def _passt(ist: float, soll: float, soll2, art: str, tol: float = _TOL) -> bool:
     if art == "hoechstens":
-        return ist <= soll * (1 + _TOL)
+        return ist <= soll * (1 + tol)
     if art == "mindestens":
-        return ist >= soll * (1 - _TOL)
+        return ist >= soll * (1 - tol)
     if art == "bereich" and soll2 is not None:
         lo, hi = sorted((soll, soll2))
-        return lo * (1 - _TOL) <= ist <= hi * (1 + _TOL)
-    return abs(ist - soll) <= soll * _TOL
+        return lo * (1 - tol) <= ist <= hi * (1 + tol)
+    return abs(ist - soll) <= soll * tol
 
 
 def _auftrag(projekt_id, auftrag):
@@ -236,14 +252,16 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
             fak = _FAKTOR.get(f.get("einheit", "m"), 1.0)
             soll, soll2 = f["wert"] * fak, (f["wert2"] * fak if f.get("wert2") is not None else None)
             art = f.get("art", "genau")
+            tol = _toleranz(f.get("toleranz"), (auftrag or {}).get("mass_toleranz"), (auftrag or {}).get("toleranz"))
+            tt = f"±{tol * 100:g} %"
             if f["was"] == "grundriss":
                 a, b = sorted((ist["breite"], ist["tiefe"]), reverse=True)
                 s = sorted((soll, soll2 if soll2 is not None else soll), reverse=True)
-                ok = _passt(a, s[0], None, art) and _passt(b, s[1], None, art)
-                txt = f"Grundriss {a:.3f} × {b:.3f} m, verlangt {s[0]:.3f} × {s[1]:.3f} m"
+                ok = _passt(a, s[0], None, art, tol) and _passt(b, s[1], None, art, tol)
+                txt = f"Grundriss {a:.3f} × {b:.3f} m, verlangt {s[0]:.3f} × {s[1]:.3f} m ({tt})"
             elif f["was"] in ist:
-                ok = _passt(ist[f["was"]], soll, soll2, art)
-                txt = f"{f['was']} {ist[f['was']]:.3f} m, verlangt {soll:.3f} m ({art})"
+                ok = _passt(ist[f["was"]], soll, soll2, art, tol)
+                txt = f"{f['was']} {ist[f['was']]:.3f} m, verlangt {soll:.3f} m ({art}, {tt})"
             else:
                 out.append({"punkt": f"Maß {f['was']}", "ok": None, "text": "unbekannte Maßangabe"})
                 continue
