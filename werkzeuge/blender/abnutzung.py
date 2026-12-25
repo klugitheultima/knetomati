@@ -22,67 +22,37 @@ import math
 
 import numpy as np
 
+import _patina_kern as _K
+
 STUFEN = {"neu": 0.08, "gebraucht": 0.5, "alt": 0.92}
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Rauschen
+# Rauschen (gemeinsam mit verschmutzung.py in _patina_kern.py; hier dünne Weiterleitungen, gleiche Werte wie bisher)
 # ----------------------------------------------------------------------------------------------------------------------
 def _hash(ix, iy, iz, seed):
-    """Ganzzahliger Hash je Gitterpunkt -> 0..1 (uint32-Arithmetik, deterministisch)."""
-    h = (ix.astype(np.int64) * 374761393 + iy.astype(np.int64) * 668265263 + iz.astype(np.int64) * 2147483647
-         + int(seed) * 974634521) & 0xFFFFFFFF
-    h = (h ^ (h >> 13)) * 1274126177 & 0xFFFFFFFF
-    h = h ^ (h >> 16)
-    return (h & 0xFFFFFF).astype(np.float64) / float(0xFFFFFF)
+    """Ganzzahliger Hash je Gitterpunkt -> 0..1 (Weiterleitung auf ``_patina_kern.hash01``)."""
+    return _K.hash01(ix, iy, iz, seed, "quintisch")
 
 
 def _glatt(t):
-    return t * t * t * (t * (t * 6 - 15) + 10)
+    return _K._glatt(t, "quintisch")
+
+
+_drehung = _K._drehung
+_DREH = _K.DREHUNGEN
 
 
 def wertrauschen(p, seed=0):
-    """Glattes 3D-Wertrauschen 0..1 an Punkten p (N, 3), Gitterweite 1."""
-    p = np.asarray(p, dtype=np.float64)
-    i = np.floor(p)
-    f = p - i
-    i = i.astype(np.int64)
-    u = _glatt(f)
-    out = 0.0
-    for dx in (0, 1):
-        wx = u[:, 0] if dx else 1 - u[:, 0]
-        for dy in (0, 1):
-            wy = u[:, 1] if dy else 1 - u[:, 1]
-            for dz in (0, 1):
-                wz = u[:, 2] if dz else 1 - u[:, 2]
-                out = out + wx * wy * wz * _hash(i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz, seed)
-    return out
-
-
-def _drehung(a, b, c):
-    ca, sa, cb, sb, cc, sc = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(c), math.sin(c)
-    rx = np.array([[1, 0, 0], [0, ca, -sa], [0, sa, ca]])
-    ry = np.array([[cb, 0, sb], [0, 1, 0], [-sb, 0, cb]])
-    rz = np.array([[cc, -sc, 0], [sc, cc, 0], [0, 0, 1]])
-    return rz @ ry @ rx
-
-
-# Jede Oktave gedreht, damit das Wertrauschen keine achsparallelen Kanten zeigt
-_DREH = [_drehung(0.0, 0.0, 0.0), _drehung(0.61, 0.37, 0.83), _drehung(-0.42, 0.95, 0.27), _drehung(1.13, -0.58, 0.71),
-         _drehung(0.33, 1.21, -0.92), _drehung(-1.02, 0.44, 1.37)]
+    """Glattes 3D-Wertrauschen 0..1 an Punkten p (N, 3), Gitterweite 1 (Weiterleitung, Art ``quintisch``)."""
+    return _K.wertrauschen(p, seed, "quintisch")
 
 
 def rauschen(p, skala=1.0, seed=0, oktaven=4, streckung=(1.0, 1.0, 1.0)):
     """Fraktales Rauschen 0..1 (Summe von Oktaven). ``skala`` = Merkmale je Meter, ``streckung`` dehnt je Achse
-    (z. B. (1, 0.12, 1) = senkrechte Schlieren). Werte sind um 0,5 verteilt."""
-    p = np.asarray(p, dtype=np.float64).reshape(-1, 3) * (np.asarray(streckung, dtype=np.float64) * float(skala))
-    summe, amp, norm = 0.0, 1.0, 0.0
-    for o in range(int(oktaven)):
-        q = p @ _DREH[o % len(_DREH)].T if o else p
-        summe = summe + amp * wertrauschen(q * (2.0 ** o) + 17.31 * o, seed + 101 * o)
-        norm += amp
-        amp *= 0.5
-    return summe / norm
+    (z. B. (1, 0.12, 1) = senkrechte Schlieren). Werte sind um 0,5 verteilt. Weiterleitung auf
+    ``_patina_kern.rauschen`` (Art ``quintisch``)."""
+    return _K.rauschen(p, skala, seed, oktaven, streckung, "quintisch")
 
 
 def schwelle(x, a, b):
@@ -114,36 +84,9 @@ def scharfe_kanten(pos, tris, winkel_grad=25.0):
 
     Gibt ``(konvex, konkav)`` zurück, je ein Array (K, 2, 3) mit Kantenstrecken. Eine Kante ist scharf, wenn der
     Knickwinkel der Nachbarflächen größer als ``winkel_grad`` ist; konvex, wenn die Nachbarfläche hinter der Ebene
-    liegt (Außenkante, Abrieb), sonst konkav (Innenecke, Schmutz). Randkanten (nur eine Fläche) zählen als konvex."""
-    pos = np.asarray(pos, dtype=np.float64)
-    tris = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
-    a, b, c = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
-    n = np.cross(b - a, c - a)
-    ln = np.linalg.norm(n, axis=1)
-    gut = ln > 1e-12
-    n[gut] /= ln[gut][:, None]
-    mitte = (a + b + c) / 3
-    kanten = {}
-    for t in np.nonzero(gut)[0]:
-        i0, i1, i2 = tris[t]
-        for u, v in ((i0, i1), (i1, i2), (i2, i0)):
-            kanten.setdefault((min(u, v), max(u, v)), []).append(t)
-    cosw = math.cos(math.radians(winkel_grad))
-    konvex, konkav = [], []
-    for (u, v), fl in kanten.items():
-        seg = (pos[u], pos[v])
-        if len(fl) == 1:
-            konvex.append(seg)
-            continue
-        f0, f1 = fl[0], fl[1]
-        if float(n[f0] @ n[f1]) > cosw:
-            continue
-        if float(n[f0] @ (mitte[f1] - mitte[f0])) < 0:
-            konvex.append(seg)
-        else:
-            konkav.append(seg)
-    leer = np.zeros((0, 2, 3))
-    return (np.array(konvex) if konvex else leer), (np.array(konkav) if konkav else leer)
+    liegt (Außenkante, Abrieb), sonst konkav (Innenecke, Schmutz). Randkanten (nur eine Fläche) zählen als konvex.
+    Weiterleitung auf ``_patina_kern.scharfe_kanten`` (Indizes wie gegeben, kein Zusammenlegen)."""
+    return _K.scharfe_kanten(pos, tris, winkel_grad, genau=None, getrennt=True)
 
 
 def kantenmass(pos, tris, winkel_grad=25.0):
@@ -159,32 +102,8 @@ def kantenmass(pos, tris, winkel_grad=25.0):
 
 def abstand_zu_strecken(p, strecken, radius=0.05, block=4096):
     """Kleinster Abstand jedes Punkts zu einer Menge von Strecken (K, 2, 3). Über ``radius`` -> ``radius``.
-    Strecken werden per Hüllquader vorgefiltert, damit auch große Mengen schnell gehen."""
-    p = np.asarray(p, dtype=np.float64).reshape(-1, 3)
-    out = np.full(len(p), float(radius))
-    if len(strecken) == 0 or len(p) == 0:
-        return out
-    s = np.asarray(strecken, dtype=np.float64)
-    a, b = s[:, 0], s[:, 1]
-    lo = np.minimum(a, b) - radius
-    hi = np.maximum(a, b) + radius
-    ab = b - a
-    l2 = np.maximum((ab * ab).sum(1), 1e-18)
-    for k in range(0, len(p), block):
-        q = p[k:k + block]
-        qlo, qhi = q.min(0), q.max(0)
-        sel = np.nonzero(np.all(hi >= qlo, axis=1) & np.all(lo <= qhi, axis=1))[0]
-        if len(sel) == 0:
-            continue
-        best = out[k:k + block].copy()
-        for i in range(0, len(sel), 64):
-            j = sel[i:i + 64]
-            t = np.clip(((q[:, None, :] - a[j][None]) * ab[j][None]).sum(2) / l2[j][None], 0.0, 1.0)
-            nah = a[j][None] + t[..., None] * ab[j][None]
-            d = np.linalg.norm(q[:, None, :] - nah, axis=2).min(1)
-            best = np.minimum(best, d)
-        out[k:k + block] = best
-    return out
+    Weiterleitung auf ``_patina_kern.abstand_zu_strecken`` (dort heißt ``radius`` ``grenze``)."""
+    return _K.abstand_zu_strecken(p, strecken, grenze=radius, block=block)
 
 
 def unter_kanten(p, n, strecken, laenge=0.4, quer=0.004, block=4096):
@@ -234,7 +153,8 @@ def unter_kanten(p, n, strecken, laenge=0.4, quer=0.004, block=4096):
 # ----------------------------------------------------------------------------------------------------------------------
 # Masken und Farben
 # ----------------------------------------------------------------------------------------------------------------------
-def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, hoehe=1.0, seed=0, massstab=1.0):
+def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, hoehe=1.0, seed=0, massstab=1.0,
+           grund=None):
     """Abnutzungsmasken 0..1 je Punkt (Texel oder Eckpunkt).
 
     p, n:       Lage und Normale (N, 3), Dateiachsen (Y oben).
@@ -244,6 +164,9 @@ def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, ho
     tropf:      Laufspur-Maß 0..1 (``unter_kanten``), None = nur Rauschschlieren.
     boden, hoehe: Unterkante und Höhe des Objekts (Schmutz unten, Spritzwasser).
     massstab:   Größe der Flecken (1 = für Objekte um 1 m; kleiner = feinere Flecken).
+    grund:      optional 0..1 je Punkt (``patina.grund``): wo es keinen Grund gibt (Kante, Boden, Unterseite,
+                Tropfkante, Griff, Ladung), entstehen keine Abplatzer, Kratzer, Rostfelder oder Laufspuren
+                ("kein Fleck ohne Grund"); großflächige Tonschwankung halb so stark. None = wie bisher.
 
     Rückgabe: dict mit ``abrieb`` (Kantenabrieb, blankes Material), ``abplatzer`` (Lack ab, Grundierung/Metall),
     ``rost``, ``laufspur``, ``schmutz``, ``staub`` (oben liegend), ``flecken`` (großflächige Ton-Schwankung -1..1),
@@ -283,11 +206,16 @@ def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, ho
                                     schwelle(k2, 0.80 - 0.10 * s, 0.84 - 0.10 * s)),
                          schwelle(k3, 0.81 - 0.10 * s, 0.85 - 0.10 * s))
     kratzer = kratzer * schwelle(r_grob, 0.35, 0.6) * schwelle(s, 0.05, 0.3)
+    if grund is not None:
+        g = np.clip(np.asarray(grund, dtype=np.float64), 0.0, 1.0)
+        abplatzer, abplatzer_rand, kratzer = abplatzer * g, abplatzer_rand * g, kratzer * g
 
     # Rost: vor allem in Abplatzern (Kern) und am Abrieb, ab hoher Stufe auch Flächen in feuchten Zonen
     feucht = 0.55 * (1 - hoch) ** 2 + 0.35 * np.clip(-n[:, 1], 0, 1) + 0.25 * nah
     kern = schwelle(w, grenze + 0.02, grenze + 0.07)
     rost_feld = schwelle(0.55 * r_mittel + 0.45 * r_grob + 0.35 * feucht, 1.25 - 0.35 * s, 1.33 - 0.35 * s)
+    if grund is not None:
+        kern, rost_feld = kern * g, rost_feld * g
     rost = np.clip(kern * schwelle(s, 0.3, 0.75) + abrieb * 0.5 * schwelle(s, 0.5, 0.9)
                    + rost_feld * schwelle(s, 0.6, 0.95), 0, 1)
 
@@ -295,6 +223,8 @@ def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, ho
     schliere = rauschen(p, 9.0 * m, seed + 11, 3, streckung=(1.0, 0.08, 1.0))
     steil = 1.0 - schwelle(np.abs(n[:, 1]), 0.6, 0.9)
     quelle = 0.25 + 0.75 * (np.asarray(tropf) if tropf is not None else 0.0)
+    if grund is not None:              # Laufspuren nur unter Tropfkanten (und schwach, wo sonst ein Grund ist)
+        quelle = 0.75 * (np.asarray(tropf) if tropf is not None else 0.0) + 0.25 * g
     laufspur = schwelle(schliere * quelle, 0.42 - 0.12 * s, 0.62 - 0.12 * s) * steil * schwelle(s, 0.1, 0.45)
 
     # Schmutz unten (Spritzwasser) und in Innenecken, Staub auf Oberseiten
@@ -304,6 +234,8 @@ def masken(p, n, stufe, *, kante=None, innenecke=None, tropf=None, boden=0.0, ho
     staub = schwelle(n[:, 1], 0.5, 0.9) * (0.15 + 0.6 * s) * (0.5 + 0.5 * r_mittel)
 
     flecken = (r_grob - 0.5) * 2.0 * (0.25 + 0.75 * s)
+    if grund is not None:
+        flecken = flecken * 0.5
     return {"abrieb": abrieb, "abplatzer": abplatzer, "abplatzer_rand": abplatzer_rand, "rost": rost,
             "laufspur": laufspur, "schmutz": schmutz, "staub": staub, "flecken": flecken, "kratzer": kratzer}
 

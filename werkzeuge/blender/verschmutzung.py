@@ -35,6 +35,8 @@ import math
 
 import numpy as np
 
+import _patina_kern as _K
+
 STANDARD = {
     "boden_y": 0.0,               # Unterkante (z. B. Schienenoberkante)
     "schmutz_hoehe": 1.6,         # bis hierhin reicht Spritzschmutz (weich auslaufend)
@@ -68,29 +70,14 @@ STANDARD = {
 
 
 def _hash(ix, iy, iz, seed):
-    h = (ix.astype(np.int64) * 374761393 + iy.astype(np.int64) * 668265263 + iz.astype(np.int64) * 1274126177
-         + int(seed) * 974634521) & 0xFFFFFFFF
-    h = ((h ^ (h >> 13)) * 1103515245) & 0xFFFFFFFF
-    h = h ^ (h >> 16)
-    return (h & 0xFFFFFF).astype(np.float64) / float(0xFFFFFF)
+    """Weiterleitung auf ``_patina_kern.hash01`` (Art ``kubisch``, gleiche Werte wie bisher)."""
+    return _K.hash01(ix, iy, iz, seed, "kubisch")
 
 
 def rauschen(p, frequenz=(1.0, 1.0, 1.0), seed=0):
-    """Glattes Wertrauschen 0..1 an Punkten p (N, 3); ``frequenz`` je Achse in 1/m (klein = gestreckt)."""
-    q = np.asarray(p, dtype=np.float64).reshape(-1, 3) * np.asarray(frequenz, dtype=np.float64)
-    i = np.floor(q)
-    f = q - i
-    i = i.astype(np.int64)
-    u = f * f * (3 - 2 * f)
-    out = np.zeros(len(q))
-    for dx in (0, 1):
-        wx = u[:, 0] if dx else 1 - u[:, 0]
-        for dy in (0, 1):
-            wy = u[:, 1] if dy else 1 - u[:, 1]
-            for dz in (0, 1):
-                wz = u[:, 2] if dz else 1 - u[:, 2]
-                out += wx * wy * wz * _hash(i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz, seed)
-    return out
+    """Glattes Wertrauschen 0..1 an Punkten p (N, 3); ``frequenz`` je Achse in 1/m (klein = gestreckt).
+    Weiterleitung auf ``_patina_kern.rauschen`` (eine Oktave, Art ``kubisch``)."""
+    return _K.rauschen(p, 1.0, seed, 1, frequenz, "kubisch")
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -179,57 +166,14 @@ def scharfe_kanten(dreiecke, winkel_grad=35.0, genau=1e-4):
 
     Scharf ist eine Kante, an der nur eine Fläche hängt (Rand, Stoß an ein anderes Teil) oder an der sich die
     Normalen um mehr als ``winkel_grad`` unterscheiden. Ebene Teilungen (z. B. aus ``verfeinern``) zählen nicht.
-    Gibt Strecken (K, 2, 3) zurück."""
-    T = np.asarray(dreiecke, dtype=np.float64).reshape(-1, 3, 3)
-    if len(T) == 0:
-        return np.zeros((0, 2, 3))
-    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-    ln = np.linalg.norm(n, axis=1)
-    gut = ln > 1e-12
-    T, n = T[gut], n[gut] / ln[gut][:, None]
-    q = np.round(T.reshape(-1, 3) / genau).astype(np.int64)
-    _, vid = np.unique(q, axis=0, return_inverse=True)
-    vid = vid.reshape(-1, 3)
-    e = np.sort(vid[:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
-    fi = np.repeat(np.arange(len(T)), 3)
-    ek, inv = np.unique(e, axis=0, return_inverse=True)
-    inv = inv.reshape(-1)
-    anzahl = np.bincount(inv, minlength=len(ek))
-    erst = np.full(len(ek), -1)
-    erst[inv[::-1]] = fi[::-1]                       # erste Fläche je Kante
-    dots = (n[fi] * n[erst[inv]]).sum(1)
-    mind = np.ones(len(ek))
-    np.minimum.at(mind, inv, dots)
-    scharf = (anzahl == 1) | (mind < math.cos(math.radians(winkel_grad)))
-    # Strecken: Lage der ersten Vorkommen
-    ecken = T.reshape(-1, 3)
-    lage = np.zeros((vid.max() + 1, 3))
-    lage[vid.reshape(-1)] = ecken
-    s = ek[scharf]
-    return np.stack([lage[s[:, 0]], lage[s[:, 1]]], axis=1)
+    Gibt Strecken (K, 2, 3) zurück. Weiterleitung auf ``_patina_kern.scharfe_kanten`` (konvex und konkav zusammen)."""
+    return _K.scharfe_kanten(dreiecke, None, winkel_grad, genau=genau, getrennt=False)
 
 
 def abstand_zu_strecken(p, strecken, grenze=1.0, block=2048):
-    """Kleinster Abstand je Punkt zu den Strecken (K, 2, 3), höchstens ``grenze`` (Hüllquader-Vorfilter)."""
-    p = np.asarray(p, dtype=np.float64).reshape(-1, 3)
-    out = np.full(len(p), float(grenze))
-    s = np.asarray(strecken, dtype=np.float64).reshape(-1, 2, 3)
-    if len(s) == 0 or len(p) == 0:
-        return out
-    a, ab = s[:, 0], s[:, 1] - s[:, 0]
-    lo, hi = np.minimum(s[:, 0], s[:, 1]) - grenze, np.maximum(s[:, 0], s[:, 1]) + grenze
-    l2 = np.maximum((ab * ab).sum(1), 1e-18)
-    for k in range(0, len(p), block):
-        q = p[k:k + block]
-        sel = np.nonzero(np.all(hi >= q.min(0), axis=1) & np.all(lo <= q.max(0), axis=1))[0]
-        best = out[k:k + block]
-        for i in range(0, len(sel), 128):
-            j = sel[i:i + 128]
-            t = np.clip(((q[:, None] - a[j][None]) * ab[j][None]).sum(2) / l2[j][None], 0.0, 1.0)
-            d = np.linalg.norm(q[:, None] - (a[j][None] + t[..., None] * ab[j][None]), axis=2).min(1)
-            best = np.minimum(best, d)
-        out[k:k + block] = best
-    return out
+    """Kleinster Abstand je Punkt zu den Strecken (K, 2, 3), höchstens ``grenze`` (Weiterleitung auf
+    ``_patina_kern.abstand_zu_strecken``)."""
+    return _K.abstand_zu_strecken(p, strecken, grenze=grenze, block=block)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

@@ -178,3 +178,23 @@ def test_kette_band_rollen_uv_und_anker(tmp_path):
     ohne = blender.baustein("kette", {"rollen": [{"y": 0.5, "z": -1, "radius": 0.3}, {"y": 0.5, "z": 1, "radius": 0.3}],
                                       "uv": False, "rollen_mesh": False}, tmp_path / "ohne.glb")
     assert ohne["dreiecke"] == ohne["info"]["dreiecke_band"] and ohne["hinweise"]
+
+
+@braucht_blender
+def test_kette_rollen_anliegend(tmp_path):
+    p = {"x": -1.5, "breite": 0.8, "dicke": 0.07, "glied_laenge": 0.3, "rollen_seiten": 12,
+         "rollen": [{"name": "Antrieb", "y": 0.6, "z": -2.1, "radius": 0.36}, {"name": "Leitrad", "y": 0.55, "z": 2.1, "radius": 0.32}],
+         "material": "Band", "material_rollen": "Rolle"}
+    standard = blender.baustein("kette", p, tmp_path / "a.glb")
+    anliegend = blender.baustein("kette", {**p, "rollen_anliegend": True}, tmp_path / "b.glb")
+    Pa = _uv_daten(tmp_path / "a.glb")["Rolle"][0]
+    Pb = _uv_daten(tmp_path / "b.glb")["Rolle"][0]
+    for P, faktor in ((Pa, 0.97), (Pb, None)):
+        sel = np.abs(P[:, 2] + 2.1) < 0.4
+        sel &= np.abs(P[:, 1] - 0.6) < 0.4
+        unten = (P[sel, 1] - 0.6).min()
+        if faktor:
+            assert unten == pytest.approx(-0.36 * 0.97 * math.sin(math.pi / 2), abs=1e-3)
+        else:
+            assert unten == pytest.approx(-0.36, abs=1e-3)           # tiefste Kante genau auf dem Sollradius
+    assert standard["dreiecke"] == anliegend["dreiecke"]

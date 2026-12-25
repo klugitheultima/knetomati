@@ -13,3 +13,4 @@ Knet-O-MatI verwendet die folgenden Fremdkomponenten. Die Lizenztexte liegen bei
 - **TRELLIS.2** (MIT): Modell für die Bild-zu-3D-Erzeugung; wird nicht mit dem Programm verteilt.
 - **DINOv3** (Meta DINOv3 License): Bildmodell; wird nicht mitgeliefert, beim Herunterladen muss der Nutzer der Lizenz zustimmen. Die Lizenz verbietet u. a. militärische Nutzung.
 - **BiRefNet** (MIT): Freistellung von Bildvorlagen; wird nicht mitgeliefert.
+- **DejaVu Fonts** (Bitstream Vera / DejaVu License, frei): Schrift für Schilder und Beschriftungen; wird aus der Systeminstallation gelesen (Paket fonts-dejavu-core), nicht mitgeliefert, und nur gerastert in Texturen übernommen.

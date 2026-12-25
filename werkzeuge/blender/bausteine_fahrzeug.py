@@ -146,6 +146,8 @@ STANDARD = {
         "bogen_segmente": 24,         # Punkte je vollem Kreis beim Umschlingen der Rollen (Vielfaches von 4)
         "rollen_mesh": True,          # Rollen als Zylinder mitbauen (sonst nur das Band)
         "rollen_seiten": 12,
+        "rollen_anliegend": False,    # True: Rollen-n-Eck so groß, dass tiefste/höchste Kante genau auf dem Sollradius liegt
+                                      # (bündig am Band); False: 0,97 × Radius (Rolle bleibt sicher unter dem Band)
         "rollen_breite": None,        # None = 0,8 × breite
         "nabe": True,                 # Nabendeckel auf der Außenseite der Rollen
         "seite": None,                # links | rechts: Außenseite für die Naben; None = nach dem Vorzeichen von x
@@ -842,11 +844,16 @@ def baue_kette(p):
     rb_std = float(p["rollen_breite"]) if p.get("rollen_breite") is not None else 0.8 * B
     m_nabe = p.get("material_nabe") or p["material_rollen"]
     info_rollen = []
+    if p.get("rollen_anliegend"):
+        tief = max(-math.sin(2 * math.pi * i / seiten) for i in range(seiten))
+        rfaktor = 1.0 / tief
+    else:
+        rfaktor = 0.97
     if p["rollen_mesh"]:
         for r in rollen:
             rb = r.get("breite", rb_std)
             # Rolle so weit innen, dass sie unter dem Band bleibt (Radius ohne Banddicke)
-            stuecke = [(x0 - rb / 2, x0 + rb / 2, r["radius"] * 0.97, p["material_rollen"])]
+            stuecke = [(x0 - rb / 2, x0 + rb / 2, r["radius"] * rfaktor, p["material_rollen"])]
             if p["nabe"]:
                 xa_n = x0 + sx * rb / 2
                 stuecke.append((min(xa_n, xa_n + sx * 0.04), max(xa_n, xa_n + sx * 0.04), r["radius"] * 0.45, m_nabe))
