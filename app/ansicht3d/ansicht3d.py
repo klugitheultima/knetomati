@@ -535,6 +535,12 @@ class Ansicht3D(QWidget):
         """Ego-Kamera: Dach-Knoten (Roof …) aus- bzw. wieder einblenden. Beim Verlassen der Ego-Kamera kommt das Dach zurück."""
         self._js(f"viewer.dachAusblenden && viewer.dachAusblenden({'true' if an else 'false'})")
 
+    def ego_kollision(self, an: bool):
+        """Ego-Kamera: Kollision an (Zylinder 0,3 × 1,8 m, Schwerkraft, Stufen bis 0,35 m) bzw. freies Fliegen (wie Taste C)."""
+        self._js(f"viewer.egoKollision && viewer.egoKollision({'true' if an else 'false'})")
+        if self._ansicht is not None:
+            self._ansicht.setFocus(Qt.OtherFocusReason)
+
     def ego_setzen(self, pos, ziel):
         """Ego-Kamera an eine Augenposition mit Blick auf ``ziel`` (z. B. aus einer Markierung)."""
         self._js(f"viewer.egoSetzen && viewer.egoSetzen({json.dumps(list(pos))},{json.dumps(list(ziel))})")

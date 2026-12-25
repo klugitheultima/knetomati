@@ -95,6 +95,16 @@ def _abhaengig(extras: dict, eltern_gelenk: str | None) -> dict | None:
     return out
 
 
+def _folgt_setzen(e: dict, extras: dict) -> None:
+    """``extras.folgt`` (bzw. ``extras.knetomati.folgt``): Das Gelenk folgt einem anderen (z. B. Hydraulikzylinder
+    TipRam/TipRamRod folgen der Mulde CargoBin). ``partner`` nennt das Gegenstück, auf dessen Drehpunkt es zielt."""
+    kn = extras.get("knetomati") if isinstance(extras.get("knetomati"), dict) else {}
+    for k in ("folgt", "partner"):
+        v = extras.get(k, kn.get(k))
+        if isinstance(v, str) and v.strip():
+            e[k] = v.strip()
+
+
 def untergrenze_bei(gelenk: dict, eltern_winkel: float) -> float | None:
     """Abhängige Untergrenze des Gelenks bei diesem Winkel des Elterngelenks (Grad) – oder None."""
     ab = gelenk.get("abhaengig") or {}
@@ -170,6 +180,7 @@ def lesen(glb_pfad, teile_json=None, aus_clips: bool = True) -> dict:
         ab = _abhaengig(z.get("extras") or {}, eg)
         if ab:
             e["abhaengig"] = ab
+        _folgt_setzen(e, z.get("extras") or {})
         gelenke.append(e)
 
     for g in gelenke:
@@ -200,6 +211,7 @@ def lesen(glb_pfad, teile_json=None, aus_clips: bool = True) -> dict:
                             "grenzen": sorted(float(x) for x in gr) if isinstance(gr, (list, tuple)) and len(gr) == 2 else None,
                             "eltern_teil": t.get("eltern"), "eltern_gelenk": None, "quelle": "teile.json",
                             "fehlt_in_glb": k is None})
+            _folgt_setzen(gelenke[-1], t.get("extras") if isinstance(t.get("extras"), dict) else {})
             namen.add(t["name"])
 
     # Skelett
@@ -575,28 +587,100 @@ def gelenk_matrix(g: dict, wert: float) -> np.ndarray:
     return fl.drehmatrix(g["achse"], g["punkt"], math.radians(float(wert)))
 
 
-def _stellungs_matrizen(mod: _Modell, gelenke: list[dict], stellung: dict[str, float]) -> dict[int, np.ndarray]:
-    """Je Mesh-Knoten die Bewegung aus allen Gelenken darüber (von der Wurzel her verkettet)."""
-    knoten_gelenk = {}
+def _knoten_gelenk(mod: _Modell, gelenke: list[dict], stellung: dict[str, float]) -> dict[int, dict]:
+    """Knotenindex → Gelenk (nur Gelenke mit Wert in ``stellung``)."""
+    out = {}
     for g in gelenke:
         if g.get("knoten") and g["art"] != "knochen" and g["name"] in stellung:
             i = mod.pfade.get(g["pfad"]) if g.get("pfad") else None
             if i is not None:
-                knoten_gelenk[i] = g
-    out = {}
-    for i in mod.netze:
-        kette, k = [], i
-        while True:
-            if k in knoten_gelenk:
-                kette.append(knoten_gelenk[k])
-            if k not in mod.eltern:
-                break
-            k = mod.eltern[k]
-        m = np.eye(4)
-        for g in reversed(kette):                  # Wurzel zuerst: M_wurzel · … · M_blatt
-            m = m @ gelenk_matrix(g, stellung[g["name"]])
-        out[i] = m
+                out[i] = g
     return out
+
+
+def _kette(mod: _Modell, knoten_gelenk: dict[int, dict], i: int | None, stellung: dict[str, float]) -> np.ndarray:
+    """Bewegung des Knotens i aus allen Gelenken auf dem Weg zur Wurzel (i selbst eingeschlossen; None = Wurzel)."""
+    kette, k = [], i
+    while k is not None:
+        if k in knoten_gelenk:
+            kette.append(knoten_gelenk[k])
+        k = mod.eltern.get(k)
+    m = np.eye(4)
+    for g in reversed(kette):                      # Wurzel zuerst: M_wurzel · … · M_blatt
+        m = m @ gelenk_matrix(g, stellung[g["name"]])
+    return m
+
+
+def _stellungs_matrizen(mod: _Modell, gelenke: list[dict], stellung: dict[str, float]) -> dict[int, np.ndarray]:
+    """Je Mesh-Knoten die Bewegung aus allen Gelenken darüber (von der Wurzel her verkettet)."""
+    kg = _knoten_gelenk(mod, gelenke, stellung)
+    return {i: _kette(mod, kg, i, stellung) for i in mod.netze}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Gekoppelte Gelenke: Hydraulikzylinder mit ``folgt`` (Rohr und Stange zielen aufeinander)
+
+_STANGE = ("Rod", "_Rod", "Stange", "_Stange")
+
+
+def kopplungen(gelenke: list[dict]) -> list[dict]:
+    """Gelenke mit ``folgt`` und ihr Gegenstück: [{gelenk, folgt, partner}] (Baumreihenfolge).
+
+    Gegenstück: ``partner`` aus den extras, sonst der Name mit/ohne Endung „Rod“/„Stange“ (TipRam ↔ TipRamRod), sonst
+    das einzige andere Gelenk, das demselben Gelenk folgt. Ohne Gegenstück steht ``partner`` auf None (nicht
+    nachführbar). Rohr und Stange drehen je um den eigenen Drehpunkt so, dass sie auf den Drehpunkt des anderen zielen –
+    wie ein Spiel, das die Zylinder nachführt."""
+    nach_name = {g["name"]: g for g in gelenke if g.get("art") in ("drehen", "scharnier")}
+    out = []
+    for g in gelenke:
+        if not g.get("folgt") or g["name"] not in nach_name:
+            continue
+        p = g.get("partner") if g.get("partner") in nach_name else None
+        if p is None:
+            for e in _STANGE:
+                kand = g["name"][: -len(e)] if g["name"].endswith(e) else g["name"] + e
+                if kand in nach_name and kand != g["name"]:
+                    p = kand
+                    break
+        if p is None:
+            gleich = [x["name"] for x in nach_name.values() if x.get("folgt") == g["folgt"] and x["name"] != g["name"]]
+            p = gleich[0] if len(gleich) == 1 else None
+        out.append({"gelenk": g["name"], "folgt": g["folgt"], "partner": p})
+    return out
+
+
+def _zielwinkel(g: dict, von: np.ndarray, nach: np.ndarray) -> float:
+    """Winkel (Grad) um die Achse von g, der die Ruherichtung ``von`` auf ``nach`` dreht (beide in Ruhe-Koordinaten
+    des Elternteils, senkrecht zur Achse projiziert)."""
+    a = np.asarray(g["achse"], float)
+    u, v = von - a * float(von @ a), nach - a * float(nach @ a)
+    if np.linalg.norm(u) < 1e-9 or np.linalg.norm(v) < 1e-9:
+        return 0.0
+    return math.degrees(math.atan2(float(a @ np.cross(u, v)), float(u @ v)))
+
+
+def _nachfuehren(mod: _Modell, gelenke: list[dict], stellung: dict[str, float], kopp: list[dict],
+                 ausser: set[str] = frozenset()) -> dict[str, float]:
+    """Stellung mit nachgeführten Zylindern (Werte der gekoppelten Gelenke werden berechnet, nicht übernommen)."""
+    nach_name = {g["name"]: g for g in gelenke}
+    st = dict(stellung)
+    aktiv = [k for k in kopp if k["partner"] and k["gelenk"] not in ausser]
+    for k in aktiv:
+        st[k["gelenk"]] = 0.0
+    for k in aktiv:                                 # Baumreihenfolge: Eltern zuerst
+        g, p = nach_name[k["gelenk"]], nach_name[k["partner"]]
+        if g.get("punkt") is None or p.get("punkt") is None:
+            continue
+        kg = _knoten_gelenk(mod, gelenke, st)
+        gi, pi = mod.pfade.get(g.get("pfad")), mod.pfade.get(p.get("pfad"))
+        if gi is None or pi is None:
+            continue
+        m_g = _kette(mod, kg, mod.eltern.get(gi), st)          # Elternteil von g (ohne g selbst)
+        m_p = _kette(mod, kg, mod.eltern.get(pi), st)          # Drehpunkt von p bewegt sich mit seinem Elternteil
+        ziel = (np.linalg.inv(m_g) @ (m_p @ np.append(np.asarray(p["punkt"], float), 1.0)))[:3]
+        g0, p0 = np.asarray(g["punkt"], float), np.asarray(p["punkt"], float)
+        st[k["gelenk"]] = round(_zielwinkel(g, p0 - g0, ziel - g0), 6)
+    return st
 
 
 def bereich(g: dict) -> tuple[float, float]:
@@ -607,13 +691,17 @@ def bereich(g: dict) -> tuple[float, float]:
 
 
 def gelenk_pruefen(glb_pfad, gelenk: str, schritt: float | None = None, luft: float = 0.0, grenze: float = 0.3,
-                   von: float | None = None, bis: float | None = None, stellung: dict | None = None) -> dict:
+                   von: float | None = None, bis: float | None = None, stellung: dict | None = None,
+                   gekoppelt: bool = True) -> dict:
     """Bewegt ein Gelenk über seinen Bereich (Grenzen, sonst ganze Drehung) und misst gegen alle anderen Teile.
 
     stellung: Werte anderer Gelenke {name: wert}, in denen geprüft wird (z. B. Turm auf 180°, dann das Rohr senken).
+    gekoppelt: Zylinder mit ``folgt`` (Rohr und Stange, siehe ``kopplungen``) in jeder Stellung nachführen; ihre Werte
+    aus ``stellung`` gelten dann nicht. Das geprüfte Gelenk selbst wird nie nachgeführt.
     Teile, die sich schon in der Grundstellung berühren (Gelenkverbindung), werden nicht gewertet (``verbunden``).
-    Rückgabe: posen [{pose, abstand_m, schnitt, schnittpaare, punkt, teil}], kleinster_abstand_m, schlechteste_pose,
-    posen_mit_schnitt, frei, beruehrt_bei, betroffen (an der schlechtesten Stellung), bewegte_teile, verbunden."""
+    Rückgabe: posen [{pose, abstand_m, schnitt, schnittpaare, punkt, teil, nachgefuehrt?}], kleinster_abstand_m,
+    schlechteste_pose, posen_mit_schnitt, frei, beruehrt_bei, betroffen (an der schlechtesten Stellung), bewegte_teile,
+    verbunden, gekoppelt ([{gelenk, folgt, partner}] – nachgeführte Zylinder), nicht_nachgefuehrt (ohne Gegenstück)."""
     mod = _Modell(glb_pfad)
     info = lesen(glb_pfad)
     g = next((x for x in info["gelenke"] if x["name"] == gelenk or x["knoten"] == gelenk), None)
@@ -635,16 +723,26 @@ def gelenk_pruefen(glb_pfad, gelenk: str, schritt: float | None = None, luft: fl
     hi = hi if bis is None else float(bis)
     st = float(schritt) if schritt else max(abs(hi - lo) / 24, 1e-4)
     basis = {k: float(v) for k, v in (stellung or {}).items() if k != g["name"]}
+    kopp = [k for k in kopplungen(info["gelenke"]) if k["gelenk"] != g["name"]] if gekoppelt else []
+    aktiv = [k for k in kopp if k["partner"]]
+
+    def voll(w):
+        s = {**basis, g["name"]: w}
+        return _nachfuehren(mod, info["gelenke"], s, aktiv) if aktiv else s
+
     posen = []
     schlecht = (math.inf, None)
     for w in (fl.winkel_liste(lo, hi, st) if hi > lo else [lo]):
-        mats = _stellungs_matrizen(mod, info["gelenke"], {**basis, g["name"]: w})
+        s = voll(w)
+        mats = _stellungs_matrizen(mod, info["gelenke"], s)
         r = _messen(mod.teile(bew, mats), mod.teile(fest, mats), ausnahmen, grenze)
         posen.append({"pose": round(w, 6), **r})
+        if aktiv:
+            posen[-1]["nachgefuehrt"] = {k["gelenk"]: s[k["gelenk"]] for k in aktiv}
         d = 0.0 if r["schnitt"] else (r["abstand_m"] if r["abstand_m"] is not None else math.inf)
         if d < schlecht[0] or schlecht[1] is None:
             schlecht = (d, w)
-    mats = _stellungs_matrizen(mod, info["gelenke"], {**basis, g["name"]: schlecht[1]})
+    mats = _stellungs_matrizen(mod, info["gelenke"], voll(schlecht[1]))
     betroffen = _betroffen(mod.teile(bew, mats), mod.teile(fest, mats), ausnahmen, grenze, luft)
     schnitte = sum(1 for z in posen if z["schnitt"])
     kleinster = None if math.isinf(schlecht[0]) else schlecht[0]
@@ -654,7 +752,8 @@ def gelenk_pruefen(glb_pfad, gelenk: str, schritt: float | None = None, luft: fl
             "frei": schnitte == 0 and (kleinster is None or kleinster >= luft),
             "beruehrt_bei": [z["pose"] for z in posen if z["schnitt"] or (z["abstand_m"] is not None and z["abstand_m"] < luft)],
             "betroffen": betroffen, "bewegte_teile": sorted(mod.teile(bew)),
-            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)]}
+            "verbunden": [{"teil": a, "mit": b} for a, b in sorted(ausnahmen)],
+            "gekoppelt": aktiv, "nicht_nachgefuehrt": [k["gelenk"] for k in kopp if not k["partner"]]}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

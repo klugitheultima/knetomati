@@ -645,7 +645,8 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
     ok_bud = (not f_bud) if budget else (None if not f_bud else False)
     punkte.append(_p("Zustände: Budget", ok_bud if budget else None,
                      ("; ".join(f_bud) + " | " if f_bud else "") + " · ".join(t_bud)
-                     + ("" if budget else " – kein Budget je Stufe angegeben")))
+                     + ("" if budget else " – kein Budget je Stufe gefunden (Manifest lodN.budget, Auftrag "
+                                          "max_dreiecke, projekt.toml [budgets])")))
     fehler += f_bud
 
     # 4) Boden, Bruchstücke, Wachsen (aus jeder Stufe; Wachsen nur lod0)
@@ -756,10 +757,137 @@ def _json_vergleichen(daten: dict, geladen: dict) -> list[str]:
     return sorted(set(f), key=f.index)
 
 
+# PW1: Budget je LOD-Stufe aus den Angaben der Version ----------------------------------------------------------------
+_QUELLE_TEXT = {"angegeben": "Angabe", "schaden": "Manifest schaden.budget", "manifest_lod": "Manifest",
+                "manifest_budget": "Manifest budget", "auftrag": "Auftrag max_dreiecke",
+                "export": "Manifest export.max_dreiecke", "projekt": "projekt.toml [budgets]"}
+_BUDGET_SPEICHER: dict = {}                # (Version, Angabe, Manifest-Stand) -> (Zeit, Ergebnis); 10 s gültig
+
+
+def _zahl_budget(v) -> int | None:
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def budget_der_version(version_dir, budget: dict | None = None) -> tuple[dict, dict]:
+    """Dreiecks-Budget je LOD-Stufe einer Version und woher es kommt: ({"lod0": 22000, "lod1": 10000, …},
+    {"lod0": "Auftrag max_dreiecke", …}). Je Stufe gilt die erste Angabe in dieser Reihenfolge:
+
+    1. ``budget`` (Angabe beim Aufruf, z. B. {"lod0": 1450}),
+    2. Manifest ``schaden.budget`` ({"lod0": …, "lod1": …}),
+    3. Manifest je Stufe: ``lod1.budget``, ``lod2.budget`` … (auch ``lod0.budget``),
+    4. Manifest ``budget``: {nah, mittel, fern} (nah = lod0, mittel = lod1, fern = letzte Stufe), Liste je Stufe
+       oder eine Zahl (lod0),
+    5. nur lod0: Auftrag ``max_dreiecke`` (der Auftrag, der die Version gebaut hat, sonst der führende des Modells),
+       dann Manifest ``parameter.export.max_dreiecke`` (Baugruppe), dann ``projekt.toml`` ``[budgets]`` des Bereichs."""
+    import time
+    vd = Path(version_dir)
+    schl = (str(vd), json.dumps(budget, sort_keys=True, default=str), _datei_stand(vd / "manifest.json"))
+    jetzt = time.monotonic()
+    if schl in _BUDGET_SPEICHER and jetzt - _BUDGET_SPEICHER[schl][0] < 10.0:
+        b, q = _BUDGET_SPEICHER[schl][1]
+        return dict(b), dict(q)
+    lods = list(lod_dateien(vd)) or ["lod0"]
+    out: dict[str, int] = {}
+    quelle: dict[str, str] = {}
+
+    def setze(lod, wert, q):
+        n = _zahl_budget(wert)
+        if n and lod not in out:
+            out[lod] = n
+            quelle[lod] = _QUELLE_TEXT[q]
+
+    for lod, v in (budget or {}).items():
+        setze(str(lod), v, "angegeben")
+    try:
+        from core.dienste import versionen
+        man = versionen.manifest_lesen(vd)
+    except (FileNotFoundError, ValueError, OSError):
+        man = {}
+    for lod, v in ((man.get("schaden") or {}).get("budget") or {}).items():
+        setze(str(lod), v, "schaden")
+    for lod in lods:
+        if isinstance(man.get(lod), dict):
+            setze(lod, man[lod].get("budget"), "manifest_lod")
+    mb = man.get("budget")
+    if isinstance(mb, dict):
+        setze("lod0", mb.get("nah"), "manifest_budget")
+        if "mittel" in mb:
+            setze("lod1", mb.get("mittel"), "manifest_budget")
+        if len(lods) > 1:
+            setze(lods[-1], mb.get("fern"), "manifest_budget")
+    elif isinstance(mb, list):
+        for i, v in enumerate(mb):
+            setze(f"lod{i}", v, "manifest_budget")
+    elif mb is not None:
+        setze("lod0", mb, "manifest_budget")
+    im_projekt = vd.parent.name == "versionen" and len(vd.parents) > 4 and vd.parents[3].name == "bereiche"
+    if "lod0" not in out and im_projekt:
+        modell, bereich, pdir = vd.parent.parent.name, vd.parents[2].name, vd.parents[4]
+        try:
+            from core.dienste import auftraege, projekte
+            if projekte.projekt_pfad(pdir.name).resolve() == pdir.resolve():
+                m = re.match(r"v(\d+)$", vd.name)
+                aid = auftraege.auftrag_der_version(pdir.name, modell, int(m.group(1)) if m else None, man)
+                a = (auftraege.verfolgen(pdir.name, aid) if aid else None) or \
+                    auftraege.fuehrender(pdir.name, bereich, modell)
+                setze("lod0", (a or {}).get("max_dreiecke"), "auftrag")
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+    setze("lod0", ((man.get("parameter") or {}).get("export") or {}).get("max_dreiecke"), "export")
+    if "lod0" not in out and im_projekt and (vd.parents[4] / "projekt.toml").is_file():
+        try:
+            import tomllib
+            with open(vd.parents[4] / "projekt.toml", "rb") as f:
+                setze("lod0", (tomllib.load(f).get("budgets") or {}).get(vd.parents[2].name), "projekt")
+        except (OSError, ValueError):
+            pass
+    if len(_BUDGET_SPEICHER) > 300:
+        _BUDGET_SPEICHER.clear()
+    _BUDGET_SPEICHER[schl] = (jetzt, (dict(out), dict(quelle)))
+    return out, quelle
+
+
+_PRUEF_SPEICHER: dict = {}                 # CH1: (Version, Budget, Dateistände) -> Ergebnis von version_pruefen
+
+
+def _datei_stand(p: Path):
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
 def version_pruefen(version_dir, budget: dict | None = None) -> dict:
     """``pruefen`` für eine Version: GLBs je Stufe, ``beilagen/zustaende.json``, Budget aus dem Manifest
-    (``schaden.budget``) bzw. ``budget``."""
+    (``schaden.budget``) bzw. ``budget``.
+
+    CH1: Das Ergebnis wird gemerkt, solange sich GLBs, ``zustaende.json``, Manifest und Budget nicht ändern – die
+    Geometrieprüfung kostete in „Entscheiden“ bei jeder Datenänderung ~40 ms je Kachel."""
+    import copy
     vd = Path(version_dir)
+    budget, quelle = budget_der_version(vd, budget)       # PW1: Budget je Stufe (Manifest, Auftrag, projekt.toml)
+    lods = lod_dateien(vd)
+    schl = (str(vd), json.dumps([budget, quelle], sort_keys=True, default=str),
+            tuple((k, str(v), _datei_stand(v)) for k, v in lods.items()),
+            _datei_stand(vd / "beilagen" / "zustaende.json"), _datei_stand(vd / "manifest.json"))
+    if schl in _PRUEF_SPEICHER:
+        return copy.deepcopy(_PRUEF_SPEICHER[schl])
+    erg = _version_pruefen(vd, budget or None, lods, quelle)
+    erg["budget"] = {"je_stufe": budget, "quelle": quelle}
+    if len(_PRUEF_SPEICHER) > 300:
+        _PRUEF_SPEICHER.clear()
+    _PRUEF_SPEICHER[schl] = copy.deepcopy(erg)
+    return erg
+
+
+def _version_pruefen(vd: Path, budget, lods, quelle: dict | None = None) -> dict:
     daten = None
     p = vd / "beilagen" / "zustaende.json"
     if p.is_file():
@@ -770,7 +898,17 @@ def version_pruefen(version_dir, budget: dict | None = None) -> dict:
             budget = (versionen.manifest_lesen(vd).get("schaden") or {}).get("budget")
         except (FileNotFoundError, ValueError):
             budget = None
-    return pruefen(lod_dateien(vd), daten, budget)
+    erg = pruefen(lods, daten, budget)
+    for p in erg.get("punkte", []):                # PW1: Quelle des Budgets im Text nennen
+        if p.get("punkt") == "Zustände: Budget" and budget and quelle:
+            teile = p["text"].split(" · ")
+            for i, t in enumerate(teile):
+                for lod, q in quelle.items():
+                    alt = f"(Budget {budget.get(lod)})"
+                    if lod in budget and (t.startswith(f"{lod}: ") or f" | {lod}: " in t) and t.endswith(alt):
+                        teile[i] = t[: -len(alt)] + f"(Budget {budget[lod]} aus {q})"
+            p["text"] = " · ".join(teile)
+    return erg
 
 
 def hat_zustaende(glb_pfad) -> bool:
@@ -788,14 +926,14 @@ def pruefpunkte(version_dir, budget_lod0: int | None = None) -> list[dict]:
     vd = Path(version_dir)
     if not (vd / "modell.glb").is_file() or not hat_zustaende(vd / "modell.glb"):
         return []
+    # PW1: Angaben der Version (Manifest je Stufe, Auftrag …) gehen vor; budget_lod0 (Prüfliste) ergänzt lod0
     budget = None
     try:
-        from core.dienste import versionen
-        budget = (versionen.manifest_lesen(vd).get("schaden") or {}).get("budget")
-    except (FileNotFoundError, ValueError):
-        pass
-    if budget is None and budget_lod0:
-        budget = {"lod0": int(budget_lod0)}
+        b, _q = budget_der_version(vd)
+        if "lod0" not in b and _zahl_budget(budget_lod0):
+            budget = {"lod0": int(budget_lod0)}
+    except Exception:  # noqa: BLE001
+        budget = {"lod0": int(budget_lod0)} if _zahl_budget(budget_lod0) else None
     try:
         return version_pruefen(vd, budget)["punkte"]
     except Exception as e:  # noqa: BLE001

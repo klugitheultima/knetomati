@@ -2,10 +2,11 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
-import { erstelleBewegung } from './bewegung.js';
+import { erstelleBewegung, findeKnoten } from './bewegung.js';
 import { erstelleZustaende } from './zustaende.js';
 import { erstellePruefstand } from './pruefstand.js';
 import { erstelleEgo } from './ego.js';
+import * as kollision from './kollision.js';
 
 // Hüllkasten nur über sichtbare Netze (Kollisionskörper zählen nicht mit)
 function sichtBox(obj) {
@@ -38,6 +39,9 @@ let modus = 'textur', markModus = false, waehlModus = false, marken = [], zielMa
 const strahl = new THREE.Raycaster();
 const originale = new Map();         // mesh -> Original-Material
 const lehm = new THREE.MeshStandardMaterial({ color: 0xb8b2a8, roughness: 0.9, metalness: 0 });
+// Glas bleibt in „ohne Farbe“ und „Draht“ durchsichtig (sonst wären die Scheiben deckende Platten)
+const lehmGlas = new THREE.MeshStandardMaterial({ color: 0xcfe6ee, roughness: 0.2, metalness: 0, transparent: true,
+  opacity: 0.35, depthWrite: false, side: THREE.DoubleSide });
 // Kollisionskörper: normal unsichtbar; „Kollision zeigen“ blendet sie als magentafarbenes Drahtgitter ein
 const kollMat = new THREE.MeshBasicMaterial({ color: 0xff2bd6, wireframe: true, transparent: true, opacity: 0.7, depthTest: true });
 let kollisionSichtbar = false;
@@ -47,7 +51,7 @@ const vergleich = { art: 'aus', teil: 0.5, namen: ['', ''] };   // art: aus | ne
 
 // Kollisionskörper (Godot-Suffixe -col/-colonly/-convcolonly, „…_Kollision“, extras.kollision_fuer)
 // sind für die Engine da, nicht zum Anschauen: ausblenden, sonst wirkt das Modell wie ein grober Klotz.
-const istKollision = o => /-(conv)?col(only)?$/i.test(o.name || '') || /_Kollision/i.test(o.name || '')
+const istKollision = o => /[-_](conv)?colonly$|-(conv)?col$/i.test(o.name || '') || /_Kollision/i.test(o.name || '')
   || !!(o.userData && o.userData.knetomati && o.userData.knetomati.kollision_fuer);
 // Knoten mit KHR_node_visibility.visible = false (z. B. getrennt schaltbare Zerstört-Fassung) bleiben verborgen und
 // zählen wie Kollisionskörper nicht zu Hüllkasten, Dreiecken und Treffern; die Kollisions-Taste blendet sie nicht ein.
@@ -76,6 +80,16 @@ function kollisionAnwenden() {
   [modell, vmodell].forEach(m => m && m.traverse(o => {
     if (o.userData.istKollision && istKollision(o)) o.visible = kollisionSichtbar;
   }));
+}
+// Glas (durchsichtige Scheiben): Material transparent bzw. Deckkraft < 1 oder Material-/Knotenname „Glass…“/„Glas…“.
+// Klicks (Markierung, Fläche wählen) und der Boden-Strahl der Ego-Kamera gehen hindurch; als Wand zählt es (siehe ego.js).
+const GLAS_NAME = /^glas/i;
+function istGlas(o) {
+  if (!o || !o.isMesh) return false;
+  const mats = [].concat(originale.get(o) || o.material || []);
+  if (mats.some(m => m && (m.transparent || m.opacity < 1 || GLAS_NAME.test(m.name || '')))) return true;
+  for (let k = o; k; k = k.parent) { if (GLAS_NAME.test(k.name || '')) return true; if (k === modell || k === vmodell) break; }
+  return false;
 }
 function vergessen(obj) { if (obj) obj.traverse(o => originale.delete(o)); }
 // Laubkarten (glTF alphaMode MASK + doubleSided + COLOR_0 mit Alpha, z. B. Blatt-/Nadelbüschel aus bausteine_baum):
@@ -129,8 +143,9 @@ function modusAnwenden() {
     if (!originale.has(o)) originale.set(o, o.material);
     const orig = originale.get(o);
     const setz = (mat) => { o.material = mat; };
-    if (modus === 'ohne_farbe') { setz(lehm); lehm.wireframe = false; }
-    else if (modus === 'draht') { setz(lehm); lehm.wireframe = true; }
+    const glas = istGlas(o);
+    if (modus === 'ohne_farbe') { setz(glas ? lehmGlas : lehm); lehm.wireframe = false; lehmGlas.wireframe = false; }
+    else if (modus === 'draht') { setz(glas ? lehmGlas : lehm); lehm.wireframe = true; lehmGlas.wireframe = true; }
     else { setz(orig); }
   }));
   if (bew) bew.rotAnwenden(originale);      // Bewegung: berührende Teile rot
@@ -205,7 +220,7 @@ const api = {
   vergleichTeilung(t) { vergleich.teil = Math.min(Math.max(+t || 0.5, 0.02), 0.98); vergleichAnzeigen(); },
   vergleichEntfernen() { if (vmodell) { szene.remove(vmodell); vergessen(vmodell); vmodell = null; } if (zust) zust.weg('b'); vergleich.art = 'aus'; vergleichAnzeigen(); groesse(); },
   vergleichInfo() { return { art: vergleich.art, teil: vergleich.teil, geladen: !!vmodell, namen: vergleich.namen }; },
-  kollisionZeigen(an) { kollisionSichtbar = !!an; kollisionAnwenden(); },
+  kollisionZeigen(an) { kollisionSichtbar = !!an; kollisionAnwenden(); if (ego) ego.uiZeigen(); },
   modus(m) { modus = m; modusAnwenden(); },
   markieren(an) { markModus = !!an; if (an) waehlModus = false; if (renderer) renderer.domElement.style.cursor = (markModus || waehlModus) ? 'crosshair' : 'grab'; },
   // „Diese Fläche = …“: Klick meldet nur den Treffpunkt (Weltkoordinaten) an Python, setzt keine Markierung
@@ -270,6 +285,12 @@ const api = {
   ansicht(name) { if (!renderer || !modell) return; zuAnsicht(name); },
   einpassen() { if (!renderer || !modell) return; einpassenAnimiert(); },
   rechteTaste(m) { if (!renderer) return; steuerung.mouseButtons.RIGHT = m === 'verschieben' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE; },
+  // für Tests: Material bzw. Sichtbarkeit (samt Vorfahren) von Knoten nach Name/Pfad
+  materialProbe(namen) { const r = {}; (namen || []).forEach(n => { const o = modell && findeKnoten(modell, n);
+    const m = o && [].concat(o.material)[0]; r[n] = m ? { name: m.name, transparent: m.transparent, opacity: m.opacity,
+      depthWrite: m.depthWrite, wireframe: !!m.wireframe } : null; }); return r; },
+  sichtProbe(pfade) { return (pfade || []).map(p => { const o = modell && findeKnoten(modell, p); if (!o) return null;
+    for (let k = o; k; k = k.parent) { if (!k.visible) return false; if (k === modell) break; } return true; }); },
   kameraRichtung() { return renderer ? kamera.position.clone().sub(steuerung.target).normalize().toArray() : null; },
 };
 // Modus „Bewegung“ (Gelenke, Clips, Skelett, Durchdringung) – eigene Datei bewegung.js
@@ -283,9 +304,12 @@ if (zust) Object.assign(api, zust.api);
 const pst = renderer ? erstellePruefstand({ holeModell: () => modell, istKollision, neuFaerben: () => modusAnwenden() }) : null;
 if (pst) Object.assign(api, pst.api);
 // Ego-Kamera (Augenhöhe 1,7 m, WASD + Maus, Esc = zurück) – eigene Datei ego.js
-const ego = renderer ? erstelleEgo({ kamera, steuerung, element: renderer.domElement, holeModell: () => modell, sende }) : null;
+const ego = renderer ? erstelleEgo({ kamera, steuerung, element: renderer.domElement, holeModell: () => modell, sende,
+  istKollision, istAusgeblendet, istGlas, kollisionZeigen: an => { kollisionSichtbar = !!an; kollisionAnwenden(); },
+  kollisionSichtbar: () => kollisionSichtbar }) : null;
 if (ego) Object.assign(api, ego.api);
 window.viewer = api;
+window.viewerKollision = kollision;            // für Tests: die reine Kollisionsrechnung (kollision.js)
 
 // ---------- Ansichtswürfel (wie in CAD-Programmen): Klick auf eine Seite = Ansicht von dort ----------
 // Projektkonvention (wie Godot): vorne = −Z, oben = +Y, rechts = +X (die rechte Seite des Modells, wenn es nach vorne schaut).
@@ -415,7 +439,7 @@ if (renderer) {
     if (x > b.breite) return;
     const nd = new THREE.Vector2((x / b.breite) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     strahl.setFromCamera(nd, kamera);
-    const t = strahl.intersectObject(modell, true).filter(h => !h.object.userData.istKollision);
+    const t = strahl.intersectObject(modell, true).filter(h => !h.object.userData.istKollision && !istGlas(h.object));
     if (!t.length) return;
     if (waehlModus) { sende('flaecheGewaehlt', JSON.stringify({ punkt: t[0].point.toArray() })); return; }
     sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),

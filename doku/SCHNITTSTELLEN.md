@@ -148,6 +148,11 @@ markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, pu
 #   Eigene Zustandsnamen im Format (z. B. aus/aktiv): der sichtbare Basisknoten ist der Grundzustand.
 # Viewer (app/ansicht3d/web): pruefstand.js schadenSetzen(z, plan) · ego.js egoStart/egoStopp/egoSetzen(pos, ziel)/
 #   egoInfo – Ego-Kamera 1,7 m, WASD/Pfeile 1,5 m/s (Umschalt ×3), Esc zurück; Python: Ansicht3D.ego(an), ego_setzen
+#   Kollision (EG1, kollision.js): Zylinder r 0,3 m / 1,8 m, Gleiten, Schwerkraft, Stufen ≤ 0,35 m, kein Boden = y 0;
+#   an Kollisionskörpern (-colonly/-convcolonly/_Kollision, nur sichtbarer Zustand), sonst an der sichtbaren Form (Glas
+#   = Wand, nie Boden). egoKollision(an) bzw. Taste C = freies Fliegen (E/Q hoch/runter), Taste K = Kollisionskörper
+#   zeigen; egoInfo.quelle koerper|sichtbar|frei, egoInfo.luecken {durch, haengen, orte}; Python: Ansicht3D.ego_kollision
+# Zustand „fensterbruch“: Knoten mit extras.knetomati.ersetzt (z. B. Glass_Broken ersetzt Glass) – pruefstand.sonder_zustaende
 # Prüfstand-Overlays: PruefstandPanel.overlay_hinzu(widget) (Abschnitt „Ansicht und Overlays“, z. B. Grundriss)
 #   „Grundriss zeigen“ (nur mit beilagen/grundriss.json): grundriss.overlay_der_version(vd) -> {linien, ok, fehler}
 #   (overlay_linien mit Prüfergebnis, Fehler rot) → Ansicht3D.grundriss_linien(linien) → viewer.grundrissLinien

@@ -377,11 +377,21 @@ class Ansicht3DSeite(QWidget):
         eh.setContentsMargins(12, 5, 8, 5)
         eh.setSpacing(10)
         self.ego_text = label("👣 <b>Begehen</b> · <b>W A S D</b> / Pfeile laufen · <b>Umschalt</b> schneller · "
-                              "<b>Maus ziehen</b> umsehen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
+                              "<b>Maus ziehen</b> umsehen · <b>C</b> Kollision ↔ Fliegen (<b>E</b>/<b>Q</b> hoch/runter) · "
+                              "<b>K</b>: Kollisionskörper zeigen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
                               "text", wort=True)
         self.ego_text.setTextFormat(Qt.RichText)
         self.ego_text.setObjectName("ego_text")
         eh.addWidget(self.ego_text, 1)
+        # EG1: Kollision im Begehen (an = an den Kollisionskörpern bzw. der sichtbaren Form abprallen, aus = frei fliegen)
+        self.s_ego_kollision = knopf("🧱 Kollision", "werkzeug", checkbar=True,
+                                     klick=lambda an: self.ansicht.ego_kollision(bool(an)),
+                                     tip=("Kollision beim Begehen", "An: Du prallst an den Kollisionskörpern des Modells ab "
+                                          "(ohne Kollisionskörper an der sichtbaren Form), mit Schwerkraft und Stufen bis 0,35 m. "
+                                          "Aus: freies Fliegen durch Wände, E/Q hoch/runter.", "", "Taste C im Bild schaltet ebenso um."))
+        self.s_ego_kollision.setObjectName("ego_kollision")
+        self.s_ego_kollision.setChecked(True)
+        eh.addWidget(self.s_ego_kollision, 0, Qt.AlignVCenter)
         self.s_dach = knopf("🏠 Dach ausblenden", "werkzeug", checkbar=True, klick=lambda an: self.ansicht.dach_ausblenden(bool(an)),
                             tip=("Dach ausblenden", "Blendet das Dach (Knoten „Roof“) aus, solange du drinnen herumläufst. "
                                  "Beim Verlassen der Ego-Kamera ist es wieder da."))
@@ -470,7 +480,7 @@ class Ansicht3DSeite(QWidget):
         self.pruefstand.wunsch_speichern.connect(lambda: (setattr(self, "_neu_ziel", "pruefstand"), self._marke_anlegen()))
         self.pruefstand.wunsch_gewaehlt.connect(self._springe)
         self.pruefstand.ego_umschalten.connect(self.ego_umschalten)
-        self.ansicht.ego_stand.connect(lambda d: self._ego_anzeigen(bool(d.get("aktiv"))))
+        self.ansicht.ego_stand.connect(self._ego_stand)
         self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefstand_stand_pruefen())
         self._ps_stand: str | None = None
         self._ps_timer = QTimer(self)                      # Stand (Zustand, Gelenke, Clip) für Wunschtext und blasse Marken
@@ -749,10 +759,26 @@ class Ansicht3DSeite(QWidget):
         if an and self._vgl_version is not None:
             self._vergleich_beenden()
         self.ansicht.ego(an)
+        if an:                                             # jedes Begehen startet mit Kollision (der Viewer ebenso)
+            self.s_ego_kollision.blockSignals(True)
+            self.s_ego_kollision.setChecked(True)
+            self.s_ego_kollision.blockSignals(False)
         self._ego_anzeigen(an)
 
     def ego_aktiv(self) -> bool:
         return self._ego
+
+    def _ego_stand(self, d: dict):
+        """Meldung des Viewers: Ego beendet (Esc, Ansichtswürfel) bzw. Taste C (Kollision/Fliegen) oder K (Kollisionskörper)."""
+        if not d.get("aktiv"):
+            self._ego_anzeigen(False)
+            return
+        if "kollision" in d and self.s_ego_kollision.isChecked() != bool(d["kollision"]):
+            self.s_ego_kollision.blockSignals(True)
+            self.s_ego_kollision.setChecked(bool(d["kollision"]))
+            self.s_ego_kollision.blockSignals(False)
+        if "kollisionZeigen" in d and self.b_kollision.isChecked() != bool(d["kollisionZeigen"]):
+            self.b_kollision.setChecked(bool(d["kollisionZeigen"]))      # Menü „Kollision zeigen“ folgt der Taste K
 
     def _ego_anzeigen(self, an: bool):
         self._ego = bool(an)
@@ -872,7 +898,7 @@ class Ansicht3DSeite(QWidget):
             self.info.setText("3D nicht verfügbar – Vorschaubild statt Modell. " + text)
 
     HILFE_EGO = ("👁 Ego-Kamera: WASD oder Pfeiltasten = laufen · Umschalt = schneller · Maus ziehen = umsehen · "
-                 "Esc = zurück zur normalen Ansicht")
+                 "C = Kollision/Fliegen · K = Kollisionskörper zeigen · Esc = zurück zur normalen Ansicht")
 
     def _hilfezeile(self):
         if getattr(self, "_ego", False) and getattr(self, "_webgl_ok", True):
@@ -1364,7 +1390,6 @@ class Ansicht3DSeite(QWidget):
             self._banner("✗ Verworfen", "bad")
         elif fertig:
             self._banner("✓ Abgenommen – fertig", "ok")
-            pr = kern.wert("projekte.lade", k.projekt, standard={}).get("projekt", {})
             ziel = entscheidung.lieferung_dir(k)
             bereit = ziel is not None and ziel.is_dir()
             ki = entscheidung.ki_absender(entscheidung.auftrag_zum_modell(k)) if bereit else ""
@@ -1377,10 +1402,9 @@ class Ansicht3DSeite(QWidget):
             if ki:
                 self.fertig_text.setText("Du musst nichts selbst speichern – die KI holt das Modell aus den Lieferungen. "
                                          "Mit der Übergabe-Notiz weiß sie gleich, was drin ist.")
-            elif pr.get("spielordner"):
-                self.fertig_text.setText("Das Paket liegt zum Abholen bereit – deine Spiel-Session holt es dort ab. Du kannst es auch selbst speichern:")
-            else:
-                self.fertig_text.setText("Dieses Projekt hat keinen Spielordner. Speichere das Modell dorthin, wo du es brauchst:")
+            else:                                     # SV1: Text aus projekte.spiel_verbindung (Ordner, Session oder keins)
+                sv = kern.wert("projekte.spiel_verbindung", k.projekt, standard={})
+                self.fertig_text.setText(sv.get("fertig_text") or "Speichere das Modell dorthin, wo du es brauchst:")
             self.b_speichern.setVisible(not ki)
             self.b_speichern_neben.setVisible(bool(ki))
             self.b_ordner.setze_text(erklaerung=(f"Öffnet den Lieferungsordner {ziel.name} im Dateimanager." if bereit

@@ -524,10 +524,15 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         assert w["kamera"]["ego"] is True and w["zustand"] == "besetzt"
         assert w["kamera"]["pos"] == pytest.approx(e["pos"], abs=1e-3)
         assert "in der Ego-Ansicht, Auge bei x 2,0 / y 1,7 / z -1,7 m" in entscheidung.wunsch_text(vd)
-        # mit Umschalt 3× so schnell ins Haus: dort steht man auf dem Sockel (0,3 m); D = rechts (−X), umsehen
+        # mit Umschalt 3× so schnell aufs Haus zu: Kollision (EG1) – die Wand hält in 0,3 m Abstand (Zylinder-Radius)
         e = _js(a3, "viewer.egoTaste('ArrowUp', true); viewer.egoTaste('ShiftLeft', true); const b = viewer.egoSchritt(0.8); "
                     "viewer.egoTaste('ArrowUp', false); viewer.egoTaste('ShiftLeft', false); JSON.stringify(b)")
-        assert e["pos"][2] == pytest.approx(1.9, abs=1e-3) and e["fuss"] == pytest.approx(0.3, abs=1e-3)
+        assert e["kollision"] and e["pos"][2] == pytest.approx(-0.3, abs=1e-3) and e["fuss"] == pytest.approx(0, abs=1e-3)
+        # freies Fliegen (wie Taste C) hinein, dann Kollision wieder an: man steht auf dem Sockel (0,3 m)
+        e = _js(a3, "viewer.egoKollision(false); viewer.egoTaste('ArrowUp', true); viewer.egoTaste('ShiftLeft', true); "
+                    "const b2 = viewer.egoSchritt(0.8); viewer.egoTaste('ArrowUp', false); viewer.egoTaste('ShiftLeft', false); "
+                    "viewer.egoKollision(true); JSON.stringify(viewer.egoSchritt(0.05))")
+        assert e["pos"][2] == pytest.approx(3.3, abs=1e-3) and e["fuss"] == pytest.approx(0.3, abs=1e-3)
         assert e["pos"][1] == pytest.approx(2.0, abs=1e-3)
         e = _js(a3, "viewer.egoTaste('KeyD', true); const c = viewer.egoSchritt(1); viewer.egoTaste('KeyD', false); "
                     "JSON.stringify(c)")

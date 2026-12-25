@@ -204,6 +204,8 @@ def _auswahl(gr: list[dict], zustand: str) -> tuple[set[int], set[int]]:
 # * ``extras.build_only`` (oder „Geruest“): nur während des Baus sichtbar.
 # * ``extras.phase_id`` (oder „Phase_<id>“): Bauphasen, nach ``phase_start`` gestaffelt → Zustände „phase_<id>“.
 # * ``extras.state_only`` (oder „Betrieb“): nur im Zustand ``extras.state`` sichtbar (z. B. „besetzt“).
+# * ``extras.knetomati.ersetzt`` (Name eines Geschwisters, z. B. „Glass_Broken“ ersetzt „Glass“): Bruch-Variante, in der
+#   Datei per KHR_node_visibility aus → Zustand „fensterbruch“ (bei Scheiben/Glas, sonst „bruch“): Original aus, Variante an.
 # Jeder Zustand bekommt einen Plan {zeigen, verbergen} mit Knotenpfaden – so schaltet der Viewer ihn um.
 
 _SONDER_NAMEN = {"zerstoert": "zerstoert", "destroyed": "zerstoert", "damage": "damage", "geruest": "geruest",
@@ -214,6 +216,9 @@ def _sonder_art(n: dict) -> str | None:
     ex = n.get("extras") if isinstance(n.get("extras"), dict) else {}
     if ex.get("zustand"):
         return None                     # unser Format (<name>_<zustand>) – das liest gruppen()
+    kn = ex.get("knetomati") if isinstance(ex.get("knetomati"), dict) else {}
+    if isinstance(kn.get("ersetzt"), str) and kn["ersetzt"].strip():
+        return "bruch"
     if ex.get("damage_only"):
         return "zerstoert"
     if ex.get("build_only"):
@@ -254,6 +259,7 @@ def sonder_zustaende(j: dict) -> list[dict]:
     A = [i for i, a in arten.items() if a == "damage"]
     G = [i for i, a in arten.items() if a == "geruest"]
     B = [i for i, a in arten.items() if a == "betrieb"]
+    X = [i for i, a in arten.items() if a == "bruch"]
 
     def _ex(i):
         e = nodes[i].get("extras")
@@ -287,6 +293,21 @@ def sonder_zustaende(j: dict) -> list[dict]:
                 if k not in eltern:
                     break
                 k = eltern[k]
+    # Bruch-Varianten: ersetzen das gleichnamige Geschwister (bzw. den Pfad), z. B. Window_01/Glass → Window_01/Glass_Broken
+    RX: set[int] = set()
+    for x in X:
+        ziel = str(((_ex(x).get("knetomati") or {}).get("ersetzt") or "")).strip()
+        nachbarn = nodes[eltern[x]].get("children", []) if x in eltern else wurzeln
+        i = next((s for s in nachbarn if s != x and str(nodes[s].get("name", "")) == ziel), None)
+        if i is None:
+            i = nach_pfad.get(ziel)
+        if i is None and len(nach_name.get(ziel.split("/")[-1], [])) == 1:
+            i = nach_name[ziel.split("/")[-1]][0]
+        if i is None:
+            fehler.append(f"„{nodes[x].get('name')}“: ersetzt nennt „{ziel}“, den Knoten gibt es nicht")
+        else:
+            RX.add(i)
+    R |= RX
     ersetzt = set(R)                    # samt ersetzter Phasen/Gerüst
     R -= set(arten)
     U = set(arten) | R
@@ -310,6 +331,13 @@ def sonder_zustaende(j: dict) -> list[dict]:
         ex = _ex(p)
         pid = str(ex.get("phase_id") or str(nodes[p].get("name", ""))[6:] or k).strip().lower().replace(" ", "_")
         out.append(plan(f"phase_{pid}", "Bau: " + str(ex.get("phase_name") or pid), (R - set(P)) | set(P[:k + 1]) | set(G)))
+    if X:
+        def _glas(i):
+            kn = _ex(i).get("knetomati") or {}
+            return "scheibe" in str(kn.get("teil", "")) or "glas" in str(nodes[i].get("name", "")).lower()
+        fenster = any(_glas(x) for x in X)
+        out.append(plan("fensterbruch" if fenster else "bruch", "Fensterbruch" if fenster else "Bruch",
+                        (set(P) | R | set(X)) - RX))
     if D:
         out.append(plan("zerstoert", "zerstört", set(D) | (set(P) - ersetzt)))   # nicht ersetzte Phasen bleiben stehen
     for e in out:

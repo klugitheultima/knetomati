@@ -33,13 +33,22 @@ canvas{display:block;width:100%;height:100%;outline:0}
 #vgl_b{border-color:#ff2bd6;box-shadow:0 0 12px #ff2bd644}
 #wisch{position:absolute;top:0;bottom:0;width:0;display:none;pointer-events:none;border-left:2px solid #ff8a2a;box-shadow:0 0 12px #ff8a2acc}
 #wisch.nebeneinander{border-left:2px solid #2d2759;box-shadow:none}
+#ego_status{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:none;max-width:80%;background:#0d0b1ee6;color:#e9e6ff;
+  border:1px solid #00f0ff;border-radius:14px 4px 14px 4px;padding:6px 14px;font-size:13px;line-height:1.45;text-align:center;pointer-events:none;box-shadow:0 0 12px #00f0ff44}
+#ego_status small{color:#a29dcf;font-size:12px}
+#ego_status.warnung{border-color:#ff8a2a;box-shadow:0 0 14px #ff8a2a77}
+#ego_status.warnung b{color:#ffb070}
+#ego_status.frei{border-color:#ff2bd6;box-shadow:0 0 12px #ff2bd655}
+#ego_luecke{position:absolute;left:14px;top:12px;display:none;background:#2a1406e6;color:#ffd9b8;border:1px solid #ff8a2a;border-radius:14px 4px 14px 4px;
+  padding:5px 12px;font-size:12px;line-height:1.4;pointer-events:none;box-shadow:0 0 12px #ff8a2a55}
+#ego_luecke b{color:#ff8a2a}
 #meldung{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#a29dcf;font-size:14px;text-align:center;padding:30px}
 </style>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 </head>
 <body>
 <div id="marken"></div><div id="wisch"></div><div id="vgl_a" class="vgl"></div><div id="vgl_b" class="vgl"></div><div id="wuerfel" data-tip="Klick auf eine Seite zeigt das Modell von dort. Ziehen dreht."></div>
-<div id="ansichtsknoepfe"><button data-a="iso" data-tip="Schräg von vorne oben">Iso</button><button data-a="einpassen" data-tip="Modell ganz ins Bild holen">Einpassen</button></div><div id="meldung"></div>
+<div id="ansichtsknoepfe"><button data-a="iso" data-tip="Schräg von vorne oben">Iso</button><button data-a="einpassen" data-tip="Modell ganz ins Bild holen">Einpassen</button></div><div id="meldung"></div><div id="ego_status"></div><div id="ego_luecke"></div>
 <script type="module" src="./viewer.js"></script>
 </body>
 </html>

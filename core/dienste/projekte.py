@@ -52,8 +52,61 @@ def lade(projekt_id: str) -> dict:
         return tomllib.load(f)
 
 
+def _abschnitt_text(name: str, werte: dict) -> list[str]:
+    return d.toml_text({name: werte}).rstrip("\n").split("\n")
+
+
+def _abschnitte_schreiben(projekt_id: str, aenderungen: dict) -> dict:
+    """Ersetzt einzelne einfache Tabellen (``[projekt]``, ``[spiel]`` …) in ``projekt.toml`` und lässt den Rest der Datei
+    wörtlich stehen – Kommentare, ``[[konventionen…]]``-Listen und Reihenfolge bleiben erhalten. ``werte`` None entfernt
+    die Tabelle. Passt das Ergebnis nicht exakt zum erwarteten Inhalt, wird die ganze Datei neu geschrieben (Inhalt bleibt)."""
+    pfad = projekt_pfad(projekt_id) / "projekt.toml"
+    alt_text = pfad.read_text(encoding="utf-8")
+    erwartet = tomllib.loads(alt_text)
+    zeilen = alt_text.split("\n")
+
+    def block(name):                          # (Kopfzeile, Ende ohne nachfolgende Leer-/Kommentarzeilen) oder None
+        kopf = next((i for i, z in enumerate(zeilen) if z.strip() == f"[{name}]"), None)
+        if kopf is None:
+            return None
+        ende = next((i for i in range(kopf + 1, len(zeilen)) if zeilen[i].lstrip().startswith("[")), len(zeilen))
+        while ende > kopf + 1 and (not zeilen[ende - 1].strip() or zeilen[ende - 1].lstrip().startswith("#")):
+            ende -= 1                         # Kommentare/Leerzeilen vor der nächsten Tabelle gehören zu jener
+        return kopf, ende
+
+    for name, werte in aenderungen.items():
+        if werte is None:
+            erwartet.pop(name, None)
+        else:
+            erwartet[name] = dict(werte)
+        neu = _abschnitt_text(name, werte) if werte is not None else []
+        b = block(name)
+        if b is not None:
+            kopf, ende = b
+            if not neu:                       # ganze Tabelle weg: die Leerzeilen danach mit entfernen
+                while ende < len(zeilen) and not zeilen[ende].strip():
+                    ende += 1
+            zeilen[kopf:ende] = neu
+        elif neu:
+            pb = block("projekt") if name != "projekt" else None
+            if pb is not None:                # neue Tabelle direkt hinter [projekt], nicht ans Dateiende
+                zeilen[pb[1]:pb[1]] = [""] + neu
+            else:
+                while zeilen and not zeilen[-1].strip():
+                    zeilen.pop()
+                zeilen += ([""] if zeilen else []) + neu
+    text = "\n".join(zeilen).rstrip("\n") + "\n"
+    try:
+        stimmt = tomllib.loads(text) == erwartet
+    except tomllib.TOMLDecodeError:
+        stimmt = False
+    d.schreiben(pfad, text if stimmt else d.toml_text(erwartet))
+    return erwartet
+
+
 def spielordner_setzen(projekt_id: str, ordner) -> dict:
-    """Verbindet das Projekt mit einem Spielordner (nur lesen) oder löst die Verbindung (``ordner`` leer/None)."""
+    """Verbindet das Projekt mit einem Spielordner (nur lesen) oder löst die Verbindung (``ordner`` leer/None).
+    Gleichbedeutend mit ``[spiel] verbindung = "ordner"``; eine Spiel-Session-Verbindung wird dabei ersetzt."""
     t = lade(projekt_id)
     pr = dict(t.get("projekt", {}))
     if ordner:
@@ -63,9 +116,87 @@ def spielordner_setzen(projekt_id: str, ordner) -> dict:
         pr["spielordner"] = str(pfad)
     else:
         pr.pop("spielordner", None)
-    t["projekt"] = pr
-    d.schreiben(projekt_pfad(projekt_id) / "projekt.toml", d.toml_text(t))
-    return t
+    aend = {"projekt": pr}
+    sp = t.get("spiel")
+    if isinstance(sp, dict) and sp.get("verbindung") not in (None, "ordner"):
+        aend["spiel"] = {**sp, "verbindung": "ordner"} if ordner else None
+    return _abschnitte_schreiben(projekt_id, aend)
+
+
+# ---------------------------------------------------------------------------------------------- Verbindung zum Spiel
+VERBINDUNGSARTEN = ("ordner", "session")
+TEXT_SESSION = "🟢 verbunden über Spiel-Session – Lieferung als ZIP-Paket"
+ERKLAERUNG_SESSION = ("Knet-O-MatI fasst den Spielordner nicht an; die Spiel-Session holt fertige Pakete aus "
+                      "‚Lieferungen‘ ab.")
+
+
+def spiel_verbindung(projekt_id: str) -> dict:
+    """Wie ist das Projekt mit seinem Spiel verbunden? Eine Quelle für alle Anzeigen (App und MCP).
+
+    ``projekt.toml``::
+
+        [spiel]
+        verbindung = "session"     # oder "ordner" (= bisheriges [projekt] spielordner)
+        name = "…"                 # Anzeigename des Spiels
+        adresse = "…"              # Adresse der Spiel-Session (z. B. für Nachrichten zwischen KI-Sitzungen)
+        lieferung = "pakete"       # Lieferung als ZIP-Paket in lieferungen/
+
+    Ergebnis: {art: "session"|"ordner"|"keine", verbunden, text, kurz, fertig_text, erklaerung, name, adresse,
+    lieferung, lieferordner, spielordner, liest_spielordner, schreibt_ins_spiel (immer False)}."""
+    t = lade(projekt_id)
+    pr = t.get("projekt", {}) or {}
+    sp = t.get("spiel", {}) if isinstance(t.get("spiel"), dict) else {}
+    art = str(sp.get("verbindung") or "").strip().lower() or ("ordner" if pr.get("spielordner") else "keine")
+    if art not in VERBINDUNGSARTEN:
+        art = "keine"
+    name = str(sp.get("name") or "").strip()
+    out = {"art": art, "verbunden": False, "name": name, "adresse": str(sp.get("adresse") or "").strip(),
+           "lieferung": str(sp.get("lieferung") or "pakete"),
+           "lieferordner": str(projekt_pfad(projekt_id) / "lieferungen"),
+           "spielordner": "", "liest_spielordner": False, "schreibt_ins_spiel": False}
+    if art == "session":
+        wer = f"Spiel-Session „{name}“" if name else "Spiel-Session"
+        out.update(verbunden=True, text=TEXT_SESSION, kurz=wer, erklaerung=ERKLAERUNG_SESSION,
+                   fertig_text=(f"Wird als Paket für die {wer} bereitgestellt – sie holt es aus den Lieferungen ab. "
+                                "Du kannst es zusätzlich selbst speichern:"))
+        return out
+    ordner = str(pr.get("spielordner") or "")
+    if art == "ordner" and ordner:
+        da = Path(ordner).is_dir()
+        out.update(verbunden=True, spielordner=ordner, liest_spielordner=da, kurz="Spielordner",
+                   text=("🟢 verbunden über Spielordner (nur lesen) – Lieferung über „lieferungen“" if da
+                         else "🟡 Spielordner verbunden, aber gerade nicht erreichbar"),
+                   erklaerung=("Knet-O-MatI liest im Spielordner nur mit (zum Übernehmen von Bestand) und schreibt nie "
+                               "hinein. Fertige Modelle liegen in ‚Lieferungen‘ bereit."),
+                   fertig_text="Das Paket liegt zum Abholen bereit – dein Spiel holt es dort ab. Du kannst es auch selbst speichern:")
+        return out
+    out.update(art="keine", kurz="", text="⚪ kein Spiel verbunden – Modelle lassen sich einzeln speichern",
+               erklaerung=("Du brauchst keins: Modelle lassen sich auch einzeln speichern. Verbinde einen Spielordner, wenn du "
+                           "vorhandene Modelle übernehmen willst – oder eine Spiel-Session, die fertige Pakete abholt."),
+               fertig_text="Dieses Projekt ist mit keinem Spiel verbunden. Speichere das Modell dorthin, wo du es brauchst:")
+    return out
+
+
+def spiel_verbindung_setzen(projekt_id: str, art: str | None, name: str = "", adresse: str = "",
+                            ordner=None) -> dict:
+    """Verbindung zum Spiel setzen: ``art`` "session" (Name, Adresse; Lieferung als Paket), "ordner" (wie
+    ``spielordner_setzen``) oder None/"keine" (Verbindung lösen). Gibt ``spiel_verbindung`` zurück."""
+    art = (art or "keine").strip().lower()
+    if art == "ordner":
+        spielordner_setzen(projekt_id, ordner)
+    elif art == "session":
+        sp = dict(lade(projekt_id).get("spiel", {}) or {})
+        sp.update(verbindung="session", name=str(name or "").strip(), adresse=str(adresse or "").strip(),
+                  lieferung=sp.get("lieferung") or "pakete")
+        _abschnitte_schreiben(projekt_id, {"spiel": sp})
+    elif art == "keine":
+        t = lade(projekt_id)
+        pr = dict(t.get("projekt", {}))
+        pr.pop("spielordner", None)
+        _abschnitte_schreiben(projekt_id, {"projekt": pr, "spiel": None})
+    else:
+        raise ValueError(f"Unbekannte Verbindungsart: {art} (erlaubt: ordner, session, keine)")
+    return spiel_verbindung(projekt_id)
 
 
 def budget(projekt_id: str, bereich_id: str):

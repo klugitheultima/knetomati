@@ -161,12 +161,17 @@ class ProjektAnsicht(QWidget):
         pd = kern.projekt_dir(k.projekt) if k.projekt else None
         prof = kern.wert("projekte.lade", k.projekt, standard={}) if k.projekt else {}
         pr, ein = prof.get("projekt", {}), prof.get("einheiten", {})
-        spiel = pr.get("spielordner") or ""
+        sv = kern.wert("projekte.spiel_verbindung", k.projekt, standard={}) if k.projekt else {}
+        self._sv = sv
+        spiel = sv.get("spielordner", "") if sv.get("art") == "ordner" else ""
         self.titel.setText(f"Projekt & Dateien – {k.projekt_name()}" if k.projekt else "Projekt & Dateien")
         self.b_dateimanager.setEnabled(bool(pd))
         if not k.projekt:
             self.einleitung.setText("Hier verbindest du Knet-O-MatI mit deinem Spielprojekt und siehst, wo deine Dateien liegen. "
                                     "Noch gibt es kein Projekt: Lege unten rechts eins an oder zieh in der Werkstatt ein Bild hinein.")
+        elif sv.get("art") == "session":
+            self.einleitung.setText("Hier verbindest du Knet-O-MatI mit deinem Spielprojekt. Dieses Projekt ist mit der "
+                                    f"{sv.get('kurz', 'Spiel-Session')} verbunden. " + sv.get("erklaerung", ""))
         elif spiel:
             self.einleitung.setText("Hier verbindest du Knet-O-MatI mit deinem Spielprojekt. Das Programm liest in deinem Spielordner nur mit "
                                     "(zum Übernehmen von Bestand) und schreibt nie hinein. Fertige, abgenommene Modelle legt es im Ordner "
@@ -176,12 +181,12 @@ class ProjektAnsicht(QWidget):
                                     "das ist völlig in Ordnung, z. B. bei Schnelltests. Fertige Modelle speicherst du dann direkt in der "
                                     "3D-Ansicht (Ergebnis ansehen & entscheiden → „Modell speichern unter …“).")
         self._baum_fuellen(pd)
-        self._verbindung_zeigen(k.projekt, pr, ein, spiel)
+        self._verbindung_zeigen(k.projekt, pr, ein, spiel, sv)
         self.ziel_bereich.clear()
         self.ziel_bereich.addItem("Bestand")
         for b in k.baum().get("bereiche", []):
             self.ziel_bereich.addItem(b["name"], b["id"])
-        self.bestand_karte.setVisible(bool(spiel))
+        self.bestand_karte.setVisible(bool(spiel))           # nur bei Spielordner; eine Spiel-Session liest nie dort
         self.bestand_laden()
         self.pakete.neu()
 
@@ -215,28 +220,107 @@ class ProjektAnsicht(QWidget):
             if top.child(i).text(0).endswith(("eingang", "lieferungen", "bereiche")):
                 top.child(i).setExpanded(True)
 
-    def _verbindung_zeigen(self, projekt, pr, ein, spiel):
+    def _verbindung_zeigen(self, projekt, pr, ein, spiel, sv=None):
+        """Eine Karte „Verbindung zum Spiel“: Status (aus projekte.spiel_verbindung), Auswahl Spielordner / Spiel-Session."""
         leeren(self.verbindung)
+        self.art_wahl = self.s_name = self.s_adresse = self.verbindung_status = None
         if not projekt:
             return
-        if not spiel:
-            self.verbindung.addWidget(Hinweiskarte(
-                "🔌", "Kein Spielprojekt verbunden",
-                "Du brauchst keins: Modelle lassen sich auch einzeln speichern. Verbinde einen Spielordner, wenn du vorhandene "
-                "Modelle aus deinem Spiel übernehmen willst.", "Spielordner wählen …", self._spielordner_waehlen))
-            return
+        sv = sv or {}
+        art = sv.get("art", "keine")
         v = karte()
-        v.layout().addWidget(h2("Verbunden mit deinem Spielprojekt"))
-        for a, b, rolle in (("Spielordner (nur lesen)", spiel, None),
-                            ("Engine / Einheiten", f"{pr.get('engine', '–')} · {ein.get('laenge', 'm')} · {ein.get('oben', '+Y')} oben", None),
-                            ("Schreibt ins Spiel?", "nie – nur bereitstellen ✓", "ok")):
-            val = label(str(b), rolle, wort=True)
-            val.setAlignment(Qt.AlignRight)
-            v.layout().addWidget(zeile(label(a, "dim"), "|", val))
-        v.layout().addWidget(zeile(knopf("✎ Anderen Ordner wählen …", klick=self._spielordner_waehlen),
-                                   knopf("🔍 Neu einlesen", klick=self.bestand_laden),
-                                   knopf("Verbindung lösen", "gefahr", self._spielordner_loesen), "|"))
+        v.titel = h2("Verbunden mit deinem Spielprojekt" if sv.get("verbunden") else "Kein Spielprojekt verbunden")
+        v.layout().addWidget(v.titel)
+        self.verbindung_status = label(sv.get("text", ""), "ok" if sv.get("verbunden") else "dim", wort=True)
+        v.layout().addWidget(self.verbindung_status)
+        self.art_wahl = QComboBox()
+        self.art_wahl.addItem("Spielordner", "ordner")
+        self.art_wahl.addItem("Spiel-Session (Lieferung als Paket)", "session")
+        self.art_wahl.setCurrentIndex(1 if art == "session" else 0)
+        v.layout().addWidget(zeile(label("Verbindungsart", "dim"), self.art_wahl, "|"))
+
+        # --- Spielordner (bisheriger Weg, nur lesen)
+        ow = QWidget()
+        ol = QVBoxLayout(ow)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(6)
+        if spiel:
+            for a, b, rolle in (("Spielordner (nur lesen)", spiel, None),
+                                ("Engine / Einheiten", f"{pr.get('engine', '–')} · {ein.get('laenge', 'm')} · {ein.get('oben', '+Y')} oben", None),
+                                ("Schreibt ins Spiel?", "nie – nur bereitstellen ✓", "ok")):
+                val = label(str(b), rolle, wort=True)
+                val.setAlignment(Qt.AlignRight)
+                ol.addWidget(zeile(label(a, "dim"), "|", val))
+            ol.addWidget(zeile(knopf("✎ Anderen Ordner wählen …", klick=self._spielordner_waehlen),
+                               knopf("🔍 Neu einlesen", klick=self.bestand_laden),
+                               knopf("Verbindung lösen", "gefahr", self._spielordner_loesen), "|"))
+        else:
+            ol.addWidget(label("Knet-O-MatI liest im Spielordner nur mit (zum Übernehmen vorhandener Modelle) und schreibt nie "
+                               "hinein. " + ("" if art == "session" else sv.get("erklaerung", "")), "klein", wort=True))
+            ol.addWidget(zeile(knopf("Spielordner wählen …", "primaer", self._spielordner_waehlen), "|"))
+
+        # --- Spiel-Session (Lieferung als ZIP-Paket)
+        sw = QWidget()
+        sl = QVBoxLayout(sw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(6)
+        sl.addWidget(label("Eine eigene KI-Session des Spiels holt fertige Modelle ab. Knet-O-MatI fasst den Spielordner nicht an; "
+                           "die Spiel-Session holt fertige Pakete aus ‚Lieferungen‘ ab und meldet sich per Nachricht.",
+                           "klein", wort=True))
+        self.s_name = QLineEdit(sv.get("name", "") if art == "session" else "")
+        self.s_name.setPlaceholderText("Name des Spiels")
+        self.s_adresse = QLineEdit(sv.get("adresse", "") if art == "session" else "")
+        self.s_adresse.setPlaceholderText("Adresse der Spiel-Session (für Nachrichten zwischen den KI-Sitzungen)")
+        sl.addWidget(zeile(label("Name", "dim"), self.s_name))
+        sl.addWidget(zeile(label("Adresse", "dim"), self.s_adresse))
+        lief = label("lieferungen/ im Projektordner – ZIP-Paket mit paket.json", "ok" if art == "session" else None, wort=True)
+        lief.setAlignment(Qt.AlignRight)
+        sl.addWidget(zeile(label("Lieferung", "dim"), "|", lief))
+        self.b_lieferordner = knopf("📂 Lieferordner öffnen", klick=self._lieferordner)
+        knoepfe = [knopf("✓ Session-Verbindung speichern" if art != "session" else "✓ Änderungen speichern", "primaer",
+                         self._session_speichern), self.b_lieferordner]
+        if art == "session":
+            knoepfe.append(knopf("Verbindung lösen", "gefahr", self._verbindung_loesen))
+        sl.addWidget(zeile(*knoepfe, "|"))
+
+        def umschalten(_=None):
+            s = self.art_wahl.currentData() == "session"
+            sw.setVisible(s)
+            ow.setVisible(not s)
+        self.art_wahl.currentIndexChanged.connect(umschalten)
+        v.layout().addWidget(ow)
+        v.layout().addWidget(sw)
+        umschalten()
         self.verbindung.addWidget(v)
+
+    # ---------- Spiel-Session ----------
+    def _session_speichern(self) -> bool:
+        k = self.kontext
+        if not k.projekt or self.s_name is None:
+            return False
+        ok, w = kern.rufe("projekte.spiel_verbindung_setzen", k.projekt, "session",
+                          self.s_name.text().strip(), self.s_adresse.text().strip())
+        if not ok:
+            k.meldung.emit("Verbindung nicht gespeichert: " + str(w))
+            return False
+        k.meldung.emit("Mit der Spiel-Session verbunden – Lieferung als ZIP-Paket.")
+        k.aktualisieren()
+        return True
+
+    def _verbindung_loesen(self) -> bool:
+        k = self.kontext
+        if not k.projekt:
+            return False
+        ok, w = kern.rufe("projekte.spiel_verbindung_setzen", k.projekt, "keine")
+        k.meldung.emit("Verbindung zum Spiel gelöst." if ok else "Nicht gelöst: " + str(w))
+        k.aktualisieren()
+        return bool(ok)
+
+    def _lieferordner(self):
+        pd = kern.projekt_dir(self.kontext.projekt) if self.kontext.projekt else None
+        if pd:
+            (pd / "lieferungen").mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pd / "lieferungen")))
 
     # ---------- Spielordner ----------
     def _spielordner_waehlen(self):
@@ -275,11 +359,10 @@ class ProjektAnsicht(QWidget):
         ok, liste = kern.rufe("bestand.scannen", k.projekt)
         liste = liste if ok else []
         self._bestand = liste
-        pr = kern.wert("projekte.lade", k.projekt, standard={}).get("projekt", {})
+        wurzel = kern.wert("projekte.spiel_verbindung", k.projekt, standard={}).get("spielordner", "")
         self.bestand_titel.setText(f"Bestand aus dem Spiel übernehmen · {len(liste)} GLB gefunden")
         self.bestand_status.setText("")
         self.tab.setRowCount(len(liste))
-        wurzel = pr.get("spielordner", "")
         for i, e in enumerate(liste):
             c = QCheckBox()
             self.tab.setCellWidget(i, 0, c)

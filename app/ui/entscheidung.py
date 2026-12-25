@@ -8,6 +8,7 @@ Abnehmen geht nur hier in der Oberfläche (nie per KI/MCP).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
@@ -77,27 +78,53 @@ def ist_zustandsbild(pfad) -> bool:
     return n.startswith("zustand_") or "__" in n
 
 
+_UEBERSICHT: dict = {}                     # CH1: (Projekt, mit_verworfen) -> (Schlüssel aus Dateiständen, Ergebnis)
+
+
+def _stand(p: Path):
+    try:
+        st = os.stat(p)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
 def versionen_uebersicht(kontext, mit_verworfen=False) -> list[dict]:
-    """Je Modell die neueste Version mit Stand: [{bereich, bereich_name, modell, name, version, status, vorschau, quelle, modell_status}]."""
-    out = []
+    """Je Modell die neueste Version mit Stand: [{bereich, bereich_name, modell, name, version, status, vorschau, quelle, modell_status}].
+
+    CH1: wird gemerkt. Der Schlüssel besteht aus dem Projektbaum und den Ständen (Zeit, Größe, inode) von Manifest,
+    Vorschau-Ordner, GLB, Modell-/Quellordner und Zustands-Cache – das kostet nur ``stat``-Aufrufe statt Manifeste
+    lesen und Ordner durchsuchen (vorher ~60 ms je Aufruf, mehrmals je Datenänderung)."""
     if not kontext.projekt:
-        return out
+        return []
+    ziele = []
     for b in kontext.baum().get("bereiche", []):
         for m in b.get("modelle", []):
             vs = m.get("versionen") or []
             if not vs or (m.get("status") == "verworfen" and not mit_verworfen):
                 continue
             ok, md = kern.rufe("projekte.modell_pfad", kontext.projekt, b["id"], m["id"])
-            if not ok:
-                continue
-            vd = md / "versionen" / f"v{vs[-1]}"
-            man = kern.wert("versionen.manifest_lesen", vd, standard={})
-            vorschau = bilder_der_version(vd)
-            zb = kern.wert("zustaende.vorschau_bilder", vd, standard=[]) or []
-            out.append({"bereich": b["id"], "bereich_name": b["name"], "modell": m["id"], "name": m["name"],
-                        "version": vs[-1], "status": man.get("status", ""), "vorschau": vorschau[0] if vorschau else None, "vorschauen": vorschau,
-                        "zustand_bild": zb[0] if zb else None,
-                        "quelle": quellbild(md, man), "modell_status": m.get("status", "")})
+            if ok:
+                ziele.append((b, m, vs, md))
+    zcache = kern.wert("zustaende.cache_dir", standard=None)
+    schl = (tuple((b["id"], b.get("name"), m["id"], m.get("name"), m.get("status"), vs[-1], str(md), _stand(md),
+                   _stand(md / "quellen"), *(_stand(md / "versionen" / f"v{vs[-1]}" / x)
+                                             for x in ("", "manifest.json", "vorschau", "modell.glb")))
+                  for b, m, vs, md in ziele), _stand(zcache) if zcache else None)
+    alt = _UEBERSICHT.get((kontext.projekt, mit_verworfen))
+    if alt and alt[0] == schl:
+        return [dict(v, vorschauen=list(v["vorschauen"])) for v in alt[1]]
+    out = []
+    for b, m, vs, md in ziele:
+        vd = md / "versionen" / f"v{vs[-1]}"
+        man = kern.wert("versionen.manifest_lesen", vd, standard={})
+        vorschau = bilder_der_version(vd)
+        zb = kern.wert("zustaende.vorschau_bilder", vd, standard=[]) or []
+        out.append({"bereich": b["id"], "bereich_name": b["name"], "modell": m["id"], "name": m["name"],
+                    "version": vs[-1], "status": man.get("status", ""), "vorschau": vorschau[0] if vorschau else None, "vorschauen": vorschau,
+                    "zustand_bild": zb[0] if zb else None,
+                    "quelle": quellbild(md, man), "modell_status": m.get("status", "")})
+    _UEBERSICHT[(kontext.projekt, mit_verworfen)] = (schl, [dict(v, vorschauen=list(v["vorschauen"])) for v in out])
     return out
 
 

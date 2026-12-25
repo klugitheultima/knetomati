@@ -11,10 +11,25 @@ Format 1 (mit dem Spiel abgestimmt, planung/technik/grundriss.md)::
                                     "breite": 1.4, "hoehe": 2.2, "bruestung": 0.0, "knoten": "Door_Hinge"}],
                     "raeume": [{"name": "Raum_1", "polygon": [[x, z], …], "begehbar": true}],
                     "treppen": [{"von": [x, y, z], "nach": [x, y, z], "breite": 1.0}]}],
-     "dach": {"knoten": "Roof", "ausblendbar": false}}
+     "dach": {"knoten": "Roof", "ausblendbar": false},
+     "buehne": [{"id": "Podest_1", "boden_y": 6.8, "polygon": [[x, z], …], "knoten": "Body/Tank"}],
+     "ladders": [{"id": "Ladder_01", "units": ["commander"], "leiter_xz": [x, z],
+                  "marker": {"bottom": "Ladder_01_Bottom", "top": "Ladder_01_Top"},
+                  "stops": [{"pos": [x, z], "height_m": 0.0, "perch": ""},
+                            {"pos": [x, z], "height_m": 6.8, "perch": "Perch_01"}]}],
+     "perches": [{"id": "Perch_01", "pos": [x, z], "height_m": 6.8, "access": "leiter", "places": 1,
+                  "ladder": "Ladder_01", "buehne": "Podest_1", "marker": "Perch_01"}],
+     "marker": {"Pipe_Port_01": {"pos": [x, z], "height_m": 1.2}}}
 
 Lokale Modellmeter (Y oben), Wandindizes ab 0 je Geschoss, ``boden_y`` absolut, ``bruestung`` relativ zum
 Geschossboden, ``mitte`` auf der Wandachse, Polygone ohne doppelten Schlusspunkt, Knotenpfade relativ zur Wurzel.
+
+Fenster mit festen, schaltbaren Scheiben nennen ihre Knoten in ``knoten_fenster`` (Rahmen), ``knoten_glas`` (Scheibe)
+und ``knoten_bruch`` (zerbrochene Scheibe, im Grundzustand verborgen). Das sind keine beweglichen Öffnungen; ``knoten``
+bleibt für Türen, Tore und Klappen mit Clip oder Gelenk. Offene Anlagen ohne Dach: ``"dach": null``.
+Begehbares außerhalb der Geschosse (optional): ``buehne`` (Liste; ein einzelnes Objekt wird zur Liste, Schlüssel ``id``
+oder ``name``), ``ladders`` (``stops`` von unten nach oben, Fuß ohne Perch, ``art`` leiter|treppe), ``perches`` (eindeutige
+``id``) und ``marker`` (Name → {pos, height_m} oder Liste von Namen; die Knoten müssen im GLB stehen).
 """
 from __future__ import annotations
 
@@ -41,9 +56,18 @@ WAND_ANTEIL = 0.8                        # Anteil der Wandproben mit Geometrie
 RAUM_ANTEIL = 0.9                        # Anteil der Raumproben mit Boden
 HOEHE_ANTEIL = 0.8                       # Anteil der Raumproben mit voller lichter Höhe
 PERSON = (0.5, 2.0)                      # m: Kastenprobe in der Raummitte (Breite = Tiefe, Höhe)
+STAND = (0.4, 1.7)                       # m: Person auf einem Halt/Standplatz (Breite = Tiefe, Höhe)
+BUEHNE_ANTEIL = 0.8                      # Anteil der Bühnenproben mit Boden auf boden_y
+TOL_MARKER = 0.10                        # m: Marker höchstens so weit neben der angegebenen Lage
+LEITER_ABSTAND = 0.45                    # m: Fuß (Standpunkt) vor den Sprossen, wenn leiter_xz fehlt
+STEIGRAUM = (0.06, 0.52, 0.17)           # m: Körper vor den Sprossen (von, bis vor der Leiter; halbe Breite)
+STEIGRAUM_UNTEN = 0.6                    # m über dem Fuß: darunter stehen die Füße (Sockel/Fundament erlaubt)
+FENSTER_FELDER = ("knoten_fenster", "knoten_glas", "knoten_bruch")
+FENSTER_ALT = {"fenster_knoten": "knoten_fenster", "glas": "knoten_glas", "glas_bruch": "knoten_bruch"}
 
 FARBEN = {"wand": "#3a3f47", "tuer": "#e8862a", "tor": "#c03fd0", "fenster": "#2fb4e0", "durchgang": "#3fb950",
-          "raum": "#d9e4f0", "treppe": "#8a63d2", "fehler": "#e0303a", "text": "#1d2228"}
+          "raum": "#d9e4f0", "treppe": "#8a63d2", "fehler": "#e0303a", "text": "#1d2228",
+          "buehne": "#d4a017", "leiter": "#f0f0f0", "perch": "#ff5fa2", "marker": "#00d0c0"}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -61,6 +85,83 @@ def lesen(quelle) -> dict:
             p = p / "beilagen" / DATEI
         return json.loads(p.read_text(encoding="utf-8"))
     raise ValueError("Grundriss: dict, JSON-Text oder Pfad erwartet")
+
+
+def normalisieren(daten: dict) -> dict:
+    """Einheitliche Form (Kopie): ``buehne`` als Liste (ein einzelnes Objekt wird zur Liste), Fenster-Felder der
+    älteren Schreibweise (``fenster_knoten``, ``glas``, ``glas_bruch``) als ``knoten_fenster``/``knoten_glas``/
+    ``knoten_bruch``. Alles andere bleibt, wie es ist."""
+    if not isinstance(daten, dict):
+        return daten
+    out = dict(daten)
+    if isinstance(out.get("buehne"), dict):
+        out["buehne"] = [out["buehne"]]
+    gs = out.get("geschosse")
+    if isinstance(gs, list):
+        neu_gs = []
+        for g in gs:
+            if isinstance(g, dict) and isinstance(g.get("oeffnungen"), list):
+                g = dict(g)
+                oe = []
+                for o in g["oeffnungen"]:
+                    if isinstance(o, dict) and any(k in o for k in FENSTER_ALT):
+                        o = dict(o)
+                        for alt, neu in FENSTER_ALT.items():
+                            if alt in o and neu not in o:
+                                o[neu] = o.pop(alt)
+                    oe.append(o)
+                g["oeffnungen"] = oe
+            neu_gs.append(g)
+        out["geschosse"] = neu_gs
+    return out
+
+
+def _schluessel(e: dict) -> str | None:
+    """Kennung einer Bühne/Leiter/Perch: ``id``, sonst ``name``."""
+    for k in ("id", "name"):
+        if isinstance(e.get(k), str) and e[k].strip():
+            return e[k].strip()
+    return None
+
+
+def _ist_pfad(v) -> bool:
+    return isinstance(v, str) and bool(v.strip("/"))
+
+
+def marker_namen(daten: dict) -> list[tuple[str, str, dict | None]]:
+    """Alle Marker, die der Grundriss nennt: [(Name, wo, Soll-Lage {pos, height_m} oder None)]."""
+    out = []
+    for L in daten.get("ladders") or []:
+        if not isinstance(L, dict):
+            continue
+        st = [s for s in L.get("stops") or [] if isinstance(s, dict)]
+        mk = L.get("marker")
+        if isinstance(mk, str):
+            mk = {"top": mk}
+        if isinstance(mk, dict):
+            for k, v in mk.items():
+                ziele = v if isinstance(v, list) else [v]
+                for ni, n in enumerate(ziele):
+                    if not isinstance(n, str) or not n:
+                        continue
+                    soll = None
+                    if k == "bottom" and st:
+                        soll = st[0]
+                    elif k == "top" and st:
+                        soll = st[-1]
+                    elif k == "stops" and isinstance(v, list) and len(v) == len(st) - 2:
+                        soll = st[ni + 1]
+                    out.append((n, f"Leiter {_schluessel(L)} ({k})", soll))
+    for pe in daten.get("perches") or []:
+        if isinstance(pe, dict) and isinstance(pe.get("marker"), str) and pe["marker"]:
+            out.append((pe["marker"], f"Perch {_schluessel(pe)}", pe))
+    mk = daten.get("marker")
+    if isinstance(mk, dict):
+        for n, v in mk.items():
+            out.append((n, "marker", v if isinstance(v, dict) and "pos" in v else None))
+    elif isinstance(mk, list):
+        out += [(n, "marker", None) for n in mk if isinstance(n, str)]
+    return out
 
 
 def _zahl(v) -> bool:
@@ -148,6 +249,11 @@ def schema_pruefen(daten: dict) -> dict:
                 ok_mass = False
             if "knoten" in o and (not isinstance(o["knoten"], str) or not o["knoten"].strip("/")):
                 fehler.append(f"{ow}: knoten muss ein Knotenpfad sein")
+            for k in FENSTER_FELDER:
+                if k in o and not _ist_pfad(o[k]):
+                    fehler.append(f"{ow}: {k} muss ein Knotenpfad sein")
+            if any(k in o for k in FENSTER_FELDER) and o.get("art") != "fenster":
+                hinweise.append(f"{ow}: {', '.join(k for k in FENSTER_FELDER if k in o)} nur bei Fenstern üblich")
             if not ok_mass:
                 continue
             if hoehe is not None and o.get("bruestung", 0.0) + o["hoehe"] > hoehe + 1e-6:
@@ -204,12 +310,168 @@ def schema_pruefen(daten: dict) -> dict:
                 fehler.append(f"Geschoss {gi}, Treppe {ti}: kein Geschosswechsel (beide Enden auf demselben Boden)")
     if len(set(round(b, 4) for b in boeden)) != len(boeden):
         fehler.append("zwei Geschosse haben denselben boden_y")
-    dach = daten.get("dach")
-    if not isinstance(dach, dict) or not isinstance(dach.get("knoten"), str) or not dach["knoten"].strip("/"):
-        fehler.append("dach.knoten fehlt (z. B. \"Roof\")")
+    dach = daten.get("dach", ...)
+    if dach is None:
+        pass                                    # offene Anlage ohne Dach
+    elif not isinstance(dach, dict) or not isinstance(dach.get("knoten"), str) or not dach["knoten"].strip("/"):
+        fehler.append("dach.knoten fehlt (z. B. \"Roof\"; offene Anlage ohne Dach: \"dach\": null)")
     elif dach.get("ausblendbar", False) is not False:
         fehler.append("dach.ausblendbar muss false sein (das Dach bleibt immer sichtbar)")
+    _begehbar_schema(daten, fehler, hinweise)
     return {"ok": False if fehler else (None if hinweise else True), "fehler": fehler, "hinweise": hinweise}
+
+
+def _liste(daten: dict, k: str, fehler: list[str]) -> list:
+    v = daten.get(k)
+    if v is None:
+        return []
+    if k == "buehne" and isinstance(v, dict):
+        return [v]
+    if not isinstance(v, list):
+        fehler.append(f"{k} muss eine Liste sein")
+        return []
+    return v
+
+
+def _begehbar_schema(daten: dict, fehler: list[str], hinweise: list[str]) -> None:
+    """Schema für ``buehne``, ``ladders``, ``perches`` und ``marker`` (siehe Moduldoku)."""
+    for gi, g in enumerate(daten.get("geschosse") or []):
+        for oi, o in enumerate((g.get("oeffnungen") or []) if isinstance(g, dict) else []):
+            alt = [k for k in FENSTER_ALT if isinstance(o, dict) and k in o]
+            if alt:
+                hinweise.append(f"Geschoss {gi}, Öffnung {oi}: {', '.join(alt)} heißen jetzt "
+                                f"{', '.join(FENSTER_ALT[k] for k in alt)}")
+    buehnen = _liste(daten, "buehne", fehler)
+    ladders = _liste(daten, "ladders", fehler)
+    perches = _liste(daten, "perches", fehler)
+    b_ids: set[str] = set()
+    for i, b in enumerate(buehnen):
+        wo = f"Bühne {i}"
+        if not isinstance(b, dict):
+            fehler.append(f"{wo}: kein Objekt")
+            continue
+        k = _schluessel(b)
+        if k is None:
+            fehler.append(f"{wo}: id (oder name) fehlt")
+        elif k in b_ids:
+            fehler.append(f"{wo}: id „{k}“ doppelt")
+        else:
+            b_ids.add(k)
+            wo = f"Bühne „{k}“"
+        if not _zahl(b.get("boden_y")):
+            fehler.append(f"{wo}: boden_y fehlt oder ist keine Zahl")
+        poly = b.get("polygon")
+        if not isinstance(poly, list) or len(poly) < 3 or not all(_vek(p, 2) for p in poly):
+            fehler.append(f"{wo}: polygon braucht mindestens 3 Punkte [x, z]")
+        elif abs(_flaeche(np.asarray(poly, float))) < 1e-6:
+            fehler.append(f"{wo}: polygon hat keine Fläche")
+        if "knoten" in b and not _ist_pfad(b["knoten"]):
+            fehler.append(f"{wo}: knoten muss ein Knotenpfad sein")
+        if "tiefe_m" in b and (not _zahl(b["tiefe_m"]) or b["tiefe_m"] <= 0):
+            fehler.append(f"{wo}: tiefe_m muss > 0 sein")
+    p_ids: dict[str, dict] = {}
+    for i, pe in enumerate(perches):
+        wo = f"Perch {i}"
+        if not isinstance(pe, dict):
+            fehler.append(f"{wo}: kein Objekt")
+            continue
+        k = _schluessel(pe)
+        if k is None:
+            fehler.append(f"{wo}: id fehlt")
+        elif k in p_ids:
+            fehler.append(f"{wo}: id „{k}“ doppelt (Perch-IDs müssen eindeutig sein)")
+        else:
+            p_ids[k] = pe
+            wo = f"Perch „{k}“"
+        if not _vek(pe.get("pos"), 2):
+            fehler.append(f"{wo}: pos muss [x, z] sein")
+        if not _zahl(pe.get("height_m")):
+            fehler.append(f"{wo}: height_m fehlt oder ist keine Zahl")
+        if "places" in pe and (not isinstance(pe["places"], int) or isinstance(pe["places"], bool) or pe["places"] < 1):
+            fehler.append(f"{wo}: places muss eine ganze Zahl ≥ 1 sein")
+        if pe.get("buehne") not in (None, "") and pe["buehne"] not in b_ids:
+            fehler.append(f"{wo}: Bühne „{pe['buehne']}“ gibt es nicht")
+        if "marker" in pe and not isinstance(pe["marker"], str):
+            fehler.append(f"{wo}: marker muss ein Knotenname sein")
+    l_ids: dict[str, dict] = {}
+    benutzt: dict[str, str] = {}
+    for i, L in enumerate(ladders):
+        wo = f"Leiter {i}"
+        if not isinstance(L, dict):
+            fehler.append(f"{wo}: kein Objekt")
+            continue
+        k = _schluessel(L)
+        if k is None:
+            fehler.append(f"{wo}: id fehlt")
+        elif k in l_ids:
+            fehler.append(f"{wo}: id „{k}“ doppelt")
+        else:
+            l_ids[k] = L
+            wo = f"Leiter „{k}“"
+        if L.get("art", "leiter") not in ("leiter", "treppe"):
+            fehler.append(f"{wo}: art muss leiter|treppe sein (ist {L.get('art')!r})")
+        if "leiter_xz" in L and not _vek(L["leiter_xz"], 2):
+            fehler.append(f"{wo}: leiter_xz muss [x, z] sein")
+        if "knoten" in L and not _ist_pfad(L["knoten"]):
+            fehler.append(f"{wo}: knoten muss ein Knotenpfad sein")
+        if "units" in L and (not isinstance(L["units"], list) or not all(isinstance(u, str) for u in L["units"])):
+            fehler.append(f"{wo}: units muss eine Liste von Namen sein")
+        mk = L.get("marker")
+        if mk is not None and not isinstance(mk, (str, dict)):
+            fehler.append(f"{wo}: marker muss ein Objekt {{bottom, top}} sein")
+        stops = L.get("stops")
+        if not isinstance(stops, list) or len(stops) < 2:
+            fehler.append(f"{wo}: stops braucht mindestens Fuß und einen Halt")
+            continue
+        hoehen = []
+        for si, st in enumerate(stops):
+            sw = f"{wo}, Stop {si}"
+            if not isinstance(st, dict) or not _vek(st.get("pos"), 2) or not _zahl(st.get("height_m")):
+                fehler.append(f"{sw}: pos [x, z] und height_m nötig")
+                continue
+            hoehen.append(float(st["height_m"]))
+            pe = st.get("perch", "")
+            if pe is None:
+                pe = ""
+            if not isinstance(pe, str):
+                fehler.append(f"{sw}: perch muss eine Perch-ID oder \"\" sein")
+            elif si == 0 and pe:
+                hinweise.append(f"{sw}: Fuß mit Perch „{pe}“ (üblich: \"\")")
+            elif pe:
+                if pe not in p_ids:
+                    fehler.append(f"{sw}: Perch „{pe}“ gibt es nicht in perches")
+                else:
+                    if pe in benutzt:
+                        hinweise.append(f"{sw}: Perch „{pe}“ schon an {benutzt[pe]}")
+                    benutzt[pe] = sw
+                    ph = p_ids[pe].get("height_m")
+                    if _zahl(ph) and abs(float(ph) - float(st["height_m"])) > TOL_BODEN:
+                        fehler.append(f"{sw}: height_m {st['height_m']} passt nicht zu Perch „{pe}“ ({ph})")
+                    pl = p_ids[pe].get("ladder")
+                    if pl not in (None, "") and k is not None and pl != k:
+                        fehler.append(f"{sw}: Perch „{pe}“ gehört laut perches zu Leiter „{pl}“")
+            elif si > 0:
+                hinweise.append(f"{sw}: Halt ohne Perch")
+        if len(hoehen) == len(stops) and any(b <= a for a, b in zip(hoehen, hoehen[1:])):
+            fehler.append(f"{wo}: stops müssen von unten nach oben stehen (height_m steigend: "
+                          f"{', '.join(f'{h:g}' for h in hoehen)})")
+    for k, pe in p_ids.items():
+        if pe.get("ladder") not in (None, "") and pe["ladder"] not in l_ids:
+            fehler.append(f"Perch „{k}“: Leiter „{pe['ladder']}“ gibt es nicht")
+        elif ladders and k not in benutzt and pe.get("access", "leiter") == "leiter":
+            hinweise.append(f"Perch „{k}“: von keiner Leiter erreicht")
+    mk = daten.get("marker")
+    if mk is not None:
+        if isinstance(mk, dict):
+            for n, v in mk.items():
+                if v is None:
+                    continue
+                if not isinstance(v, dict):
+                    fehler.append(f"marker „{n}“: Objekt {{pos, height_m}} oder null erwartet")
+                elif "pos" in v and (not _vek(v["pos"], 2) or not _zahl(v.get("height_m"))):
+                    fehler.append(f"marker „{n}“: pos [x, z] und height_m nötig")
+        elif not (isinstance(mk, list) and all(isinstance(n, str) for n in mk)):
+            fehler.append("marker muss ein Objekt {Name: {pos, height_m}} oder eine Liste von Namen sein")
 
 
 def _geschoss_bei(boeden: list[float], y: float) -> int | None:
@@ -448,6 +710,11 @@ def _oeffnung_pruefen(netz: Netz, g: dict, o: dict, w: dict, rand: float) -> dic
         else:
             ohne = netz.unterbaum(k)
             knoten_info = _knoten_beweglich(netz, k)
+    fenster_info = _fenster_knoten(netz, o) if any(o.get(k) for k in FENSTER_FELDER) else None
+    for k in ("knoten_glas", "knoten_bruch"):                 # Scheiben zählen nicht als Hindernis
+        i = netz.suche(o[k]) if o.get(k) else None
+        if i is not None:
+            ohne = ohne | netz.unterbaum(i)
     fenster = o["art"] == "fenster"
     maske = netz.auswahl(ohne, ohne_glas=fenster)
     tris, kn = netz.tris[maske], netz.knoten[maske]
@@ -473,7 +740,38 @@ def _oeffnung_pruefen(netz: Netz, g: dict, o: dict, w: dict, rand: float) -> dic
         erg["gemessen"] = _lichtmass(tris, mitte, A, o, tiefe)
     if knoten_info is not None:
         erg["knoten"] = {"pfad": o["knoten"], **knoten_info}
+    if fenster_info is not None:
+        erg["fensterknoten"] = fenster_info
     return erg
+
+
+def _sichtbar(netz: Netz, k: int) -> bool:
+    i = k
+    while True:
+        if glb_info.ausgeblendet(netz.nodes[i]):
+            return False
+        if i not in netz.eltern:
+            return True
+        i = netz.eltern[i]
+
+
+def _fenster_knoten(netz: Netz, o: dict) -> dict:
+    """Feste, schaltbare Scheiben (``knoten_fenster``/``knoten_glas``/``knoten_bruch``): Knoten vorhanden? Bruch im
+    Grundzustand verborgen, Glas sichtbar? Keine bewegliche Öffnung – Clip oder Gelenk werden nicht verlangt."""
+    fehlt, hinweise = [], []
+    for k in FENSTER_FELDER:
+        if not o.get(k):
+            continue
+        i = netz.suche(o[k])
+        if i is None:
+            fehlt.append(f"{k} „{o[k]}“ fehlt")
+        elif k == "knoten_bruch" and _sichtbar(netz, i):
+            hinweise.append(f"Bruch „{o[k]}“ ist im Grundzustand sichtbar")
+        elif k == "knoten_glas" and not _sichtbar(netz, i):
+            hinweise.append(f"Glas „{o[k]}“ ist im Grundzustand verborgen")
+    ok = False if fehlt else (None if hinweise else True)
+    return {"ok": ok, "pfade": {k: o[k] for k in FENSTER_FELDER if o.get(k)},
+            "text": "; ".join(fehlt + hinweise) if (fehlt or hinweise) else "Rahmen, Glas und Bruch vorhanden"}
 
 
 def _lichtmass(tris: np.ndarray, mitte: np.ndarray, A: np.ndarray, o: dict, tiefe: float) -> dict:
@@ -633,7 +931,9 @@ def _treppe_pruefen(netz: Netz, boeden: list[float], t: dict) -> dict:
     return out
 
 
-def _dach_pruefen(netz: Netz, dach: dict) -> dict:
+def _dach_pruefen(netz: Netz, dach: dict | None) -> dict:
+    if dach is None:
+        return {"knoten": None, "ok": True, "text": "kein Dach (offene Anlage, dach: null)"}
     name = dach.get("knoten", "Roof")
     k = netz.suche(name)
     if k is None:
@@ -670,6 +970,7 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
     ok: True = alles gut, None = nur Hinweise, False = mindestens ein Fehler."""
     daten = lesen(grundriss)
     schema = schema_pruefen(daten)
+    daten = normalisieren(daten)
     punkte = [_p("Grundriss: Format", schema["ok"],
                  "Format 1 in Ordnung" if schema["ok"] is True
                  else "; ".join((schema["fehler"] + schema["hinweise"])[:6]))]
@@ -683,7 +984,7 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
         erg.update({"ok": False, "punkte": punkte})
         return erg
     boeden = [float(g["boden_y"]) for g in daten["geschosse"]]
-    alle_o, alle_w, alle_r, alle_t, knoten_o = [], [], [], [], []
+    alle_o, alle_w, alle_r, alle_t, knoten_o, fenster_o = [], [], [], [], [], []
     for g in daten["geschosse"]:
         oe = g.get("oeffnungen") or []
         eg = {"name": g["name"], "boden_y": g["boden_y"],
@@ -698,6 +999,8 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
                 o["hinweis"] = f"unter {mindest[0]:.1f} × {mindest[1]:.1f} m (Ego)"
             if "knoten" in o:
                 knoten_o.append(o)
+            if "fensterknoten" in o:
+                fenster_o.append(o)
         alle_o += eg["oeffnungen"]
         alle_w += [dict(w, geschoss=g["name"]) for w in eg["waende"]]
         alle_r += [dict(r, geschoss=g["name"]) for r in eg["raeume"]]
@@ -728,6 +1031,12 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
         schlecht = [o for o in knoten_o if not o["knoten"]["ok"]]
         punkte.append(_p("Grundriss: bewegliche Öffnungen", not schlecht,
                          "; ".join(f"{o['knoten']['pfad']}: {o['knoten']['text']}" for o in (schlecht or knoten_o)[:4])))
+    if fenster_o:
+        schlecht = [o for o in fenster_o if o["fensterknoten"]["ok"] is not True]
+        punkte.append(_p("Grundriss: Fensterknoten", _ampel(o["fensterknoten"]["ok"] for o in fenster_o),
+                         f"{len(fenster_o)} Fenster mit Rahmen/Glas/Bruch (feste Scheiben, keine beweglichen Öffnungen)"
+                         if not schlecht else
+                         "; ".join(f"{bez(o)}: {o['fensterknoten']['text']}" for o in schlecht[:4])))
     schlecht = [w for w in alle_w if w["ok"] is not True]
     punkte.append(_p("Grundriss: Wände auf Geometrie", _ampel(w["ok"] for w in alle_w),
                      f"alle {len(alle_w)} Wände getroffen" if not schlecht else
@@ -742,9 +1051,183 @@ def pruefen(glb_pfad, grundriss, rand: float = RAND, mindest: tuple[float, float
         punkte.append(_p("Grundriss: Treppen", not schlecht,
                          f"alle Treppenenden auf Geschossböden ({len(alle_t)} Treppen)" if not schlecht else
                          "; ".join(f"{t['geschoss']}: {t['text']}" for t in schlecht[:3])))
-    erg["dach"] = _dach_pruefen(netz, daten["dach"])
+    erg["dach"] = _dach_pruefen(netz, daten.get("dach"))
     punkte.append(_p("Grundriss: Dach", erg["dach"]["ok"], erg["dach"]["text"]))
+    if any(daten.get(k) for k in ("buehne", "ladders", "perches", "marker")):
+        erg["begehbar"] = _begehbar_pruefen(netz, daten)
+        punkte += erg["begehbar"].pop("punkte")
     erg.update({"ok": _ampel(p["ok"] for p in punkte), "punkte": punkte})
+    return erg
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Bühnen, Leitern, Standplätze (Perches) und Marker
+
+def _boden_bei(netz: Netz, x: float, y: float, z: float, tol: float = TOL_BODEN) -> float | None:
+    """Gemessene Bodenhöhe unter (x, z) nahe y (Strahl von y + 0,3 m nach unten, 0,3 m + tol tief) – oder None."""
+    t = strahlen(np.array([[x, y + 0.3, z]]), np.array([[0.0, -1.0, 0.0]]), netz.tris, 0.3 + tol)[0]
+    return None if not np.isfinite(t) else round(float(y + 0.3 - t), 3)
+
+
+def _person_frei(netz: Netz, x: float, y: float, z: float) -> list[str]:
+    """Teile im Personenkasten (STAND) ab 10 cm über y."""
+    b, h = STAND
+    hit = kasten_treffer(netz.tris, [x, y + 0.1 + h / 2, z], [b / 2, h / 2, b / 2])
+    return sorted({netz.name(int(i)) for i in netz.knoten[hit]})
+
+
+def _leiter_lage(netz: Netz, L: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """(Leiterpunkt an den Sprossen [x, z], Richtung vom Fuß zur Leiter) – aus ``leiter_xz``, sonst aus dem Marker
+    ``bottom`` (lokale −Z zeigt zur Leiter), sonst vom Fuß Richtung oberster Halt im Abstand LEITER_ABSTAND."""
+    st = L["stops"]
+    fuss = np.asarray(st[0]["pos"], float)
+    if _vek(L.get("leiter_xz"), 2):
+        lp = np.asarray(L["leiter_xz"], float)
+        d = lp - fuss
+        n = float(np.linalg.norm(d))
+        if n > 1e-6:
+            return lp, d / n
+    mk = L.get("marker")
+    if isinstance(mk, dict) and isinstance(mk.get("bottom"), str):
+        k = netz.suche(mk["bottom"])
+        if k is not None:
+            from core.dienste import freilauf as fl
+            r = -fl._weltmatrix(netz.j, k)[:3, 2]
+            d = np.array([r[0], r[2]])
+            n = float(np.linalg.norm(d))
+            if n > 1e-6:
+                d = d / n
+                return fuss + d * LEITER_ABSTAND, d
+    d = np.asarray(st[-1]["pos"], float) - fuss
+    n = float(np.linalg.norm(d))
+    if n < 1e-6:
+        return None
+    d = d / n
+    return fuss + d * LEITER_ABSTAND, d
+
+
+def _leiter_pruefen(netz: Netz, L: dict) -> dict:
+    st = L["stops"]
+    erg = {"id": _schluessel(L), "art": L.get("art", "leiter"), "stops": [], "steigraum": None, "ausstiege": []}
+    fehler, hinweise = [], []
+    for si, s in enumerate(st):
+        x, z = s["pos"]
+        y = float(s["height_m"])
+        e = {"stop": si, "height_m": y, "perch": s.get("perch") or ""}
+        if si > 0 or y > TOL_BODEN:          # der Fuß darf auf dem Gelände stehen (ohne Boden im Modell)
+            e["boden_gemessen"] = _boden_bei(netz, x, y, z)
+            if e["boden_gemessen"] is None:
+                fehler.append(f"Stop {si}: kein Boden auf {y:.2f} m")
+        if si > 0:
+            e["im_weg"] = _person_frei(netz, x, y, z)
+            if e["im_weg"]:
+                fehler.append(f"Stop {si}: Person stößt an {', '.join(e['im_weg'][:3])}")
+        erg["stops"].append(e)
+    lage = _leiter_lage(netz, L) if erg["art"] == "leiter" else None
+    if lage is not None:
+        lp, d = lage
+        q = np.array([-d[1], d[0]])
+        y0, y1 = float(st[0]["height_m"]) + STEIGRAUM_UNTEN, float(st[-1]["height_m"])
+        if y1 > y0:
+            # Körper vor den Sprossen, vom Fuß (ab STEIGRAUM_UNTEN) bis zum obersten Halt
+            a, b, hb = STEIGRAUM
+            mitte2 = lp - d * (a + b) / 2
+            A = np.array([[d[0], 0.0, d[1]], [0.0, 1.0, 0.0], [q[0], 0.0, q[1]]])
+            hit = kasten_treffer(netz.tris, [mitte2[0], (y0 + y1) / 2, mitte2[1]], [(b - a) / 2, (y1 - y0) / 2, hb], A)
+            im_weg = sorted({netz.name(int(i)) for i in netz.knoten[hit]})
+            erg["steigraum"] = {"treffer": int(len(hit)), "im_weg": im_weg, "ok": not len(hit)}
+            if len(hit):
+                fehler.append(f"Steigraum: {len(hit)} Dreiecke ({', '.join(im_weg[:3])})")
+        for si, s in enumerate(st[1:], 1):
+            y = float(s["height_m"])
+            ziel = np.asarray(s["pos"], float)
+            weg = ziel - lp
+            laenge = float(np.linalg.norm(weg))
+            treffer, im_weg = 0, set()
+            for u in np.linspace(min(1.0, LEITER_ABSTAND / max(laenge, LEITER_ABSTAND)), 1.0, 6):
+                p = lp + weg * u
+                hit = kasten_treffer(netz.tris, [p[0], y + 0.95, p[1]], [0.15, 0.8, 0.15])
+                treffer += int(len(hit))
+                im_weg |= {netz.name(int(i)) for i in netz.knoten[hit]}
+            erg["ausstiege"].append({"stop": si, "treffer": treffer, "im_weg": sorted(im_weg), "ok": not treffer})
+            if treffer:
+                fehler.append(f"Ausstieg Stop {si}: {', '.join(sorted(im_weg)[:3])} im Weg")
+    elif erg["art"] == "leiter":
+        hinweise.append("Leiterlage unbekannt (leiter_xz fehlt) – Steigraum nicht geprüft")
+    erg["ok"] = False if fehler else (None if hinweise else True)
+    erg["text"] = "; ".join(fehler + hinweise) if (fehler or hinweise) else \
+        f"{len(st)} Halte mit Boden, Steigraum und Ausstieg frei" if erg["art"] == "leiter" else \
+        f"{len(st)} Halte mit Boden ({erg['art']})"
+    return erg
+
+
+def _begehbar_pruefen(netz: Netz, daten: dict) -> dict:
+    """Bühnen (Boden auf boden_y), Leitern (Halte, Steigraum, Ausstieg), Perches (Boden, Person frei), Marker im GLB.
+    Geprüft wird der Grundzustand (sichtbare Geometrie)."""
+    from core.dienste import freilauf as fl
+    punkte = []
+    erg = {"buehnen": [], "leitern": [], "perches": [], "marker": []}
+    for b in daten.get("buehne") or []:
+        poly = np.asarray(b["polygon"], float)
+        by = float(b["boden_y"])
+        pk = _raster(poly, 0.12, 0.04)
+        if not len(pk):
+            pk = poly.mean(0)[None]
+        start = np.column_stack([pk[:, 0], np.full(len(pk), by + 0.3), pk[:, 1]])
+        t = strahlen(start, np.tile([0.0, -1.0, 0.0], (len(pk), 1)), netz.tris, 0.3 + TOL_BODEN)
+        anteil = float(np.isfinite(t).mean())
+        erg["buehnen"].append({"id": _schluessel(b), "boden_y": by, "proben": int(len(pk)),
+                               "boden_anteil": round(anteil, 3), "ok": anteil >= BUEHNE_ANTEIL,
+                               "text": f"Boden an {round(anteil * 100)} % der {len(pk)} Proben"})
+    if erg["buehnen"]:
+        schlecht = [b for b in erg["buehnen"] if not b["ok"]]
+        punkte.append(_p("Grundriss: Bühnen", not schlecht,
+                         f"alle {len(erg['buehnen'])} Bühnen mit Boden auf boden_y" if not schlecht else
+                         "; ".join(f"{b['id']}: {b['text']} (boden_y {b['boden_y']:.2f})" for b in schlecht[:4])))
+    for L in daten.get("ladders") or []:
+        erg["leitern"].append(_leiter_pruefen(netz, L))
+    if erg["leitern"]:
+        schlecht = [L for L in erg["leitern"] if L["ok"] is not True]
+        punkte.append(_p("Grundriss: Leitern", _ampel(L["ok"] for L in erg["leitern"]),
+                         f"{len(erg['leitern'])} Leitern: Halte mit Boden, Steigraum und Ausstieg frei" if not schlecht
+                         else "; ".join(f"{L['id']}: {L['text']}" for L in schlecht[:3])))
+    for pe in daten.get("perches") or []:
+        x, z = pe["pos"]
+        y = float(pe["height_m"])
+        boden = _boden_bei(netz, x, y, z)
+        im_weg = _person_frei(netz, x, y, z)
+        ok = boden is not None and not im_weg
+        txt = ("Boden fehlt" if boden is None else f"Boden {boden:.2f} m") + \
+              (f", Person stößt an {', '.join(im_weg[:3])}" if im_weg else ", Platz frei")
+        erg["perches"].append({"id": _schluessel(pe), "height_m": y, "boden_gemessen": boden, "im_weg": im_weg,
+                               "ok": ok, "text": txt})
+    if erg["perches"]:
+        schlecht = [pe for pe in erg["perches"] if not pe["ok"]]
+        punkte.append(_p("Grundriss: Standplätze", not schlecht,
+                         f"{len(erg['perches'])} Perches mit Boden und freiem Platz" if not schlecht else
+                         "; ".join(f"{pe['id']}: {pe['text']}" for pe in schlecht[:4])))
+    for name, wo, soll in marker_namen(daten):
+        k = netz.suche(name)
+        e = {"name": name, "wo": wo, "vorhanden": k is not None}
+        if k is None:
+            e.update(ok=False, text=f"„{name}“ ({wo}) fehlt im GLB")
+        else:
+            w = fl._weltmatrix(netz.j, k)[:3, 3]
+            e["lage"] = [round(float(v), 4) for v in w]
+            e.update(ok=True, text=f"„{name}“ vorhanden")
+            if soll and _vek(soll.get("pos"), 2) and _zahl(soll.get("height_m")):
+                ziel = np.array([soll["pos"][0], soll["height_m"], soll["pos"][1]], float)
+                ab = float(np.linalg.norm(w - ziel))
+                e["abweichung_m"] = round(ab, 3)
+                if ab > TOL_MARKER:
+                    e.update(ok=False, text=f"„{name}“ ({wo}) liegt {ab:.2f} m neben der angegebenen Lage")
+        erg["marker"].append(e)
+    if erg["marker"]:
+        schlecht = [m for m in erg["marker"] if not m["ok"]]
+        punkte.append(_p("Grundriss: Marker", not schlecht,
+                         f"alle {len(erg['marker'])} Marker im GLB" if not schlecht else
+                         "; ".join(m["text"] for m in schlecht[:4])))
+    erg["punkte"] = punkte
     return erg
 
 
@@ -770,7 +1253,7 @@ def overlay_der_version(version_dir) -> dict | None:
     gp = vd / "beilagen" / DATEI
     if not gp.is_file():
         return None
-    daten = lesen(gp)
+    daten = normalisieren(lesen(gp))
     erg = _pruefen_version(vd) if (vd / "modell.glb").is_file() else None
     linien = overlay_linien(daten, erg if erg and erg.get("geschosse") else None)
     return {"linien": linien, "ok": (erg or {}).get("ok"), "fehler": sum(1 for x in linien if x.get("ok") is False)}
@@ -798,6 +1281,7 @@ def schreiben(version_dir, grundriss: dict) -> Path:
     s = schema_pruefen(grundriss)
     if s["ok"] is False:
         raise ValueError("Grundriss fehlerhaft: " + "; ".join(s["fehler"][:6]))
+    grundriss = normalisieren(grundriss)
     ziel = Path(version_dir) / "beilagen" / DATEI
     ziel.parent.mkdir(parents=True, exist_ok=True)
     ziel.write_text(json.dumps(grundriss, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -880,25 +1364,90 @@ def geschoss_aus_waenden(waende, oeffnungen=(), raeume=None, *, name: str = "EG"
 
 
 def grundriss_aus_waenden(waende, oeffnungen=(), raeume=None, *, boden_y: float = 0.0, hoehe: float = 2.6,
-                          name: str = "EG", dach_knoten: str = "Roof", geschosse: list[dict] | None = None) -> dict:
+                          name: str = "EG", dach_knoten: str | None = "Roof",
+                          geschosse: list[dict] | None = None) -> dict:
     """Vollständige Beilage (Format 1). Einfach: ein Geschoss aus ``waende``/``oeffnungen``/``raeume``
     (siehe geschoss_aus_waenden). Mehrere Geschosse: ``geschosse`` = Liste fertiger Geschosse
-    (geschoss_aus_waenden(...)); dann werden ``waende`` usw. ignoriert."""
+    (geschoss_aus_waenden(...)); dann werden ``waende`` usw. ignoriert. ``dach_knoten=None``: offene Anlage
+    (``"dach": null``)."""
     gs = geschosse if geschosse is not None else [geschoss_aus_waenden(waende, oeffnungen, raeume, name=name,
                                                                         boden_y=boden_y, hoehe=hoehe)]
-    return {"format": FORMAT, "geschosse": gs, "dach": {"knoten": dach_knoten, "ausblendbar": False}}
+    return {"format": FORMAT, "geschosse": gs,
+            "dach": {"knoten": dach_knoten, "ausblendbar": False} if dach_knoten else None}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Anzeige: Linien fürs 3D-Overlay und Draufsicht als PNG
 
 def _ok_index(ergebnis: dict | None) -> dict:
-    """(geschoss, art, index) → ok aus einem pruefen()-Ergebnis."""
+    """(geschoss, art, index) → ok aus einem pruefen()-Ergebnis; Bühnen, Leitern, Perches und Marker unter
+    (None, art, index)."""
     out = {}
     for gi, g in enumerate((ergebnis or {}).get("geschosse", [])):
         for k in ("oeffnungen", "waende", "raeume", "treppen"):
             for i, e in enumerate(g.get(k, [])):
                 out[(gi, k, i)] = e.get("ok")
+    bg = (ergebnis or {}).get("begehbar") or {}
+    for k in ("buehnen", "leitern", "perches", "marker"):
+        for i, e in enumerate(bg.get(k, [])):
+            out[(None, k, i)] = e.get("ok")
+    return out
+
+
+def _begehbar_linien(daten: dict, oks: dict) -> list[dict]:
+    """Overlay-Linien für Bühnen (Umriss auf boden_y), Leitern (Fuß → Halte, Linie durch die Stops), Perches
+    (Quadrat 0,4 m auf height_m) und Marker mit Lage (Kreuz)."""
+    out = []
+
+    def farbe(art, ok):
+        return FARBEN["fehler"] if ok is False else FARBEN[art]
+
+    for i, b in enumerate(daten.get("buehne") or []):
+        if not isinstance(b, dict) or not _zahl(b.get("boden_y")) or not isinstance(b.get("polygon"), list):
+            continue
+        y = float(b["boden_y"]) + 0.02
+        ok = oks.get((None, "buehnen", i))
+        out.append({"art": "buehne", "geschoss": None, "index": i, "name": _schluessel(b) or f"Bühne {i}",
+                    "farbe": farbe("buehne", ok), "punkte": [[float(p[0]), y, float(p[1])] for p in b["polygon"]],
+                    "geschlossen": True, "ok": ok})
+    for i, L in enumerate(daten.get("ladders") or []):
+        st = [s for s in (L.get("stops") or []) if isinstance(s, dict) and _vek(s.get("pos"), 2)
+              and _zahl(s.get("height_m"))] if isinstance(L, dict) else []
+        if len(st) < 2:
+            continue
+        ok = oks.get((None, "leitern", i))
+        pk = [[float(st[0]["pos"][0]), float(st[0]["height_m"]) + 0.02, float(st[0]["pos"][1])]]
+        lp = L.get("leiter_xz") if _vek(L.get("leiter_xz"), 2) else None
+        for s in st[1:]:
+            if lp is not None:               # senkrecht an der Leiter hoch, dann zum Halt
+                pk.append([float(lp[0]), float(s["height_m"]), float(lp[1])])
+            pk.append([float(s["pos"][0]), float(s["height_m"]) + 0.02, float(s["pos"][1])])
+        if lp is not None:
+            pk.insert(1, [float(lp[0]), float(st[0]["height_m"]) + 0.02, float(lp[1])])
+        out.append({"art": "leiter", "geschoss": None, "index": i, "name": _schluessel(L) or f"Leiter {i}",
+                    "farbe": farbe("leiter", ok), "punkte": [[round(v, 4) for v in p] for p in pk],
+                    "geschlossen": False, "ok": ok})
+    for i, pe in enumerate(daten.get("perches") or []):
+        if not isinstance(pe, dict) or not _vek(pe.get("pos"), 2) or not _zahl(pe.get("height_m")):
+            continue
+        x, z = map(float, pe["pos"])
+        y = float(pe["height_m"]) + 0.03
+        h = STAND[0] / 2
+        ok = oks.get((None, "perches", i))
+        out.append({"art": "perch", "geschoss": None, "index": i, "name": _schluessel(pe) or f"Perch {i}",
+                    "farbe": farbe("perch", ok),
+                    "punkte": [[x - h, y, z - h], [x + h, y, z - h], [x + h, y, z + h], [x - h, y, z + h]],
+                    "geschlossen": True, "ok": ok})
+    mk = daten.get("marker")
+    if isinstance(mk, dict):
+        for i, (n, v) in enumerate(mk.items()):
+            if not isinstance(v, dict) or not _vek(v.get("pos"), 2) or not _zahl(v.get("height_m")):
+                continue
+            x, z = map(float, v["pos"])
+            y = float(v["height_m"])
+            for k, (dx, dz) in enumerate(((0.25, 0.0), (0.0, 0.25))):
+                out.append({"art": "marker", "geschoss": None, "index": i, "name": n, "farbe": FARBEN["marker"],
+                            "punkte": [[x - dx, y, z - dz], [x + dx, y, z + dz]], "geschlossen": False, "ok": None})
     return out
 
 
@@ -909,9 +1458,11 @@ def overlay_linien(grundriss, ergebnis: dict | None = None) -> list[dict]:
     punkte: [[x, y, z], …], geschlossen: bool, ok: True|False|None}.
     * wand: Grundfläche der Wand (Rechteck aus Achse und Dicke) 2 cm über dem Geschossboden,
     * oeffnung: Lichtmaß als senkrechtes Rechteck auf der Wandachse (Farbe je Art, rot bei ok False),
-    * raum: Polygon 2 cm über dem Boden, * treppe: Rechteck von ``von`` nach ``nach`` in Treppenbreite (schräg).
+    * raum: Polygon 2 cm über dem Boden, * treppe: Rechteck von ``von`` nach ``nach`` in Treppenbreite (schräg),
+    * buehne: Umriss auf boden_y, * leiter: Linie Fuß → (Leiter) → Halte, * perch: Quadrat 0,4 m auf height_m,
+    * marker: Kreuz an der angegebenen Lage (``geschoss`` ist bei diesen vier None).
     ``ergebnis`` (aus pruefen) färbt Fehlerhaftes rot."""
-    daten = lesen(grundriss)
+    daten = normalisieren(lesen(grundriss))
     oks = _ok_index(ergebnis)
     out = []
     for gi, g in enumerate(daten.get("geschosse", [])):
@@ -955,6 +1506,7 @@ def overlay_linien(grundriss, ergebnis: dict | None = None) -> list[dict]:
                         "farbe": FARBEN["fehler"] if ok is False else FARBEN["treppe"],
                         "punkte": [np.round(p, 4).tolist() for p in (v + q3, n_ + q3, n_ - q3, v - q3)],
                         "geschlossen": True, "ok": ok})
+    out += _begehbar_linien(daten, oks)
     return out
 
 
@@ -1064,6 +1616,6 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
     return roh
 
 
-__all__ = ["FORMAT", "ARTEN", "DATEI", "lesen", "schema_pruefen", "pruefen", "pruefpunkte", "schreiben",
+__all__ = ["FORMAT", "ARTEN", "DATEI", "lesen", "normalisieren", "marker_namen", "schema_pruefen", "pruefen", "pruefpunkte", "schreiben",
            "Netz", "strahlen", "kasten_treffer", "raum_mitte", "innenumriss", "geschoss_aus_waenden",
            "grundriss_aus_waenden", "overlay_linien", "draufsicht"]

@@ -92,6 +92,10 @@ TOOLS = [
              ["projekt", "bereich", "modell"]), True),
     ("lieferungen", "Bereitgestellte (abgenommene, eingefrorene) Lieferungen eines Projekts.",
      _schema({"projekt": _S}, ["projekt"]), True),
+    ("spiel_verbindung", "Wie das Projekt mit seinem Spiel verbunden ist: art (session = eigene Spiel-Session holt ZIP-Pakete "
+     "aus lieferungen/ ab und wird per Nachricht an adresse informiert; ordner = Spielordner nur lesen; keine), verbunden, "
+     "name, adresse, lieferung, lieferordner, text. Knet-O-MatI schreibt nie ins Spiel.",
+     _schema({"projekt": _S}, ["projekt"]), True),
     ("kneten", "Bild zu 3D: legt Modell und freigegebenen KI-Auftrag an (Projekt Standard „Schnelltests“, Bereich „Allgemein“).",
      _schema({"bild": _S, "anweisung": _S, "projekt": _S,
               "qualitaet": {"type": "string", "description": "schnell (512, Entwurf) oder gut (1024, Standard)"},
@@ -216,7 +220,7 @@ TOOLS = [
      "name, text, bezug, bilder_pfade, antwort_auf, frage; dazu letzte_nr als Lesezeiger für „seit“.",
      _schema({"projekt": _PROJEKT_CHAT, "seit": {"type": ["integer", "string"], "description": "nur Nachrichten mit nr > seit (oder ISO-Zeit)"},
               "modell": _S, "bereich": _S, "auftrag": _S,
-              "von": {"type": "string", "enum": ["timo", "ki", "spiel", "system"]},
+              "von": {"type": "string", "enum": ["timo", "ki", "spiel", "system", "planer"]},
               "grenze": {"type": "integer", "description": "nur die letzten n (Standard 50)"},
               "bilder": {"type": "boolean", "description": "Bilder der Nachrichten mitschicken (höchstens 6)"}}, []), True),
     ("chat_schreiben", "Nachricht in den Werkstatt-Chat schreiben (als KI). antwort_auf = IDs der Nachrichten, die damit beantwortet "
@@ -228,7 +232,7 @@ TOOLS = [
               "frage": {"type": "boolean"},
               "von": {"type": "string", "enum": ["ki", "spiel"], "description": "Standard ki"}}, ["text"]), False),
     ("chat_offen", "Was wartet: Timo-Nachrichten ohne Antwort (an_ki – z. B. Wünsche aus „Nachbessern“ mit Bild der Stelle, "
-     "Kategorie und Pose) und eigene Rückfragen, die Timo noch nicht beantwortet hat (fragen_an_timo). Ohne projekt: alle "
+     "Kategorie und Pose; dazu Hinweise des Planers, von: planer, die ebenso per antwort_auf beantwortet werden) und eigene Rückfragen, die Timo noch nicht beantwortet hat (fragen_an_timo). Ohne projekt: alle "
      "Chats. Beantwortet ist ein Wunsch durch chat_schreiben(antwort_auf=[id]) oder markierung_erledigt.",
      _schema({"projekt": _PROJEKT_CHAT, "bilder": {"type": "boolean", "description": "Bilder mitschicken (Standard ja, höchstens 6)"}}, []), True),
     ("chat_warten", "Blockiert, bis im Chat etwas Neues steht (nicht von der KI selbst) oder der Timeout um ist – ohne "
@@ -415,6 +419,8 @@ def call_tool(name: str, args: dict) -> dict:
             return _text(out)
         if name == "lieferungen":
             return _text(lieferung.liste(a["projekt"]))
+        if name == "spiel_verbindung":
+            return _text(projekte.spiel_verbindung(a["projekt"]))
         if name == "kneten":
             from core.dienste import schnell
             return _text(schnell.schnell_auftrag(a["bild"], a.get("anweisung", ""),
@@ -590,7 +596,7 @@ def _chat(name: str, a: dict) -> dict:
         return {"content": teile}
     if name == "chat_schreiben":
         von = a.get("von") or "ki"
-        if von not in ("ki", "spiel"):
+        if von not in ("ki", "spiel"):                  # CH1: „planer“ (und timo/system) nur aus lokalem Python-Code
             raise ValueError("von: ki oder spiel")
         m = chat.schreiben(projekt, von, a.get("text", ""), name=_ki_name() if von == "ki" else "Spiel",
                            bilder=[str(Path(b).expanduser()) for b in a.get("bilder") or []], bezug=a.get("bezug"),

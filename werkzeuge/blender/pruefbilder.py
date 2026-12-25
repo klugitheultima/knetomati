@@ -16,6 +16,8 @@ Was entsteht (``<name>_…`` in ``ziel_ordner``):
 - **Übersicht** (Dreiviertel von vorn rechts oben).
 - **Rückseiten-Probe**: dieselben Ego-Blicke, alle Flächen, die die Kamera von hinten sieht, leuchten magenta (im
   Spiel mit Backface-Culling wären sie unsichtbar = Loch). Der Anteil magentafarbener Pixel wird gemessen.
+  Doppelseitige Materialien (glTF ``doubleSided``, z. B. Glas oder Blattkarten) werden auch im Spiel von hinten
+  gezeichnet und sind von der Probe ausgenommen (Bericht: ``rueckseiten_ausgenommen``).
 - **Schwebe- und Verbindungsprobe** (ohne Blender): das sichtbare Netz zerfällt in zusammenhängende Teile; Teile mit
   Kontakt (Abstand ≤ ``toleranz`` oder Durchdringung) bilden Gruppen. Jede Gruppe außer der größten wird gemeldet –
   als „schwebt“ (ohne Bodenkontakt) oder „getrennt“ (liegt am Boden, hat aber keinen Kontakt zum Rest).
@@ -139,6 +141,13 @@ def sichtbares_netz(glb_pfad, alle=False) -> dict:
             "knoten": np.concatenate(knoten) if knoten else np.zeros(0, np.int64),
             "material": np.array(material, dtype=object), "pfade": {i: k for k, i in fl._pfade(j).items()},
             "verborgen": weg}
+
+
+def doppelseitige_materialien(glb_pfad) -> list[str]:
+    """Namen der Materialien mit ``doubleSided: true`` (im Spiel ohne Backface-Culling, z. B. Glas, Blattkarten)."""
+    j, _ = _lesen(glb_pfad)
+    return sorted({m.get("name") or f"Material_{i}" for i, m in enumerate(j.get("materials", []))
+                   if m.get("doubleSided") is True})
 
 
 def sichtbare_kopie(glb_pfad, ziel, alle=False) -> Path:
@@ -577,8 +586,12 @@ def _blender_main():
     normal = rendern("", int(auftrag["samples"]), int(auftrag["px"]), True)
     probe = []
     if auftrag.get("rueckseiten", True):
+        doppelt = set(auftrag.get("doppelseitig") or [])
         for mat in list(bpy.data.materials):
             if mat.name == "_boden" or not mat.use_nodes:
+                continue
+            # doppelseitig (glTF doubleSided → Blender ohne Backface-Culling): Rückseite ist gewollt, kein Loch
+            if mat.name in doppelt or not mat.use_backface_culling:
                 continue
             nt = mat.node_tree
             outp = next((n for n in nt.nodes if n.bl_idname == "ShaderNodeOutputMaterial"), None)
@@ -644,7 +657,9 @@ def kontaktbogen(bericht, ziel, kachel=360):
     d.text((12, 10), f"Prüfbilder: {bericht['name']}", fill=(240, 240, 240), font=f_titel)
     rs = bericht["rueckseiten_auffaellig"]
     ampel = [("Verbindung", vp["ok"], f"{vp['teile']} Teile, {vp['gruppen']} Gruppe(n), {len(vp['gemeldet'])} gemeldet"),
-             ("Rückseiten", not rs, "ohne Befund" if not rs else "auffällig: " + ", ".join(rs[:4])),
+             ("Rückseiten", not rs, ("ohne Befund" if not rs else "auffällig: " + ", ".join(rs[:4]))
+              + (" (doppelseitig ausgenommen: " + ", ".join(bericht.get("rueckseiten_ausgenommen", [])[:3]) + ")"
+                 if bericht.get("rueckseiten_ausgenommen") else "")),
              ("Ego", True, f"{bericht['ego_aussen']} außen, {bericht['ego_innen']} innen, Augenhöhe {AUGEN} m, "
                            f"Abstand {bericht['abstand_m']:g} m")]
     y = 48
@@ -739,7 +754,8 @@ def pruefbilder(glb, ziel_ordner, name=None, grundriss=None, px=640, samples=24,
                "kameras": kams, "grundriss": grundriss is not None,
                "ego_aussen": sum(k["art"] == "aussen" for k in kams), "ego_innen": sum(k["art"] == "innen" for k in kams),
                "verbindung": {k: v for k, v in vp.items() if k not in ("teil_je_dreieck", "gruppe_je_teil", "haupt")},
-               "schwebe_bild": str(schwebe), "bilder": [], "rueckseiten_auffaellig": []}
+               "schwebe_bild": str(schwebe), "bilder": [], "rueckseiten_auffaellig": [],
+               "rueckseiten_ausgenommen": doppelseitige_materialien(glb) if rueckseiten else []}
     if rendern:
         _prog_pfad()
         from core.motoren import blender
@@ -750,7 +766,7 @@ def pruefbilder(glb, ziel_ordner, name=None, grundriss=None, px=640, samples=24,
             kopie = sichtbare_kopie(glb, Path(t) / "sichtbar.glb", alle)
             auftrag = {"glb": str(kopie), "prefix": str(ziel / name), "kameras": kams, "px": px, "samples": samples,
                        "rueckseiten": rueckseiten, "boden_y": boden_y, "px_probe": max(200, px // 2),
-                       "threads": threads}
+                       "threads": threads, "doppelseitig": bericht["rueckseiten_ausgenommen"]}
             ap = Path(t) / "auftrag.json"
             ap.write_text(json.dumps(auftrag))
             r = subprocess.run([exe, "-b", "--factory-startup", "-noaudio", "--python", str(Path(__file__).resolve()),

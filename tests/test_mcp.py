@@ -28,7 +28,7 @@ def test_initialize_und_liste():
     assert mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     namen = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
     assert namen == {"projekte", "projekt_baum", "auftraege", "auftrag_anlegen", "auftrag_lesen", "modell_info",
-                     "lieferungen", "kneten", "modell_lesen", "auftrag_freigeben",
+                     "lieferungen", "spiel_verbindung", "kneten", "modell_lesen", "auftrag_freigeben",
                      "bild_bearbeitet_ablegen", "markierung_erledigt", "version_bewerten", "feedback_liste", "feedback_holen", "feedback_status",
                      "baugruppen_wissen", "baugruppe_bauen", "freilauf_pruefen", "gelenke_lesen", "bewegung_pruefen",
                      "rundum_ansehen", "rundum_ansicht_ausschneiden", "rundum_als_quelle",

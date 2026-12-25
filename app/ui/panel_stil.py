@@ -661,14 +661,15 @@ class Kachel(_FlaechenKnopf):
         self.bild.setProperty("rolle", "kachelbild")
         self.bild.setFixedSize(breite - 20, 118)
         self.bild.setAlignment(Qt.AlignCenter)
-        pm = QPixmap(str(bild)) if bild else QPixmap()
+        from app.ui import faul                              # CH1: klein und gemerkt statt bei jedem Neuaufbau voll lesen
+        pm = faul.vorschau(bild, max(self.bild.width(), self.bild.height()) * 2) if bild else QPixmap()
         if pm.isNull():
             self.bild.setText("🧊")
         else:
             self.bild.setPixmap(pm.scaled(self.bild.size() - QSize(4, 4), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         l.addWidget(self.bild)
         if vorlage:                                          # Quellbild klein in der Ecke („Vorlage“)
-            vm = QPixmap(str(vorlage))
+            vm = faul.vorschau(vorlage, 80)
             if not vm.isNull():
                 v = self._durchlaessig(QLabel(self.bild))
                 v.setFixedSize(40, 40)

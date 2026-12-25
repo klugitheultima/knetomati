@@ -11,11 +11,16 @@ Speicherung (kein Qt, keine Datenbank):
   ``bis_nr``, ``zeit`` und ``ids`` {id: zeit} – getrennt von Timos Lesestand. Daraus zeigt die App unter Timos
   Nachrichten „gesendet“ → „von KI abgeholt“ → „beantwortet“.
 
-Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
+Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system|planer, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
 modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
 arten, pose, status, schluessel}``. ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
 ``schluessel`` macht automatische Einträge (Statuswechsel, Übernahme des Auftragsverlaufs) eindeutig – derselbe
 Schlüssel wird nie zweimal geschrieben.
+
+``von="planer"`` (CH1): Hinweise der Entwicklungs-Session („Planer“) an die Modellbau-KI. Sie wecken ``warten``, zählen
+wie Timos Nachrichten in ``offen()["an_ki"]``, bis eine KI-Nachricht sie per ``antwort_auf`` beantwortet, und haben
+denselben Zustellstatus. Schreiben darf so nur lokaler Python-Code (``planer_schreiben`` bzw.
+``python -m core.dienste.chat planer <projekt> "<text>"``) – das MCP-Werkzeug ``chat_schreiben`` erlaubt es nicht.
 """
 from __future__ import annotations
 
@@ -37,7 +42,8 @@ try:                                   # Linux/macOS; anderswo ohne Dateisperre 
 except ImportError:                    # pragma: no cover
     fcntl = None
 
-VON = ("timo", "ki", "spiel", "system")
+VON = ("timo", "ki", "spiel", "system", "planer")
+AN_KI = ("timo", "planer")             # Absender, deren Nachrichten auf eine Antwort der KI warten (Zustellstatus, offen)
 ARTEN = ("nachricht", "wunsch", "status", "notiz")
 DATEI = "chat.jsonl"
 BILDER = "chat_bilder"
@@ -214,7 +220,7 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
     """Eine Nachricht anhängen. Rückgabe: die Nachricht – oder None, wenn ``schluessel`` schon vorkommt.
 
     ``bilder``: Pfade zu Bilddateien; sie werden verkleinert nach ``chat_bilder/`` kopiert (fehlende werden ausgelassen).
-    ``braucht_antwort`` (Standard: Timo-Nachrichten ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
+    ``braucht_antwort`` (Standard: Nachrichten von Timo und vom Planer ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
     ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe)."""
     if von not in VON:
         raise ValueError(f"Unbekannter Absender: {von} (erlaubt: {', '.join(VON)})")
@@ -234,7 +240,7 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
     if frage:
         m["frage"] = True
     if braucht_antwort is None:
-        braucht_antwort = von == "timo"
+        braucht_antwort = von in AN_KI
     if braucht_antwort:
         m["braucht_antwort"] = True
     if arten:
@@ -300,7 +306,7 @@ def _gelesen_eintragen(ordner: Path, ids: list[str] | None = None, bis_nr: int |
         n = int(m.get("nr") or 0)
         if n <= bis:
             continue
-        if m["id"] in neu or m.get("von") == "timo":
+        if m["id"] in neu or m.get("von") in AN_KI:
             bis = n
         else:
             break
@@ -322,7 +328,8 @@ def _cache_fuer(ordner: Path) -> list[dict]:
 
 
 def ist_gelesen(m: dict, stand: dict) -> bool:
-    return m.get("von") == "timo" or int(m.get("nr") or 0) <= stand["bis_nr"] or m.get("id") in stand["ids"]
+    """Für Timo: eigene Nachrichten und die des Planers (gehen an die KI, kein „neu“-Zähler) gelten als gelesen."""
+    return m.get("von") in AN_KI or int(m.get("nr") or 0) <= stand["bis_nr"] or m.get("id") in stand["ids"]
 
 
 def lesestand(projekt: str | None = None) -> dict:
@@ -351,7 +358,8 @@ def ki_lesestand(projekt: str | None = None) -> dict:
 
 
 def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
-    """Der MCP-Server hat ``msgs`` an die KI ausgeliefert: Timos Nachrichten darunter gelten als „von KI abgeholt“."""
+    """Der MCP-Server hat ``msgs`` an die KI ausgeliefert: Nachrichten von Timo (und vom Planer) darunter gelten als
+    „von KI abgeholt“."""
     msgs = [m for m in msgs or [] if isinstance(m, dict) and m.get("id")]
     if not msgs:
         return
@@ -360,7 +368,7 @@ def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
     with _sperre(ordner):
         s = ki_lesestand(projekt)
         for m in msgs:
-            if m.get("von") == "timo":
+            if m.get("von") in AN_KI:
                 s["ids"].setdefault(str(m["id"]), jetzt)
         s["bis_nr"] = max(s["bis_nr"], max(int(m.get("nr") or 0) for m in msgs))
         s["zeit"] = jetzt
@@ -372,9 +380,9 @@ def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
 
 
 def zustellung(m: dict, ki_stand: dict, beantwortet: set) -> str:
-    """Zustellstatus einer Nachricht von Timo: „beantwortet“ (KI-Nachricht mit antwort_auf), „abgeholt“ (an die KI
-    ausgeliefert) oder „gesendet“. Andere Absender: „“."""
-    if m.get("von") != "timo":
+    """Zustellstatus einer Nachricht von Timo oder vom Planer: „beantwortet“ (KI-Nachricht mit antwort_auf), „abgeholt“
+    (an die KI ausgeliefert) oder „gesendet“. Andere Absender: „“."""
+    if m.get("von") not in AN_KI:
         return ""
     if m.get("id") in beantwortet:
         return "beantwortet"
@@ -444,7 +452,7 @@ def _zeitwert(z) -> float:
 
 
 def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
-    """{"an_ki": Timo-Nachrichten ohne Antwort, "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
+    """{"an_ki": Timo- und Planer-Nachrichten ohne Antwort, "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
 
     Beantwortet ist eine Timo-Nachricht, wenn eine spätere KI-Nachricht sie in ``antwort_auf`` nennt oder ihre
     3D-Markierung (bezug.version + bezug.markierung) erledigt ist. Eine KI-Frage (``frage: true``) ist beantwortet,
@@ -452,7 +460,7 @@ def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
     ms = lesen(projekt, filt=filt)
     beantwortet_ki = {x for m in ms if m.get("von") == "ki" for x in m.get("antwort_auf") or []}
     beantwortet_timo = {x for m in ms if m.get("von") == "timo" for x in m.get("antwort_auf") or []}
-    an_ki = [m for m in ms if m.get("von") == "timo" and m.get("braucht_antwort") and m["id"] not in beantwortet_ki
+    an_ki = [m for m in ms if m.get("von") in AN_KI and m.get("braucht_antwort") and m["id"] not in beantwortet_ki
              and not _markierung_erledigt(projekt, m)]
     fragen = [m for m in ms if m.get("von") == "ki" and m.get("frage") and m["id"] not in beantwortet_timo]
     return {"an_ki": an_ki, "fragen_an_timo": fragen}
@@ -774,3 +782,44 @@ def schild(m: dict) -> str:
     if not b.get("modell"):
         return ""
     return b["modell"] + (f" v{b['version']}" if b.get("version") else "")
+
+
+# ---------------------------------------------------------------------------------------------- Planer (CH1)
+def planer_schreiben(projekt: str | None, text: str, bezug: dict | None = None, *, bilder=None, antwort_auf=None,
+                     braucht_antwort: bool = True) -> dict:
+    """Hinweis des Planers (Entwicklungs-Session) an die Modellbau-KI: weckt ``chat_warten`` und steht in
+    ``chat_offen``, bis die KI ihn per ``antwort_auf`` beantwortet. ``projekt`` None/"" = allgemeiner Chat."""
+    return schreiben(projekt or None, "planer", text, name="Planer", bilder=bilder, bezug=bezug,
+                     antwort_auf=antwort_auf, braucht_antwort=braucht_antwort)
+
+
+def main(argv=None) -> int:
+    """``python -m core.dienste.chat planer <projekt|-> "<text>" [--bild PFAD …] [--modell M] [--bereich B]
+    [--auftrag A] [--antwort-auf ID …] [--ohne-antwort]`` – „-“ als Projekt: allgemeiner Chat."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m core.dienste.chat", description="Werkstatt-Chat von der Kommandozeile")
+    unter = ap.add_subparsers(dest="befehl", required=True)
+    pl = unter.add_parser("planer", help="Nachricht des Planers an die Modellbau-KI schreiben")
+    pl.add_argument("projekt", help="Projekt-ID oder „-“ für den allgemeinen Chat")
+    pl.add_argument("text")
+    pl.add_argument("--bild", action="append", default=[])
+    pl.add_argument("--modell")
+    pl.add_argument("--bereich")
+    pl.add_argument("--auftrag")
+    pl.add_argument("--antwort-auf", action="append", default=[])
+    pl.add_argument("--ohne-antwort", action="store_true", help="nur zur Info (zählt nicht als offen)")
+    a = ap.parse_args(argv)
+    projekt = None if a.projekt in ("-", "") else a.projekt
+    bezug = {k: getattr(a, k) for k in ("modell", "bereich", "auftrag") if getattr(a, k)} or None
+    try:
+        m = planer_schreiben(projekt, a.text, bezug, bilder=a.bild or None, antwort_auf=a.antwort_auf or None,
+                             braucht_antwort=not a.ohne_antwort)
+    except (ValueError, FileNotFoundError) as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps({"id": m["id"], "nr": m["nr"], "projekt": projekt}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":                       # pragma: no cover
+    sys.exit(main())

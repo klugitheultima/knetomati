@@ -8,7 +8,8 @@ from core.dienste import glb, projekte, versionen
 
 
 def scannen(projekt_id: str) -> list[dict]:
-    ordner = projekte.lade(projekt_id).get("projekt", {}).get("spielordner")
+    v = projekte.spiel_verbindung(projekt_id)       # Spiel-Session: der Spielordner wird nie gelesen
+    ordner = v["spielordner"] if v["art"] == "ordner" else ""
     if not ordner or not Path(ordner).is_dir():
         return []
     out = []

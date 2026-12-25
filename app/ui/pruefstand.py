@@ -147,7 +147,8 @@ class PruefstandPanel(QWidget):
         self.s_grundriss = Schalter("Grundriss zeigen")
         self.s_grundriss.toggled.connect(lambda _an: self._grundriss_zeigen())
         karte(self.s_grundriss, "Grundriss zeigen", "Zeichnet Wände, Öffnungen, Räume und Treppen aus "
-              "beilagen/grundriss.json als Linien über das Modell. Was die Grundriss-Prüfung bemängelt, ist rot.")
+              "beilagen/grundriss.json als Linien über das Modell, dazu Bühnen (gelb), Leitern (weiß), Standplätze "
+              "(rosa) und Marker (türkis). Was die Grundriss-Prüfung bemängelt, ist rot.")
         self.grundriss_zeile.layout().addWidget(self.s_grundriss)
         self.grundriss_info = label("", "klein", wort=True)
         self.grundriss_zeile.layout().addWidget(self.grundriss_info)
