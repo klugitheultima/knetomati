@@ -233,7 +233,7 @@ def _zungen_abstaende(teile, hub):
     return out
 
 
-@pytest.mark.parametrize("art,hub", [("links", -0.12), ("rechts", 0.12), ("y", 0.12)])
+@pytest.mark.parametrize("art,hub", [("links", -0.12), ("rechts", 0.12), ("y", -0.12)])
 def test_zungen_liegen_an_und_stehen_ab(art, hub):
     teile, _ = bg.weiche({"art": art})
     a = _zungen_abstaende(teile, hub)
@@ -314,3 +314,291 @@ def test_glb_gleis_zwei_module(tmp_path):
     j = _glb_json(glb)
     prim = j["meshes"][0]["primitives"][0]
     assert "TEXCOORD_0" in prim["attributes"] and "COLOR_0" in prim["attributes"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Weichen für die Oberfläche (Weg-UV, Öl, UV aller texturierten Teile), Y-Ruhelage, Zerstört je Stufe, Schultern
+
+def test_uv_weg_gerade_gleich_planar_und_bogen_laeuft_mit():
+    w = bg.Weg(25.0)
+    a = bg.schotterbett(w, farben=False)
+    b = a.kopie().uv_weg(w)
+    assert np.allclose(np.array(a.uv, dtype=float), np.array(b.uv, dtype=float), atol=1e-9)
+    wb = bg.Weg(25.0, 60.0, "links")
+    c = bg.schotterbett(wb, farben=False).uv_weg(wb)
+    # Gleismitte (u = 0) überall bei UV-u = 0, am Ende 5 ganze Kacheln (nahtlos zum gedrehten Anschlussgleis)
+    for (idx, _, _), uv in zip(c.faces, c.uv):
+        for i, (uu, vv) in zip(idx, uv):
+            s, q = wb.projektion(c.verts[i][0], c.verts[i][2])
+            assert uu == pytest.approx(q / 5.0, abs=1e-9)
+            assert vv == pytest.approx((s - 12.5) / 5.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("art", ["links", "rechts", "y"])
+def test_weiche_texturierte_teile_haben_uv(art):
+    teile, _ = bg.weiche({"art": art, "schotter_uv": "weg", "schotter_oel": 0.0})
+    for name, netz in teile.items():
+        for (idx, m, _), uv in zip(netz.faces, netz.uv):
+            if m in ("Rust", "Concrete", "Ballast"):
+                assert uv is not None and len(uv) == len(idx), (name, m)
+
+
+def test_weiche_langschwellen_ohne_rostfahnen():
+    """Lange Weichenschwellen: Beton-UV gedreht, quer eng um die Kachelmitte (die Rostfahnen der Textur liegen bei
+    u = 0,5 ± 0,279 und fallen nicht auf sie)."""
+    teile, _ = bg.weiche({"art": "links"})
+    g = teile["Gleis"]
+    us = []
+    for (idx, m, _), uv in zip(g.faces, g.uv):
+        xs = [g.verts[i][0] for i in idx]
+        if m == "Concrete" and max(xs) - min(xs) > 2.65:                     # nur lange Schwellen sind so lang
+            us += [u for u, _ in uv]
+    assert us and min(us) > 0.44 and max(us) < 0.56
+
+
+def test_weiche_zweig_uv_und_oel():
+    teile, _ = bg.weiche({"art": "links", "schotter_uv": "weg", "schotter_oel": 0.0})
+    teile0, _ = bg.weiche({"art": "links"})
+    geo = bg.weiche_geometrie({"art": "links"})
+    wz = geo["wege"]["zweig"]
+    g = teile["Gleis"]
+    # Schotter nahe C: UV-u = Querlage zum Zweig (Ölstreifen der Textur unter der Zweigmitte)
+    n = 0
+    for (idx, m, _), uv in zip(g.faces, g.uv):
+        if m != "Ballast":
+            continue
+        for i, (uu, vv) in zip(idx, uv):
+            x, _, z = g.verts[i]
+            s, q = wz.projektion(x, z)
+            if s > 20 and abs(q) < 2.7 and x < -2.65:            # nur das Zweigbett (außerhalb des Hauptbetts)
+                assert uu == pytest.approx(q / 5.0, abs=1e-6)
+                n += 1
+    assert n > 10
+    # ohne Öl in der Vertexfarbe: Gleismitte nicht dunkler als ±0,5 m (mit Öl deutlich dunkler)
+    def mitte_zu_rand(t):
+        f = {}
+        for (idx, m, _), fa in zip(t["Gleis"].faces, t["Gleis"].farben):
+            if m != "Ballast":
+                continue
+            for i, c in zip(idx, fa):
+                x, y, z = t["Gleis"].verts[i]
+                if 3.0 < z < 10.0 and y > -0.3:
+                    f.setdefault(round(x, 2), []).append(c[1])
+        return np.mean(f[0.0]) / np.mean(f[0.5])
+    assert mitte_zu_rand(teile) > 0.97
+    assert mitte_zu_rand(teile0) < 0.8
+
+
+def test_y_ruhelage_links():
+    """Y-Weiche: in Ruhe liegt die rechte Zunge an (Fahrweg nach links, Anschluss_B_L), der Clip schiebt um −Hub."""
+    teile, info = bg.weiche({"art": "y"})
+    assert info["zungen"]["anliegend_in_ruhe"] == "rechts"
+    assert info["zungen"]["versatz_clip_m"] == pytest.approx(-0.12)
+    a = _zungen_abstaende(teile, -0.12)
+    assert a["ruheR"]["abstand_m"] < 0.02 and a["ruheL"]["abstand_m"] >= 0.11
+    assert a["clipL"]["abstand_m"] < 0.02 and a["clipR"]["abstand_m"] >= 0.11
+
+
+@pytest.mark.parametrize("art,budgets", [("links", (2200, 1700, 1350)), ("y", (2200, 1800, 1450))])
+def test_weiche_zerstoert_je_stufe_im_budget(art, budgets):
+    for detail, b in zip(("voll", "mittel", "einfach"), budgets):
+        _, info = bg.weiche({"art": art, "detail": detail, "zerstoert_budget": b})
+        assert info["dreiecke"]["zerstoert_sichtbar"] <= b, (detail, info["dreiecke"])
+
+
+def test_schwelle_schultern():
+    ohne = bg.schwelle("beton", "voll", 1, 0, platten="mittel")
+    gleich = bg.schwelle("beton", "voll", 1, 0, platten="mittel", schultern=False)
+    assert ohne.verts == gleich.verts and ohne.faces == gleich.faces
+    for detail, platten, sch, soll in (("voll", "mittel", "voll", 94), ("mittel", "mittel", True, 46),
+                                       ("einfach", "flach", "einfach", 30)):
+        t = bg.schwelle("beton", detail, 1, 0, platten=platten, platten_material="SteelDark", stirnseiten=True,
+                        schultern=sch)
+        assert t.dreiecke() == soll
+        mn, mx = t.bbox()
+        assert mx[1] - mn[1] == pytest.approx(0.21, abs=1e-6)        # Hülle mit Schultern 0,21 m wie verlangt
+    k = bg.GNetz("k")
+    for seite in (-1.0, 1.0):
+        bg._schulter(k, 0.666 * seite, seite, -0.18, "Concrete")
+    assert bg._orient_volumen(k) > 0
+    # Holz: keine Schultern
+    assert bg.schwelle("holz", "voll", 1, 0, schultern="voll").dreiecke() == bg.schwelle("holz", "voll", 1, 0).dreiecke()
+
+
+def test_y_signal_und_antrieb_neben_dem_lichtraum_beider_zweige():
+    """Y: Signalkopf (Drehpunkt fest bei x = −2,3) in beiden Neigungen (±45°) und Antrieb bleiben außerhalb des
+    Lichtraums beider Zweige (entbogen); der Mast reicht über den Kopf (Hülle ≥ 1,8 m)."""
+    for detail in ("voll", "einfach"):
+        teile, _ = bg.weiche({"art": "y", "detail": detail})
+        sig = tris(teile["Weichensignal"])
+        sx, sy, sz = bg.WEICHE_STANDARD["signal"]
+        an = tris(teile["Antrieb"])
+        for grad in (45.0, -45.0):
+            c, s = math.cos(math.radians(grad)), math.sin(math.radians(grad))
+            r = np.stack([sig[..., 0] * c - sig[..., 1] * s, sig[..., 0] * s + sig[..., 1] * c, sig[..., 2]], -1)
+            r = r + np.array([-sx, sy + bg.WEICHE_STANDARD["planum"], sz])
+            t = np.concatenate([r, an])
+            for seite in ("links", "rechts"):
+                tz = gp.entbiegen_punkte(t.reshape(-1, 3), 60.0, seite).reshape(-1, 3, 3)
+                assert gp.lichtraum(tz)["ok"], (detail, grad, seite)
+        assert an[..., 1].max() - (-0.74) >= 1.8
+    # links/rechts unverändert: Antrieb bei 2,15, Mast unter dem Kopf
+    teile, _ = bg.weiche({"art": "links"})
+    a = tris(teile["Antrieb"])
+    assert a[..., 0].max() == pytest.approx(2.865, abs=1e-6)          # Handkurbel-Stutzen bei 2,785 + 0,08
+    assert a[..., 1].max() == pytest.approx(-0.64 + 1.5 - 0.16, abs=1e-6)
+
+
+@pytest.mark.parametrize("art", ["links", "rechts", "y"])
+def test_kabelkanal_liegt_auf_der_schotterschulter(art):
+    """Der Kabelkanal neben dem Antrieb schwebt nicht: Unterkante unter der Schotteroberfläche an seiner Außenkante,
+    Oberkante darüber."""
+    teile, _ = bg.weiche({"art": art})
+    q = bg._weiche_param({"art": art})
+    sx = 1.0 if q["antrieb_seite"] > 0 else -1.0
+    dx = q["antrieb_x"] - 2.15
+    v = np.asarray(teile["Antrieb"].verts)
+    xa = v[:, 0] * sx
+    sel = v[(xa > 2.4 + dx - 1e-6) & (xa < 2.5 + dx + 1e-6) & (v[:, 1] < -0.2)]
+    assert len(sel) >= 6
+    schotter = tris(teile["Gleis"], "Ballast")
+
+    def hoehe(x, z):          # höchste Schotterfläche senkrecht über/unter (x, z)
+        a, b, c = schotter[:, 0], schotter[:, 1], schotter[:, 2]
+        d = (b[:, 2] - c[:, 2]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 2] - c[:, 2])
+        ok = np.abs(d) > 1e-12
+        d = np.where(ok, d, 1.0)
+        l1 = ((b[:, 2] - c[:, 2]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (z - c[:, 2])) / d
+        l2 = ((c[:, 2] - a[:, 2]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (z - c[:, 2])) / d
+        l3 = 1 - l1 - l2
+        drin = ok & (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+        return (l1 * a[:, 1] + l2 * b[:, 1] + l3 * c[:, 1])[drin].max()
+    z0, z1 = sel[:, 2].min(), sel[:, 2].max()
+    for z in (z0 + 0.01, (z0 + z1) / 2, z1 - 0.01):
+        aussen = hoehe(sx * (2.5 + dx) - sx * 0.005, z)
+        innen = hoehe(sx * (2.4 + dx) + sx * 0.005, z)
+        assert sel[:, 1].min() < aussen and sel[:, 1].max() > innen, (z, aussen, innen)
+
+
+def _hoehe_ueber(dreiecke, x, z):
+    """Höchste Fläche aus ``dreiecke`` senkrecht über/unter (x, z), sonst −inf."""
+    a, b, c = dreiecke[:, 0], dreiecke[:, 1], dreiecke[:, 2]
+    d = (b[:, 2] - c[:, 2]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 2] - c[:, 2])
+    ok = np.abs(d) > 1e-12
+    d = np.where(ok, d, 1.0)
+    l1 = ((b[:, 2] - c[:, 2]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (z - c[:, 2])) / d
+    l2 = ((c[:, 2] - a[:, 2]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (z - c[:, 2])) / d
+    l3 = 1 - l1 - l2
+    drin = ok & (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+    h = (l1 * a[:, 1] + l2 * b[:, 1] + l3 * c[:, 1])[drin]
+    return h.max() if len(h) else -math.inf
+
+
+@pytest.mark.parametrize("art", ["links", "y"])
+@pytest.mark.parametrize("detail", ["voll", "einfach"])
+def test_zerstoert_brocken_liegen_auf(art, detail):
+    """Betonbrocken schweben nicht: jede Ecke liegt 2 cm im Schotter bzw. im Gelände (Bettfuß −0,64)."""
+    teile, _ = bg.weiche({"art": art, "detail": detail})
+    z = teile["Zerstoert"]
+    boden = np.concatenate([tris(z, "Ballast"), tris(z, "Grime")])
+    gelaende = bg.SCHOTTER_PROFIL[1][1]
+    v = np.array([z.verts[i] for idx, m, _ in z.faces if m == "ConcreteDark" for i in idx])
+    unten = v[np.isclose(v[:, 1], v[:, 1])]
+    n = 0
+    for p in unten:
+        h = max(_hoehe_ueber(boden, p[0], p[2]), gelaende)
+        if p[1] < h - 0.019 and p[1] > h - 0.021:
+            n += 1
+    assert n >= 4 * {"voll": 5, "einfach": 3}[detail]        # die vier Bodenecken jedes Brockens
+
+
+def _platten_abstaende(z):
+    """Abstand jeder losen Halteplatte (eine Rost-Fläche mit 4 Punkten) zum nächsten Beton."""
+    eltern = list(range(len(z.verts)))
+
+    def w(i):
+        while eltern[i] != i:
+            eltern[i] = eltern[eltern[i]]
+            i = eltern[i]
+        return i
+    for idx, _, _ in z.faces:
+        for i in idx[1:]:
+            eltern[w(i)] = w(idx[0])
+    gruppen = {}
+    for idx, m, _ in z.faces:
+        gruppen.setdefault(w(idx[0]), []).append((idx, m))
+    beton = tris(z, "Concrete")
+    out = []
+    for fl_ in gruppen.values():
+        if len(fl_) == 1 and fl_[0][1] == "Rust" and len(fl_[0][0]) == 4:
+            idx = fl_[0][0]
+            platte = np.array([[z.verts[idx[0]], z.verts[idx[k]], z.verts[idx[k + 1]]] for k in (1, 2)])
+            a = fl.abstand(platte, beton, grenze=0.2)["abstand_m"]
+            out.append(1.0 if a is None else a)
+    return out
+
+
+@pytest.mark.parametrize("art", ["links", "y"])
+def test_zerstoert_halteplatten_bleiben_auf_ihrer_schwelle(art):
+    """Zerstört: die losen Halteplatten (intakt 12 mm über der Schwelle, unter der Schiene) liegen auf ihrer Schwelle."""
+    teile, _ = bg.weiche({"art": art})
+    intakt, zerst = _platten_abstaende(teile["Gleis"]), _platten_abstaende(teile["Zerstoert"])
+    assert intakt and zerst
+    assert max(zerst) <= max(intakt) - 0.008, (max(zerst), max(intakt))     # ohne Schiene 9 mm tiefer: liegt auf
+
+
+def test_schotter_moos_staerke():
+    """``moos`` = 1 ändert nichts; stärker: außerhalb der Schienen grüner (G/R größer), innen unverändert."""
+    for s, u in ((3.0, 2.0), (12.5, -1.5), (7.0, 1.9), (12.5, 0.0)):
+        assert bg.schotter_farbe(s, u, -0.3, 25.0, "bewachsen", 0) == \
+            bg.schotter_farbe(s, u, -0.3, 25.0, "bewachsen", 0, moos=1.0)
+    def gruen(moos):
+        werte = [bg.schotter_farbe(s * 0.25, u, -0.3, 25.0, "bewachsen", 0, moos=moos)
+                 for s in range(20, 81) for u in (-2.0, -1.6, 1.6, 2.0)]
+        return sum(c[1] / max(c[0], 1e-6) for c in werte) / len(werte)
+    assert gruen(2.0) > gruen(1.0) + 0.1
+    assert bg.schotter_farbe(12.5, 0.0, -0.23, 25.0, "bewachsen", 0, moos=2.0) == \
+        bg.schotter_farbe(12.5, 0.0, -0.23, 25.0, "bewachsen", 0)
+    assert bg.schotter_farbe(12.5, 2.0, -0.4, 25.0, "sauber", 0, moos=2.0) == \
+        bg.schotter_farbe(12.5, 2.0, -0.4, 25.0, "sauber", 0)
+
+
+@pytest.mark.parametrize("art", ["links", "rechts", "y"])
+@pytest.mark.parametrize("detail", ["voll", "einfach"])
+def test_zerstoert_bleibt_in_der_huelle_des_intakten_modells(art, detail):
+    """Krater nicht unter die Bettunterkante, Trümmer nicht neben das Bett: die Zerstört-Fassung bleibt in der Hülle
+    (x, y) der intakten Weiche (Signal und Antrieb eingeschlossen)."""
+    teile, _ = bg.weiche({"art": art, "detail": detail})
+    q = bg._weiche_param({"art": art})
+    sx, sy, sz = q["signal"]
+    sig = tris(teile["Weichensignal"]) + np.array([sx, sy + q["planum"], sz])
+    intakt = np.concatenate([tris(teile["Gleis"]), tris(teile["Zungen"]), tris(teile["Antrieb"]), sig]).reshape(-1, 3)
+    z = tris(teile["Zerstoert"]).reshape(-1, 3)
+    assert z[:, 1].min() >= bg.SCHOTTER_PROFIL[0][1] - 1e-6
+    assert z[:, 0].min() >= intakt[:, 0].min() - 1e-6 and z[:, 0].max() <= intakt[:, 0].max() + 1e-6
+    assert z[:, 1].max() <= intakt[:, 1].max()
+
+
+def test_signal_oberkante_wie_bestand():
+    """Weichensignal: links/rechts Oberkante 1,05 m über SO, Y-Mast 1,27 m (Höhen der Vorlage)."""
+    for art, soll in (("links", 1.05), ("rechts", 1.05)):
+        teile, _ = bg.weiche({"art": art})
+        q = bg._weiche_param({"art": art})
+        assert tris(teile["Weichensignal"])[..., 1].max() + q["signal"][1] + q["planum"] == pytest.approx(soll, abs=1e-6)
+    teile, _ = bg.weiche({"art": "y"})
+    assert tris(teile["Antrieb"])[..., 1].max() == pytest.approx(1.27, abs=1e-6)
+
+
+@pytest.mark.parametrize("art", ["links", "y"])
+def test_zerstoert_signal_liegt_auf(art):
+    """Das umgestürzte Weichensignal liegt auf dem Boden (Ecken 5 mm im Schotter bzw. Gelände), es schwebt nicht."""
+    teile, _ = bg.weiche({"art": art})
+    z = teile["Zerstoert"]
+    mk = np.array([z.verts[i] for idx, m, _ in z.faces if m == "Marking" for i in idx])
+    lo, hi = mk.min(0) - 0.25, mk.max(0) + 0.25
+    v = np.array([z.verts[i] for idx, m, _ in z.faces if m in ("Marking", "SteelDark") for i in idx])
+    v = v[(v >= lo).all(1) & (v <= hi).all(1)]
+    boden = np.concatenate([tris(z, "Ballast"), tris(z, "Grime")])
+    gelaende = bg.SCHOTTER_PROFIL[1][1]
+    auf = [p for p in v if abs(p[1] - (max(_hoehe_ueber(boden, p[0], p[2]), gelaende) - 0.005)) < 1e-4]
+    assert len(auf) >= 4

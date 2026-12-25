@@ -158,3 +158,16 @@ def test_oberflaeche_auf_gleis_glb(tmp_path):
     assert np.allclose(alt["Ballast"]["farben"], neu["Ballast"]["farben"], atol=1e-6)
     with pytest.raises(ValueError):                       # Patina nur einmal
         bg.oberflaeche(ziel, tmp_path / "doppelt.glb", texturen=False)
+
+
+def test_holz_schwelle_textur_nahtlos_und_dunkel():
+    t = bg.holz_schwelle_textur(256, seed=3)
+    assert t["rgb"].shape == (256, 256, 3) and 0.0 <= t["rgb"].min() and t["rgb"].max() <= 1.0
+    for k in ("rgb", "rauheit"):
+        nx, ny = _naht(t[k])
+        assert nx < 2.5 and ny < 2.5, (k, nx, ny)
+    mittel = dt.linear_zu_srgb(dt.mittelfarbe(t)) * 255
+    assert np.allclose(mittel, bg.HOLZ_SCHWELLE_SRGB, atol=6)
+    # Fasern entlang u: längs (Bildbreite) ruhiger als quer
+    assert np.abs(np.diff(t["rgb"].mean(2), axis=1)).mean() < np.abs(np.diff(t["rgb"].mean(2), axis=0)).mean()
+    assert bg.OBERFLAECHE_TEXTUREN["Wood"] == "holz"

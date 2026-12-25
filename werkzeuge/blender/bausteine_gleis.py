@@ -167,6 +167,21 @@ class GNetz:
             self.uv[k] = [(q[ach[0]] / kachel + du, q[ach[1]] / kachel + dv) for q in p]
         return self
 
+    def uv_weg(self, weg, kachel=5.0, material=None):
+        """UV entlang eines Weges (Gleisachse) statt planar: u = quer/kachel, v = (s − Start)/kachel, mit s und quer
+        aus ``weg.projektion``. Auf einem geraden Weg ab z = +L/2 ist das genau ``uv_planar``; auf einem Bogen läuft
+        die Kachel mit dem Gleis (wie ein vom Kurvenbauer gebogenes Modul) – Quer-Bänder einer Detailtextur
+        (Ölstreifen, Bremsstaub) liegen dann auch im Zweig unter Gleismitte und Schienen."""
+        z0 = weg.z0
+        for k, (idx, m, _) in enumerate(self.faces):
+            if material is None or m == material:
+                uv = []
+                for i in idx:
+                    s, u = weg.projektion(self.verts[i][0], self.verts[i][2])
+                    uv.append((u / kachel, (s - z0) / kachel))
+                self.uv[k] = uv
+        return self
+
     def dreiecke(self, material=None):
         return sum(len(f[0]) - 2 for f in self.faces if material is None or f[1] == material)
 
@@ -495,10 +510,13 @@ def _platte(netz, u, y, material, laenge_quer=0.34, unten=0.18, oben=0.10, hoehe
 
 def schwelle(art="beton", detail="mittel", seed=0, nummer=0, laenge=2.6, breite=0.25, hoehe=0.16, unten=-0.34,
              schienen=(-0.836, 0.836), platten="mittel", material=None, platten_material="Rust", varianten=True,
-             farben=True, stirnseiten=False):
+             farben=True, stirnseiten=False, schultern=False):
     """Eine Schwelle im eigenen Rahmen (Mitte x = z = 0, Höhen absolut zur SO). ``schienen``: u der Halteplatten.
     ``stirnseiten``: auch die Fassung „einfach“ bekommt geschlossene Kopfenden (+4 Dreiecke; ohne sie sieht man
     schräg von außen in die Schwelle hinein).
+    ``schultern`` (nur Beton): gegossene Schultern beidseits jeder Halteplatte als Keil (Kante zur Platte 4,5 cm hoch,
+    nach außen auslaufend) – ``"voll"``/True mit Stirndreiecken (6 Dreiecke je Schulter), ``"einfach"`` ohne (4).
+    Standard False = wie bisher.
     Varianten über (seed, nummer): Beton mit Abplatzung an einer Oberkante und Druckstellen, Holz mit Stirnrissen,
     abgesunkenen Enden und Druckstellen; dazu kleine Lageabweichung (in ``schwelle_lage``)."""
     if art not in SCHWELLEN_ARTEN:
@@ -597,12 +615,44 @@ def schwelle(art="beton", detail="mittel", seed=0, nummer=0, laenge=2.6, breite=
     if platten and platten != "keine":
         for u in schienen:
             _platte(n, u, yo, platten_material, detail=platten, schrauben=(art == "holz"))
+    if schultern and art == "beton":
+        for u in schienen:
+            for seite in (-1.0, 1.0):
+                _schulter(n, u + seite * 0.17, seite, yo, mat, mit_stirn=(schultern != "einfach"))
     # UV: Schwellenkörper in Kacheln zu 3 m mit u quer fest (u = x/3 + 0,5, die ganze Schwelle in einer Kachel,
     # damit Rostfahnen der Detailtextur genau unter den Platten liegen), v je Schwelle versetzt (keine sichtbare
     # Wiederholung); übrige Teile (Platten, Schrauben) in Metern
     ruv = _rng(seed, nummer, 3)
     n.uv_box(SCHWELLE_UV_KACHEL, (0.5, ruv.random()), material=mat)
     return n.uv_box(1.0, (ruv.random(), ruv.random()))
+
+
+def _flaeche_nach(netz, idx, material, soll, farbe=None):
+    """Fläche anlegen und so drehen, dass ihre Normale in Richtung ``soll`` zeigt."""
+    p = [netz.verts[i] for i in idx]
+    a, b, c = p[0], p[1], p[2]
+    nrm = ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+           (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+           (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    if sum(x * y for x, y in zip(nrm, soll)) < 0:
+        idx = tuple(reversed(idx))
+    netz.flaeche(idx, material, farbe=farbe)
+
+
+def _schulter(netz, x_innen, seite, yo, material, hoehe=0.05, breite=0.07, tiefe=0.16, mit_stirn=True):
+    """Gegossene Schulter einer Spannbetonschwelle: Keil neben der Halteplatte (``seite`` −1 links, +1 rechts der
+    Platte), senkrechte Fläche zur Platte, Schräge nach außen; Unterkante 1 cm im Beton (die vertiefte Mitte fällt
+    dort leicht ab, kein Spalt)."""
+    x_aussen = x_innen + seite * breite
+    y0, y1 = yo - 0.01, yo + hoehe
+    zh = tiefe / 2
+    A0, B0, C0 = (netz.punkt((x_innen, y0, -zh)), netz.punkt((x_innen, y1, -zh)), netz.punkt((x_aussen, y0, -zh)))
+    A1, B1, C1 = (netz.punkt((x_innen, y0, zh)), netz.punkt((x_innen, y1, zh)), netz.punkt((x_aussen, y0, zh)))
+    _flaeche_nach(netz, (A0, B0, B1, A1), material, (-seite, 0.0, 0.0))
+    _flaeche_nach(netz, (B0, C0, C1, B1), material, (seite * hoehe, breite, 0.0))
+    if mit_stirn:
+        _flaeche_nach(netz, (A0, C0, B0), material, (0.0, 0.0, -1.0))
+        _flaeche_nach(netz, (A1, B1, C1), material, (0.0, 0.0, 1.0))
 
 
 def schwelle_lage(seed, nummer, varianten=True):
@@ -671,11 +721,12 @@ def _profil_hoehe(profil, u):
     return -math.inf
 
 
-def schotter_farbe(s, u, v, laenge, variante="sauber", seed=0, spur=0.836, oel=1.0):
+def schotter_farbe(s, u, v, laenge, variante="sauber", seed=0, spur=0.836, oel=1.0, moos=1.0):
     """Vertexfarbe (Multiplikator) des Schotters an (s, u, v). Gemeinsamer Teil für beide Varianten: Ölstreifen in
     Gleismitte, hellere verdichtete Schulter, erdiger Fuß. Bewachsen: Erde und Moosinseln nur außerhalb der Schienen
     (|u| > spur + 0.3), zu den Modulenden hin ausgeblendet (nahtlos zu „sauber“). ``oel``: Stärke des Ölstreifens
-    (0, wenn eine Detailtextur den Ölstreifen trägt – sonst wirkt er doppelt)."""
+    (0, wenn eine Detailtextur den Ölstreifen trägt – sonst wirkt er doppelt). ``moos`` (bewachsen): Stärke des
+    Bewuchses (1 = bisher; größer = mehr Fläche und satteres Grün, z. B. über einer grauen Detailtextur)."""
     au = abs(u)
     f = 0.86 + 0.04 * _periodisch(s, laenge, seed + 5)
     oel_anteil = oel * (1.0 - _glatt(0.15, 0.5, au)) * (0.55 + 0.1 * _periodisch(s, laenge, seed + 9))
@@ -687,16 +738,17 @@ def schotter_farbe(s, u, v, laenge, variante="sauber", seed=0, spur=0.836, oel=1
     if variante == "bewachsen":
         fenster = math.sin(math.pi * min(1.0, max(0.0, s / laenge))) ** 0.6
         aussen = _glatt(spur + 0.25, spur + 0.6, au)
-        moos = max(0.0, _periodisch(s + 3.1 * u, laenge, seed + 13, terme=4)) * 1.6
+        staerke = float(moos)
+        moos = max(0.0, _periodisch(s + 3.1 * u, laenge, seed + 13, terme=4) + 0.25 * (staerke - 1.0)) * 1.6 * staerke
         moos = min(1.0, moos) * aussen * fenster
         erde = 0.25 * fenster
         rgb = [c * (1.0 - erde * k) for c, k in zip(rgb, (0.35, 0.4, 0.45))]
-        rgb = [c * _lerp(1.0, m, moos) for c, m in zip(rgb, (0.72, 1.0, 0.55))]
+        rgb = [c * _lerp(1.0, m ** staerke, moos) for c, m in zip(rgb, (0.72, 1.0, 0.55))]
     return tuple(min(1.0, max(0.0, c)) for c in rgb)
 
 
 def schotterbett(weg, stuetz=2.5, profil=None, zusatz=(-1.15, -0.5, 0.5, 1.15), variante="sauber",
-                 material=None, seed=0, uv_kachel=5.0, farben=True, stationen=None, oel=1.0):
+                 material=None, seed=0, uv_kachel=5.0, farben=True, stationen=None, oel=1.0, moos=1.0):
     """Schotterbett entlang ``weg`` (offene Schale ohne Boden und Stirnseiten wie im Bestand). Querschnitt nach
     ``profil``; ``zusatz`` fügt Punkte auf der Oberseite ein (für Ölstreifen und Moos, Querschnitt unverändert).
     UV planar x/5, z/5. ``oel``: Stärke des Ölstreifens in der Vertexfarbe (siehe ``schotter_farbe``)."""
@@ -713,7 +765,8 @@ def schotterbett(weg, stuetz=2.5, profil=None, zusatz=(-1.15, -0.5, 0.5, 1.15), 
             idx = (ids[i][j], ids[i][j + 1], ids[i + 1][j + 1], ids[i + 1][j])
             fa = None
             if farben:
-                fa = [schotter_farbe(st[a], profil[b][0], profil[b][1], weg.laenge, variante, seed, oel=oel)
+                fa = [schotter_farbe(st[a], profil[b][0], profil[b][1], weg.laenge, variante, seed, oel=oel,
+                                     moos=moos)
                       for a, b in ((i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j))]
             n.flaeche(idx, mat, farbe=fa)
     return n.uv_planar(uv_kachel)
@@ -721,12 +774,12 @@ def schotterbett(weg, stuetz=2.5, profil=None, zusatz=(-1.15, -0.5, 0.5, 1.15), 
 
 def schotter_zweig(ast, basis_hoehe, stuetz=2.5, profil=None, zusatz=(-1.15, -0.5, 0.5, 1.15), material="Ballast",
                    variante="sauber", seed=0, uv_kachel=5.0, von_rechts=False, toleranz=0.02, tauchen=0.04,
-                   farben=True, stationen=None):
+                   farben=True, stationen=None, oel=1.0):
     """Schotter eines abzweigenden Gleises, verschnitten mit dem vorhandenen Bett: ``basis_hoehe(x, z)`` = Höhe des
     Bettes (−inf außerhalb). Jeder Querschnitt behält alle Profilpunkte (gleiche Topologie, keine Löcher); Punkte,
     die nicht mindestens ``toleranz`` über dem Bett liegen, werden ``tauchen`` m unter das Bett gedrückt. Flächen,
     deren Ecken alle untergetaucht sind, entfallen (Dreiecksbudget). ``von_rechts`` ist ohne Wirkung (früher
-    Schnittrichtung; bleibt für Aufrufer erhalten)."""
+    Schnittrichtung; bleibt für Aufrufer erhalten). ``oel`` wie bei ``schotterbett``."""
     prof = _profil_einfuegen(profil or SCHOTTER_PROFIL, zusatz or ())
     st = sorted(stationen) if stationen else _stationen(ast.laenge, stuetz)
     n = GNetz("Schotter_Zweig")
@@ -755,7 +808,8 @@ def schotter_zweig(ast, basis_hoehe, stuetz=2.5, profil=None, zusatz=(-1.15, -0.
                 idx.append(ids[a][b])
             fa = None
             if farben:
-                fa = [schotter_farbe(st[a], prof[b][0], prof[b][1], ast.laenge, variante, seed) for a, b in ecken]
+                fa = [schotter_farbe(st[a], prof[b][0], prof[b][1], ast.laenge, variante, seed, oel=oel)
+                      for a, b in ecken]
             n.flaeche(idx, material, farbe=fa)
     return n.uv_planar(uv_kachel)
 
@@ -925,56 +979,69 @@ def _zunge(netz, punkte, breiten, y_oben=0.0, material="SteelWorn", fuss_materia
     netz.anhaengen(_nach_aussen(z))
 
 
-def _antrieb(netz, seite, z_spitze, x_signal, z_signal, y_mast_oben, schotter_hoehe_fn):
-    """Weichenantrieb (Gehäuse auf verlängerten Schwellen), Stellstange zur Zunge, Mast des Weichensignals."""
+def _antrieb(netz, seite, z_spitze, x_signal, z_signal, y_mast_oben, schotter_hoehe_fn, x_innen=2.15, mast_dz=0.0):
+    """Weichenantrieb (Gehäuse auf verlängerten Schwellen), Stellstange zur Zunge, Mast des Weichensignals.
+    ``x_innen``: Innenkante des Gehäuses (|x|), ``mast_dz``: Versatz des Mastes in z gegenüber dem Signal."""
     sx = 1.0 if seite > 0 else -1.0
-    xa, xb = sx * 2.15, sx * 2.78
+    dx = x_innen - 2.15
+    xa, xb = sx * x_innen, sx * (2.78 + dx)
     za, zb = z_spitze - 0.75, z_spitze + 0.25          # bleibt innerhalb des Moduls (z <= L/2 − 0,12)
     yb, yt = -0.30, 0.06
     x0, x1 = min(xa, xb), max(xa, xb)
     _quader(netz, (x0, yb, za), (x1, yt, zb), "SteelDark")
     # Deckel mit Überstand und Griffleiste
     _quader(netz, (x0 - 0.03, yt, za - 0.03), (x1 + 0.03, yt + 0.035, zb + 0.03), "SteelDark", boden=True)
-    _quader(netz, (min(sx * 2.4, sx * 2.55), yt + 0.035, z_spitze - 0.03), (max(sx * 2.4, sx * 2.55), yt + 0.06,
-            z_spitze + 0.03), "Steel")
+    _quader(netz, (min(sx * (2.4 + dx), sx * (2.55 + dx)), yt + 0.035, z_spitze - 0.03),
+            (max(sx * (2.4 + dx), sx * (2.55 + dx)), yt + 0.06, z_spitze + 0.03), "Steel")
     # Handkurbel-Stutzen und Kabelkanal
-    xs = sx * 2.785
+    xs = sx * (2.785 + dx)
     _quader(netz, (min(xs, xs + sx * 0.08), -0.12, zb - 0.2), (max(xs, xs + sx * 0.08), -0.05, zb - 0.12), "Steel")
-    _quader(netz, (min(sx * 2.4, sx * 2.5), -0.42, za - 1.2), (max(sx * 2.4, sx * 2.5), -0.34, za), "SteelDark",
-            ohne=("-z",))
+    # Kabelkanal liegt auf der Schotterschulter (Unterkante 2 cm im Schotter an der Außenkante)
+    xk0, xk1 = sx * (2.4 + dx), sx * (2.5 + dx)
+    hk = [schotter_hoehe_fn(x, z) for x in (xk0, xk1) for z in (za - 1.2, za - 0.6, za)]
+    yk0, yk1 = min(hk) - 0.02, max(hk) + 0.06
+    _quader(netz, (min(xk0, xk1), yk0, za - 1.2), (max(xk0, xk1), yk1, za), "SteelDark", ohne=("-z",))
     # Antriebsstange (fest) vom Gehäuse bis kurz vor die Zunge (unter SO)
     xi = sx * 0.95
     _quader(netz, (min(xi, xa), -0.16, z_spitze - 0.025), (max(xi, xa), -0.11, z_spitze + 0.025), "Steel")
     # Mast des Weichensignals (steht auf der Schotterschulter)
-    yb_m = schotter_hoehe_fn(x_signal, z_signal) - 0.05
+    zm = z_signal + mast_dz
+    yb_m = schotter_hoehe_fn(x_signal, zm) - 0.05
     r = 0.04
-    _quader(netz, (x_signal - r, yb_m, z_signal - r), (x_signal + r, y_mast_oben, z_signal + r), "SteelDark",
+    _quader(netz, (x_signal - r, yb_m, zm - r), (x_signal + r, y_mast_oben, zm + r), "SteelDark",
             ohne=("-y",))
-    _quader(netz, (x_signal - 0.12, yb_m, z_signal - 0.12), (x_signal + 0.12, yb_m + 0.1, z_signal + 0.12),
+    _quader(netz, (x_signal - 0.12, yb_m, zm - 0.12), (x_signal + 0.12, yb_m + 0.1, zm + 0.12),
             "Concrete")
 
 
-def weichensignal(art="links"):
+def weichensignal(art="links", halter_hinten=0.0):
     """Kopf des Weichensignals im **eigenen Knotenrahmen** (Ursprung = Drehpunkt). Links/rechts: zwei Tafeln über
     Kreuz, die Ansicht wechselt mit 90° um Y: Tafel A (in der xy-Ebene) mit senkrechtem weißem Balken = gerade,
     Tafel B (in der yz-Ebene) mit schrägem Balken zum Abzweig. Y: eine Tafel mit senkrechtem Balken, die sich um Z
-    zur Fahrtseite neigt. Ohne Farbe eindeutig: Form des Balkens."""
+    zur Fahrtseite neigt. Ohne Farbe eindeutig: Form des Balkens.
+    ``halter_hinten`` > 0 (Y): der Kopf hängt an einem kurzen Halter **auf seiner Drehachse** (z), der Mast steht
+    ``halter_hinten`` m dahinter; der Kopf ist dann so klein, dass er in beiden Neigungen (±45°) neben dem Lichtraum
+    bleibt (Ausdehnung zur Gleismitte ≤ 0,16 m)."""
     n = GNetz("Weichensignal")
     d = 0.012
     if art == "y":
-        b, h = 0.22, 0.30
+        b, h, bal = (0.18, 0.26, 0.10) if halter_hinten else (0.22, 0.30, 0.12)
         _quader(n, (-b / 2, -h / 2, -d), (b / 2, h / 2, d), "SteelDark")
         for z, flip in ((d + 0.002, False), (-d - 0.002, True)):
-            q = [(-0.035, -0.12, z), (0.035, -0.12, z), (0.035, 0.12, z), (-0.035, 0.12, z)]
+            q = [(-0.035, -bal, z), (0.035, -bal, z), (0.035, bal, z), (-0.035, bal, z)]
             idx = [n.punkt(p) for p in q]
             n.flaeche(tuple(reversed(idx)) if flip else tuple(idx), "Marking")
-        _quader(n, (-0.03, -h / 2 - 0.09, -0.03), (0.03, -h / 2, 0.03), "SteelDark")
+        if halter_hinten:
+            # Halter auf der Drehachse nach hinten (−z) bis 5 mm in den Mast (Mastvorderseite bei −halter + 0,04)
+            _quader(n, (-0.022, -0.022, -(halter_hinten - 0.035)), (0.022, 0.022, -d), "SteelDark")
+        else:
+            _quader(n, (-0.03, -h / 2 - 0.09, -0.03), (0.03, -h / 2, 0.03), "SteelDark")
         return n
-    b, h = 0.24, 0.30
+    b, h = 0.24, 0.38                         # Oberkante 1,05 m über SO wie der Bestand
     # Tafel A: xy-Ebene, senkrechter Balken
     _quader(n, (-b / 2, -h / 2, -d), (b / 2, h / 2, d), "SteelDark")
     for z, flip in ((d + 0.002, False), (-d - 0.002, True)):
-        q = [(-0.035, -0.12, z), (0.035, -0.12, z), (0.035, 0.12, z), (-0.035, 0.12, z)]
+        q = [(-0.035, -0.15, z), (0.035, -0.15, z), (0.035, 0.15, z), (-0.035, 0.15, z)]
         idx = [n.punkt(p) for p in q]
         n.flaeche(tuple(reversed(idx)) if flip else tuple(idx), "Marking")
     # Tafel B: yz-Ebene, schräger Balken (zum Abzweig hin ansteigend, vom Zug aus gesehen)
@@ -982,8 +1049,8 @@ def weichensignal(art="links"):
     sg = 1.0 if art == "links" else -1.0      # lokal +z wird in Abzweigstellung zu Welt +x
     w = 0.035
     for x, flip in ((d + 0.002, True), (-d - 0.002, False)):
-        a = (x, -0.11, sg * 0.085)
-        e = (x, 0.11, -sg * 0.085)
+        a = (x, -0.14, sg * 0.085)
+        e = (x, 0.14, -sg * 0.085)
         # Balken als Parallelogramm senkrecht zur Linie a-e
         lz, ly = e[2] - a[2], e[1] - a[1]
         ln = math.hypot(lz, ly)
@@ -1009,7 +1076,8 @@ WEICHE_STANDARD = {
     "spur_mitte": 0.836,
     "zungen_hub": 0.12,
     "zungen_versatz": None,       # Verschiebung der Zungen im Clip zur zweiten Stellung (None: links −hub,
-                                  # rechts +hub, y +hub); daraus folgt, welche Zunge in Ruhe anliegt
+                                  # rechts +hub, y −hub); daraus folgt, welche Zunge in Ruhe anliegt. Y: Ruhe =
+                                  # Fahrweg nach links (rechte Zunge liegt an), Clip Weiche_Rechts schiebt um −hub
     "zungen_spitze": 0.4,         # Weglänge der Zungenspitze ab A
     "zungen_wurzel": 5.0,         # Weglänge der Zungenwurzel
     "radlenker_laenge": 4.0,
@@ -1019,11 +1087,19 @@ WEICHE_STANDARD = {
     "schotter_variante": "sauber",
     "signal": [2.3, 1.5, 10.9],   # Drehpunkt des Weichensignals im Weiche-Knoten (y lokal, Knoten bei planum)
     "antrieb_seite": None,        # +1 rechts | −1 links; None = gegenüber dem Abzweig (Y: links)
+    "antrieb_x": None,            # Innenkante des Antriebsgehäuses (|x|); None: 2,15 (Y: 2,25, weil sich beide Zweige
+                                  # vom Antrieb weg- bzw. zu ihm hinbiegen und der Lichtraum sonst verletzt wäre)
+    "mast_hinten": None,          # Mast hinter dem Signalkopf (m in −z); None: 0 = Mast unter dem Kopf (Y: 0,09,
+                                  # der Kopf hängt an einem Halter auf seiner Drehachse, der Mast reicht darüber)
+    "mast_oben": None,            # Mastspitze über dem Drehpunkt (m); None: −0,16 (im Kopf; Y: +0,41 = Höhe des Bestands)
     "planum": -0.64,
     "seed": 0,
     "stuetz_bogen": 3.125,        # Stützpunktabstand gebogener Schienen
     "farben": True,
     "zerstoert_budget": 2200,     # Dreiecke im Zustand zerstört (Zerstoert + Antrieb)
+    "schotter_oel": 1.0,          # Ölstreifen in der Vertexfarbe (0, wenn eine Detailtextur ihn malt)
+    "schotter_uv": "planar",      # planar (x/5, z/5) | weg: UV läuft mit jedem Gleis (Bett und Zweig), so liegen
+                                  # Quer-Bänder einer Detailtextur auch im Bogen unter Gleismitte und Schienen
 }
 
 
@@ -1037,10 +1113,19 @@ def _weiche_param(p):
         raise ValueError(f"weiche: art {WEICHEN_ARTEN}")
     if q["radius"] < NORM["radius_min"] - 1e-9:
         raise ValueError(f"weiche: Radius mindestens {NORM['radius_min']} m")
+    if q["schotter_uv"] not in ("planar", "weg"):
+        raise ValueError("weiche: schotter_uv planar | weg")
     if q["zungen_versatz"] is None:
-        q["zungen_versatz"] = -q["zungen_hub"] if q["art"] == "links" else q["zungen_hub"]
+        # links/rechts: Ruhe = Abzweig; Y: Ruhe = Fahrweg nach links (die rechte Zunge liegt an der rechten
+        # Backenschiene, die Räder laufen in den linken Zweig)
+        q["zungen_versatz"] = q["zungen_hub"] if q["art"] == "rechts" else -q["zungen_hub"]
     if q["antrieb_seite"] is None:
         q["antrieb_seite"] = {"links": 1, "rechts": -1, "y": -1}[q["art"]]
+    y_ = q["art"] == "y"
+    for k, (normal, y_wert) in {"antrieb_x": (2.15, 2.25), "mast_hinten": (0.0, 0.09),
+                                "mast_oben": (-0.16, 0.41)}.items():
+        if q[k] is None:
+            q[k] = y_wert if y_ else normal
     if q["art"] == "rechts" and p and "signal" not in p:
         q["signal"] = [-2.3, 1.5, 10.9]
     if q["art"] == "y" and p and "signal" not in p:
@@ -1243,6 +1328,7 @@ def weiche(p=None):
     zs = pl[1][1]
     xs0, xs1 = pl[1][0] - 0.03, pr[1][0] + 0.03          # endet vor dem Steg der Backenschiene
     _quader(zn, (min(xs0, xs1), -0.16, zs - 0.02), (max(xs0, xs1), -0.12, zs + 0.02), "Steel")
+    zn.uv_box(1.0)                  # UV in Metern (Detailtextur Rost an Steg und Fuß)
     # Antrieb + Signalmast
     an = GNetz("Antrieb")
     sx, sy, sz = q["signal"]
@@ -1254,9 +1340,12 @@ def weiche(p=None):
         s, u = hauptweg.projektion(x, z)
         return _profil_hoehe(SCHOTTER_PROFIL, u) if 0 <= s <= L else -0.74
 
-    _antrieb(an, q["antrieb_seite"], zs, sx, sz, planum + sy - 0.16, bett_hoehe_haupt)
+    _antrieb(an, q["antrieb_seite"], zs, sx, sz, planum + sy + q["mast_oben"], bett_hoehe_haupt,
+             x_innen=q["antrieb_x"], mast_dz=-q["mast_hinten"])
+    an.uv_box(SCHWELLE_UV_KACHEL, material="Concrete")
+    an.uv_box(1.0)
     # Weichensignal im Knotenrahmen
-    sig = weichensignal(q["art"])
+    sig = weichensignal(q["art"], halter_hinten=q["mast_hinten"])
     # Schwellen
     sw = _weichen_schwellen(geo, sd, pd, seed, farben, q)
     gl.anhaengen(sw["netz"])
@@ -1268,7 +1357,8 @@ def weiche(p=None):
         von_rechts = q["art"] == "rechts"
     mat_sch = "Ballast" if q["schotter_variante"] == "sauber" else "BallastBewachsen"
     zus = (-0.5, 0.5) if (q["detail"] == "voll" and q["art"] != "y") else ()
-    bett = schotterbett(basis, 2.5, zusatz=zus, variante=q["schotter_variante"], seed=seed, farben=farben)
+    bett = schotterbett(basis, 2.5, zusatz=zus, variante=q["schotter_variante"], seed=seed, farben=farben,
+                        oel=q["schotter_oel"])
 
     def basis_hoehe(x, z):
         s, u = basis.projektion(x, z)
@@ -1277,7 +1367,10 @@ def weiche(p=None):
         return _profil_hoehe(SCHOTTER_PROFIL, u)
 
     ast = schotter_zweig(zweig, basis_hoehe, 2.5, zusatz=zus, material=mat_sch, variante=q["schotter_variante"],
-                         seed=seed, von_rechts=von_rechts, farben=farben)
+                         seed=seed, von_rechts=von_rechts, farben=farben, oel=q["schotter_oel"])
+    if q["schotter_uv"] == "weg":
+        bett.uv_weg(basis)
+        ast.uv_weg(zweig)
     gl.anhaengen(bett).anhaengen(ast)
     teile = {"Gleis": gl, "Zungen": zn, "Antrieb": an, "Weichensignal": sig}
     # Zerstört-Fassung im Budget (sichtbar: Zerstoert + Antrieb): notfalls mehr Schwellen „weggesprengt“
@@ -1391,9 +1484,9 @@ def _weichen_schwellen(geo, sd, pd, seed, farben, q):
             # lange Weichenschwelle quer zur Achse
             if q["antrieb_seite"] and i < 3 and z > L / 2 - 2.2:
                 if q["antrieb_seite"] > 0:
-                    xr = max(xr, 2.9)
+                    xr = max(xr, max(2.9, q["antrieb_x"] + 0.75))
                 else:
-                    xl = min(xl, -2.9)
+                    xl = min(xl, -max(2.9, q["antrieb_x"] + 0.75))
             t = GNetz("s")
             lage = schwelle_lage(seed, i)
             _quader(t, (xl, unten, -B2), (xr, yo, B2), mat)
@@ -1404,6 +1497,9 @@ def _weichen_schwellen(geo, sd, pd, seed, farben, q):
                 xp = xl + tt * (xr - xl)
                 _platte(t, xp, yo, "Rust", laenge_quer=0.34 + breite, detail="flach" if pd != "keine" else "keine") \
                     if pd != "keine" else None
+            ruv = _rng(seed, i, 3)
+            _uv_langschwelle(t, mat, (unten + yo) / 2, ruv.random())
+            t.uv_box(1.0, (ruv.random(), ruv.random()))
             # nur kleiner Lageversatz (lange Schwellen liegen ruhiger)
             dl, dq, dr, senk = lage
             n.anhaengen(t.abbilden(lambda pp, z=z, dl=dl, senk=senk: (pp[0], pp[1] - senk * 0.5, pp[2] + z + dl * 0.3)))
@@ -1435,6 +1531,28 @@ def _weichen_schwellen(geo, sd, pd, seed, farben, q):
     return {"netz": n, "lang": lang, "einzeln_a": einzeln_a, "einzeln_b": einzeln_b, "s_trenn": s_trenn}
 
 
+def _uv_langschwelle(t, material, y_mitte, versatz_v, kachel=SCHWELLE_UV_KACHEL):
+    """UV einer langen Weichenschwelle (Rahmen: x längs, z quer um 0) für dieselbe Betontextur wie die Einzelschwellen,
+    aber **gedreht**: die Schwellenlänge läuft entlang v, quer liegt u eng um die Kachelmitte (0,5 ± 0,05). Die
+    Rostfahnen der Textur (Bänder bei u = 0,5 ± Spur/Kachel) fallen so nicht auf die langen Schwellen, deren Platten an
+    wechselnden Stellen sitzen – kein Fleck ohne Grund."""
+    for k, (idx, m, _) in enumerate(t.faces):
+        if m != material or t.uv[k] is not None:
+            continue
+        p = [t.verts[i] for i in idx]
+        a, b, c = p[0], p[1], p[2]
+        n = (abs((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])),
+             abs((b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])),
+             abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])))
+        if n[1] >= max(n[0], n[2]):                       # oben/unten
+            t.uv[k] = [(0.5 + q[2] / kachel, q[0] / kachel + versatz_v) for q in p]
+        elif n[2] >= n[0]:                                # Längsseiten
+            t.uv[k] = [(0.5 + (q[1] - y_mitte) / kachel, q[0] / kachel + versatz_v) for q in p]
+        else:                                             # Stirnseiten
+            t.uv[k] = [(0.5 + q[2] / kachel, q[1] / kachel + versatz_v) for q in p]
+    return t
+
+
 def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
     """Zerstört-Fassung aus den Teilen Gleis, Zungen und Weichensignal (der Antrieb bleibt im Modell): Krater mit
     Brandfleck, hochgebogene und verschobene Schienen, verworfene und fehlende Schwellen, umgestürztes Signal,
@@ -1447,7 +1565,8 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
     kx = 0.35 * hz["x"] + r.uniform(-0.3, 0.3)
     kz = 0.5 * (hz["z"] + (L / 2 - q["zungen_wurzel"])) + r.uniform(-0.6, 0.6)
     kr = 3.3
-    tief = 0.85
+    tief = 0.6
+    sohle = SCHOTTER_PROFIL[0][1]            # Bettunterkante: der Krater geht nicht tiefer (Hülle wie der Bestand)
     z = GNetz("Zerstoert")
 
     def krater_dy(x, zz):
@@ -1466,11 +1585,13 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
         basis, zweig = geo["wege"]["gerade"], geo["wege"]["zweig"]
         von_rechts = q["art"] == "rechts"
     s_k, _ = basis.projektion(kx, kz)
-    dicht = [s_k + d for d in (-3.6, -2.2, -0.8, 0.8, 2.2, 3.6)]
-    st = _stationen(L, 2.5, dicht)
-    zus = (-0.5, 0.5)
+    # Fernstufen gröber (Budget je Zustand gilt auch für zerstört): voll wie bisher
+    grob = {"voll": 1.0, "mittel": 1.5, "einfach": 2.2}[q["detail"]]
+    dicht = [s_k + d for d in ((-3.6, -2.2, -0.8, 0.8, 2.2, 3.6) if grob < 2 else (-3.0, -1.0, 1.0, 3.0))]
+    st = _stationen(L, 2.5 if grob < 2 else 3.125, dicht)
+    zus = (-0.5, 0.5) if grob < 2 else ()
     bett = schotterbett(basis, zusatz=zus, variante=q["schotter_variante"], seed=q["seed"],
-                        farben=farben, stationen=st)
+                        farben=farben, stationen=st, oel=q["schotter_oel"])
 
     def basis_hoehe(x, zz):
         s, u = basis.projektion(x, zz)
@@ -1480,9 +1601,10 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
 
     mat_sch = "Ballast" if q["schotter_variante"] == "sauber" else "BallastBewachsen"
     ast = schotter_zweig(zweig, basis_hoehe, 2.5, zusatz=zus, material=mat_sch, variante=q["schotter_variante"],
-                         seed=q["seed"], von_rechts=von_rechts, farben=farben)
-    for netz in (bett, ast):
-        netz.abbilden(lambda p: (p[0], p[1] + krater_dy(p[0], p[2]), p[2]))
+                         seed=q["seed"], von_rechts=von_rechts, farben=farben, oel=q["schotter_oel"])
+    for netz, weg_uv in ((bett, basis), (ast, zweig)):
+        netz.abbilden(lambda p: (p[0], max(sohle, p[1] + krater_dy(p[0], p[2])) if p[1] > sohle + 1e-9 else p[1],
+                                 p[2]))
         # Brandfleck: Flächen im Krater Grime
         for k, (idx, m, gl) in enumerate(netz.faces):
             cx = sum(netz.verts[i][0] for i in idx) / len(idx)
@@ -1490,8 +1612,32 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
             if math.hypot(cx - kx, cz - kz) < kr * 0.62:
                 netz.faces[k] = (idx, "Grime", gl)
         netz.faerben(lambda p: _grau(_lerp(0.45, 1.0, _glatt(0.6, 1.5, math.hypot(p[0] - kx, p[2] - kz) / kr))))
-        netz.uv_planar(5.0)
+        if q["schotter_uv"] == "weg":
+            netz.uv_weg(weg_uv)
+        else:
+            netz.uv_planar(5.0)
         z.anhaengen(netz)
+    # Bodenhöhe (verformter Schotter, sonst Gelände) für Trümmer und das umgestürzte Signal
+    boden_dreiecke = []
+    for netz in (bett, ast):
+        for idx, _, _ in netz.faces:
+            for k in range(1, len(idx) - 1):
+                boden_dreiecke.append((netz.verts[idx[0]], netz.verts[idx[k]], netz.verts[idx[k + 1]]))
+
+    def boden_hoehe(x, zz):
+        h = SCHOTTER_PROFIL[1][1]                                          # Gelände am Bettfuß
+        for a, b, c in boden_dreiecke:
+            if max(a[0], b[0], c[0]) < x or min(a[0], b[0], c[0]) > x or \
+                    max(a[2], b[2], c[2]) < zz or min(a[2], b[2], c[2]) > zz:
+                continue
+            d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+            if abs(d) < 1e-12:
+                continue
+            l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (zz - c[2])) / d
+            l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (zz - c[2])) / d
+            if l1 >= -1e-9 and l2 >= -1e-9 and l1 + l2 <= 1 + 1e-9:
+                h = max(h, l1 * a[1] + l2 * b[1] + (1 - l1 - l2) * c[1])
+        return h
     # Schwellen: aus dem intakten Netz neu bauen ist teuer -> die intakten Schwellen-Inseln einzeln behandeln
     sch_netz = sw["netz"]
     inseln = _inseln(sch_netz)
@@ -1504,6 +1650,26 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
         if d < weg_r and rr.random() < 0.8:
             continue                              # weggesprengt
         teil = _teil_aus(sch_netz, idx_v, idx_f)
+        # flache Halteplatten (eine Fläche, 12 mm über der Schwelle, intakt trägt sie die Schiene) liegen ohne
+        # Schiene auf der Schwelle auf: 9 mm absenken (bleibt sichtbar über dem Beton)
+        nutzung = {}
+        for idx, _, _ in teil.faces:
+            for i in idx:
+                nutzung[i] = nutzung.get(i, 0) + 1
+        for idx, m, _ in teil.faces:
+            if m == "Rust" and len(idx) == 4 and all(nutzung[i] == 1 for i in idx):
+                for i in idx:
+                    x_, y_, z_ = teil.verts[i]
+                    teil.verts[i] = (x_, y_ - 0.009, z_)
+        # Krater-Absenkung linear entlang der Schwelle (aus ihren Enden): Schwelle und Halteplatten bleiben
+        # aufeinander, auch wenn die Schwelle nur an den Enden Punkte hat
+        ea = max(pts, key=lambda p: (p[0] - cx) ** 2 + (p[2] - cz) ** 2)
+        eb = max(pts, key=lambda p: (p[0] - ea[0]) ** 2 + (p[2] - ea[2]) ** 2)
+        ab = ((eb[0] - ea[0]) ** 2 + (eb[2] - ea[2]) ** 2) or 1.0
+
+        def krater_lin(x, zz, ea=ea, eb=eb, ab=ab):
+            t = ((x - ea[0]) * (eb[0] - ea[0]) + (zz - ea[2]) * (eb[2] - ea[2])) / ab
+            return _lerp(krater_dy(ea[0], ea[2]), krater_dy(eb[0], eb[2]), min(max(t, 0.0), 1.0))
         if d < 1.2:
             w = math.radians(rr.uniform(-35, 35)) * (1.2 - d)
             kipp = math.radians(rr.uniform(-18, 18)) * (1.2 - d)
@@ -1517,10 +1683,13 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
                 x, y = x * ck - y * sk, x * sk + y * ck
                 x, zz = x * c - zz * s, x * s + zz * c
                 nx, nz = x + cx + wx, zz + cz + wz
-                return (nx, y - 0.26 + krater_dy(nx, nz) * 0.8, nz)
+                return (nx, y - 0.26 + krater_lin(p[0], p[2]) * 0.8, nz)
             teil.abbilden(f)
         else:
-            teil.abbilden(lambda p: (p[0], p[1] + krater_dy(p[0], p[2]), p[2]))
+            teil.abbilden(lambda p: (p[0], p[1] + krater_lin(p[0], p[2]), p[2]))
+        tief_y = min(v[1] for v in teil.verts)
+        if tief_y < sohle + 0.005:                   # liegt im Krater auf, nicht unter der Bettunterkante
+            teil.abbilden(lambda p, d=sohle + 0.005 - tief_y: (p[0], p[1] + d, p[2]))
         z.anhaengen(teil)
     # Schienen und Zungen: verbiegen (hochgedrückt und seitlich weggeschoben am Kraterrand), Gleis ohne Schotter
     # und Schwellen
@@ -1532,10 +1701,11 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
             x, _, zz = weg.punkt(s, u)
             if math.hypot(x - kx, zz - kz) < kr * 1.25:
                 out.append(s)
-            s += 1.3
+            s += 1.3 * grob
         return out
 
-    teil = _weiche_schienen(geo, SCHIENE_PROFIL_FERN, SCHIENE_PROFIL_FERN, q["stuetz_bogen"] * 1.6, farben, dicht)
+    teil = _weiche_schienen(geo, SCHIENE_PROFIL_FERN, SCHIENE_PROFIL_FERN, q["stuetz_bogen"] * 1.6 * grob, farben,
+                            dicht)
     teil.anhaengen(teile["Zungen"])
 
     def biegen(p):
@@ -1558,24 +1728,29 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
     cg, sg = math.cos(gier), math.sin(gier)
     sig.abbilden(lambda p: (p[0], -p[2], p[1]))                       # um x gekippt: Tafeln liegen flach
     sig.abbilden(lambda p: (p[0] * cg - p[2] * sg, p[1], p[0] * sg + p[2] * cg))
-    lx = sx + 0.5 * seite
     (mnx, mny, _), (mxx, _, _) = sig.bbox()
-    innen = min(abs(lx + mnx), abs(lx + mxx))                         # höchste Bodenstelle unter dem Kopf
-    boden = SCHOTTER_PROFIL[-1][1] if innen >= SCHOTTER_PROFIL[-1][0] else _profil_hoehe(SCHOTTER_PROFIL, innen)
-    sig.abbilden(lambda p: (p[0] + lx, p[1] - mny + boden + 0.005, p[2] + sz - 0.35))
+    lx = seite * 2.85 - (mxx if seite > 0 else mnx)                  # Außenkante 2,85 m: in der Hülle (Antrieb)
+    sig.abbilden(lambda p: (p[0] + lx, p[1] - mny, p[2] + sz - 0.35))
+    # liegt auf dem Boden auf (folgt der Böschung, 5 mm eingesunken)
+    sig.abbilden(lambda p: (p[0], p[1] + boden_hoehe(p[0], p[2]) - 0.005, p[2]))
     z.anhaengen(sig)
-    # Betonbrocken (Reste gesprengter Schwellen)
-    for k in range(5):
+    # Betonbrocken (Reste gesprengter Schwellen): liegen auf dem (verformten) Schotter oder auf dem Gelände
+
+    for k in range({1.0: 5, 1.5: 4}.get(grob, 3)):
         rr = random.Random(from_seed * 7 + k)
-        w = rr.uniform(0, 2 * math.pi)
-        d = rr.uniform(0.9, 1.6) * kr
-        bx, bz = kx + math.cos(w) * d, kz + math.sin(w) * d
+        for _ in range(40):                          # nur auf dem Schotterbett (bleibt in der Hülle des Modells)
+            w = rr.uniform(0, 2 * math.pi)
+            d = rr.uniform(0.9, 1.6) * kr
+            bx, bz = kx + math.cos(w) * d, kz + math.sin(w) * d
+            if boden_hoehe(bx, bz) > SCHOTTER_PROFIL[1][1] + 0.1:
+                break
         gx, gy, gz = rr.uniform(0.18, 0.45), rr.uniform(0.08, 0.14), rr.uniform(0.12, 0.25)
-        yb = -0.27 + krater_dy(bx, bz)
         t = GNetz("b")
         _quader(t, (-gx / 2, 0, -gz / 2), (gx / 2, gy, gz / 2), "ConcreteDark")
         c, s = math.cos(w), math.sin(w)
-        t.abbilden(lambda p, c=c, s=s, bx=bx, bz=bz, yb=yb: (p[0] * c - p[2] * s + bx, p[1] + yb, p[0] * s + p[2] * c + bz))
+        t.abbilden(lambda p, c=c, s=s, bx=bx, bz=bz: (p[0] * c - p[2] * s + bx, p[1], p[0] * s + p[2] * c + bz))
+        # jede Ecke folgt dem Boden (2 cm eingesunken): liegt auch am Böschungshang auf
+        t.abbilden(lambda p: (p[0], p[1] + boden_hoehe(p[0], p[2]) - 0.02, p[2]))
         z.anhaengen(t)
     # Koordinaten wie die Teile: Modell (Ursprung SO)
     return z
@@ -1609,9 +1784,28 @@ def _inseln(netz):
         return liste
     mitten = [_mitte(netz, g[0]) for g in gross]
     zus = [[set(g[0]), list(g[1])] for g in gross]
+    def abstand_xz(i, m):
+        """0, wenn m im Grundriss der Schwelle liegt (gedrehte Schwellen: Abstand zur Mittellinie), sonst > 0."""
+        x0, z0, ex, ez, lang, quer = achsen[i]
+        dx, dz = m[0] - x0, m[1] - z0
+        a, b = dx * ex + dz * ez, -dx * ez + dz * ex
+        return max(abs(a) - lang, 0.0) ** 2 + max(abs(b) - quer, 0.0) ** 2
+
+    achsen = []
+    for g in gross:
+        pts = [netz.verts[i] for i in g[0]]
+        x0, z0 = _mitte(netz, g[0])
+        # Längsrichtung: weitester Punkt von der Mitte
+        fp = max(pts, key=lambda p: (p[0] - x0) ** 2 + (p[2] - z0) ** 2)
+        ln = max(math.hypot(fp[0] - x0, fp[2] - z0), 1e-9)
+        ex, ez = (fp[0] - x0) / ln, (fp[2] - z0) / ln
+        lang = max(abs((p[0] - x0) * ex + (p[2] - z0) * ez) for p in pts) + 0.02
+        quer = max(abs(-(p[0] - x0) * ez + (p[2] - z0) * ex) for p in pts) + 0.02
+        achsen.append((x0, z0, ex, ez, lang, quer))
     for g in klein:
         m = _mitte(netz, g[0])
-        k = min(range(len(mitten)), key=lambda i: (mitten[i][0] - m[0]) ** 2 * 0.05 + (mitten[i][1] - m[1]) ** 2)
+        k = min(range(len(mitten)), key=lambda i: (abstand_xz(i, m), (mitten[i][0] - m[0]) ** 2 * 0.05
+                                                   + (mitten[i][1] - m[1]) ** 2))
         zus[k][0].update(g[0])
         zus[k][1].extend(g[1])
     return [(sorted(v), f) for v, f in zus]
@@ -2060,8 +2254,59 @@ def glb_bauen(spec):
 # ----------------------------------------------------------------------------
 # Oberfläche (ohne Blender, App-Python): Patina-Vertexschicht + kachelnde Detailtexturen
 # ----------------------------------------------------------------------------
-OBERFLAECHE_TEXTUREN = {"Ballast": "schotter", "BallastBewachsen": "schotter", "Rust": "rost", "Concrete": "beton"}
-OBERFLAECHE_GROESSE = {"schotter": 2048, "rost": 1024, "beton": 2048}
+OBERFLAECHE_TEXTUREN = {"Ballast": "schotter", "BallastBewachsen": "schotter", "Rust": "rost", "Concrete": "beton",
+                        "Wood": "holz"}
+OBERFLAECHE_GROESSE = {"schotter": 2048, "rost": 1024, "beton": 2048, "holz": 1024}
+HOLZ_SCHWELLE_SRGB = (64, 51, 41)        # imprägnierte (teerölgetränkte) Holzschwelle, dunkelbraun
+
+
+def holz_schwelle_textur(groesse=1024, kachel_m=SCHWELLE_UV_KACHEL, seed=1, basis_srgb=HOLZ_SCHWELLE_SRGB):
+    """Kachelnde Textur einer imprägnierten Holzschwelle (für die Schwellen-UV: u = x/3 + 0,5 längs, v quer), nahtlos
+    in beiden Richtungen: Fasern als gestrecktes Rauschen entlang u, dunklere Spätholzstreifen, wenige Äste (entlang
+    der Faser gestreckt), Trockenrisse entlang der Faser, Teerölbraun mit leichten Wolken. Ohne Lagebezug
+    (Druckstellen und Schmutz stehen in der Vertexfarbe)."""
+    import numpy as np
+    import detail_texturen as dt
+    n = int(groesse)
+    rng = np.random.default_rng(seed)
+    k = float(kachel_m)
+    faser = dt.rauschen(n, n, 4, 220, seed, 3)
+    streifen = dt.rauschen(n, n, 3, 46, seed + 1, 2)
+    spaet = dt._glatt(0.55, 0.75, streifen)
+    wolke = dt.rauschen(n, n, 3, 5, seed + 2, 3)
+    fein = dt.rauschen(n, n, 60, 300, seed + 3, 2)
+    v_m = (np.arange(n) + 0.5) / n * k                       # Bildzeile -> Meter quer
+    u_m = (np.arange(n) + 0.5) / n * k
+    U, V = np.meshgrid(u_m, v_m)
+    dunkel = np.zeros((n, n))
+    hoehe = 0.0003 * (faser - 0.5) - 0.0002 * spaet
+    for _ in range(9):                                       # Äste
+        au, av = rng.uniform(0, k), rng.uniform(0, k)
+        r = rng.uniform(0.008, 0.02)
+        du = (U - au + k / 2) % k - k / 2
+        dv = (V - av + k / 2) % k - k / 2
+        d = np.sqrt((du / rng.uniform(1.6, 2.4)) ** 2 + dv ** 2)
+        dunkel = np.maximum(dunkel, 0.7 * (1 - dt._glatt(r * 0.6, r, d)))
+        dunkel = np.maximum(dunkel, 0.25 * np.exp(-((d - r) / (r * 0.35)) ** 2))
+    for _ in range(26):                                      # Trockenrisse entlang der Faser
+        av, au = rng.uniform(0, k), rng.uniform(0, k)
+        lg = rng.uniform(0.12, 0.7)
+        du = (U - au + k / 2) % k - k / 2
+        welle = 0.004 * np.sin(du / rng.uniform(0.05, 0.12) + rng.uniform(0, 6.3))
+        dv = np.abs(((V - av + k / 2) % k - k / 2) - welle)
+        lauf = dt._glatt(-lg / 2, -lg / 2 + 0.05, du) * (1 - dt._glatt(lg / 2 - 0.05, lg / 2, du))
+        breite = k / n * rng.uniform(0.8, 1.8)
+        riss = (1 - dt._glatt(0.0, breite, dv)) * lauf
+        dunkel = np.maximum(dunkel, 0.75 * riss)
+        hoehe = hoehe - 0.002 * riss
+    basis = dt.srgb_zu_linear(np.array(basis_srgb) / 255.0)
+    f = (0.78 + 0.34 * faser) * (1.0 - 0.22 * spaet) * (0.9 + 0.2 * wolke) * (0.94 + 0.12 * fein) * (1 - dunkel)
+    f = f / max(float(f.mean()), 1e-6)
+    warm = (0.97 + 0.06 * wolke)[..., None] * np.array([1.0, 0.985, 0.96])        # Teeröl: Wolken leicht wärmer
+    rgb = np.clip(basis[None, None, :] * f[..., None] * warm, 0.0, 1.0)
+    rau = np.clip(0.82 + 0.08 * spaet - 0.06 * (1 - dunkel) * wolke, 0.5, 1.0)
+    return {"name": "holz_schwelle", "rgb": rgb, "rauheit": rau, "metall": np.zeros((n, n)), "hoehe": hoehe,
+            "kachel_m": (k, k)}
 
 
 def oberflaeche_regeln():
@@ -2126,6 +2371,8 @@ def oberflaeche(quelle, ziel, stufe="gebraucht", texturen=None, regeln=None, par
             elif art == "beton":
                 cache[art] = dt.beton(gr[art], SCHWELLE_UV_KACHEL, seed=seed + 3,
                                       baender=schwellen_baender(spur_mitte))
+            elif art == "holz":
+                cache[art] = holz_schwelle_textur(gr[art], seed=seed + 4)
             else:
                 cache[art] = dt.ARTEN[art](gr[art], seed=seed + 3)
         dt.auf_glb(g, mat, cache[art], jpeg=jpeg)
