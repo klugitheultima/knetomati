@@ -1308,6 +1308,7 @@ import bausteine_bau; bausteine_bau.registrieren(sys.modules[__name__])  # behae
 import bausteine_gehaeuse; bausteine_gehaeuse.registrieren(sys.modules[__name__])  # schaltschrank (Gehäuse)
 import bausteine_kisten; bausteine_kisten.registrieren(sys.modules[__name__])  # kiste, palette, gitterbox, sackpalette
 import bausteine_bahn; bausteine_bahn.registrieren(sys.modules[__name__])  # radsatz, drehgestell, mittelpufferkupplung, untergestell (Bahn)
+import bausteine_gleis; bausteine_gleis.registrieren(sys.modules[__name__])  # gleis_schiene, gleis_schwelle, schotterbett, gleis, gleisjoch, weiche (Gleis-Baukasten)
 
 if __name__ == "__main__":
     try:
