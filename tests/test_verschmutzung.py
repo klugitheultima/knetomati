@@ -121,11 +121,12 @@ def test_verschmutzen_primitive_regeln_und_laeufer():
 def test_laeufer_textur_nahtlos_und_neutrale_raender():
     t = V.laeufer_textur(256, 128, seed=2, neutral=0.5)
     assert t.shape == (128, 256, 3)
-    assert np.allclose(t[:3], 0.5) and np.allclose(t[-3:], 0.5)
+    n = V._K.neutral_gespeichert(0.5)[1]                             # linear 0,5 -> sRGB 188 -> 0,5029
+    assert np.allclose(t[:3], n) and np.allclose(t[-3:], n)
     assert np.abs(t[:, 0] - t[:, -1]).max() < 0.25                # waagerecht ohne harten Sprung
     assert (t[..., 0] > 0.55).any() and (t[..., 0] < 0.45).any()  # Rost heller, Schmutz dunkler
     f = V.material_faktor([0.03, 0.04, 0.05, 1.0], 0.5)
-    assert np.allclose(f, [0.06, 0.08, 0.10, 1.0])
+    assert np.allclose(f, [0.03 / n, 0.04 / n, 0.05 / n, 1.0])
     assert V.material_faktor([0.8, 0.8, 0.8, 1.0], 0.5)[0] == 1.0
 
 

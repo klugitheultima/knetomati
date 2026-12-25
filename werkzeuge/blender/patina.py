@@ -15,14 +15,17 @@ Abplatzer), Innenecken (Schmutz), Tropfkanten (Laufspuren), Griffstellen, Ladung
 Texturmasken werden dafür mit einem Grundfeld (``grund``) begrenzt: auf freien Flächen gibt es keine Abplatzer,
 Kratzer, Rostfelder oder Laufspuren. Die Vertexfarben-Regeln haben schon je Wirkung einen Grund.
 
-**Farbregel (glTF und Godot):**  ``Endfarbe = baseColorFactor × baseColorTexture × COLOR_0`` (alles linear).
-Godot multipliziert eine vorhandene Vertexfarbe mit der Grundfarbe. Daraus folgt:
+**Farbregel (glTF und Godot):**  ``Albedo linear = baseColorFactor × baseColorTexture × COLOR_0``. Die Textur ist
+als sRGB gespeichert und wird linear gelesen (sRGB 0,5 = 128 ist linear nur 0,214; linear 0,5 ist sRGB 188).
+COLOR_0 wirkt nur, wenn die Vertexfarbe aktiv genutzt wird (glTF: Attribut vorhanden; Godot: „Vertex Color use as
+Albedo“); ist sie aus, fehlen nur die Spuren, die Grundfarbe bleibt richtig. Daraus folgt:
 1. Jede Wirkung steht in genau **einer** Schicht. Materialien mit gebackener Textur (``art: "textur"``) bekommen
    ``baseColorFactor = 1`` und COLOR_0 neutral (1) – sonst wird der Schmutz doppelt dunkel.
-2. Läufer-Textur (``laeufer: True``, nur Vertexschicht): Textur neutral 0,5, deshalb Faktor = alte Farbe / 0,5
-   (doppelter Farbfaktor, Absicht). Die Engine muss Faktor **und** Textur multiplizieren, sonst ist das Material
-   doppelt so hell (Textur ignoriert) bzw. halb so dunkel (Faktor ignoriert). Lacke heller als 0,5 linear werden
-   bei 1,0 gekappt.
+2. Läufer-Textur (``laeufer: True``, nur Vertexschicht): Textur neutral linear 0,5 (gespeichert sRGB 188, gelesen
+   0,5029), Faktor = alte Farbe / gelesener Neutralwert. **Keine pauschale Verdopplung**, der Faktor bleibt **≤ 1**,
+   ungestörte Stellen zeigen genau die alte Farbe (nicht heller). Ist ein Lack heller als 0,5 linear, bekommt sein
+   Material eine eigene Läufer-Textur mit angehobenem Neutralwert (``verschmutzung.laeufer_neutral``), statt den
+   Faktor über 1 zu heben oder zu kappen. Die Engine muss Faktor **und** Textur multiplizieren.
 3. Patina wird **einmal** angewendet. Ein zweiter Lauf auf dieselbe GLB würde die Vertexfarbe quadrieren; deshalb
    steht ``extras.knetomati.patina`` an jedem behandelten Knoten, und ``glb`` verweigert einen zweiten Lauf.
 """
@@ -58,8 +61,9 @@ VORGABEN = [
     ("*Schild*", {"staerke": 0.4, "kanten": False, "verfeinern": False}),
 ]
 
-FARBREGEL = "Endfarbe = baseColorFactor x baseColorTexture x COLOR_0 (linear); jede Wirkung in genau einer Schicht"
-NEUTRAL_LAEUFER = 0.5
+FARBREGEL = ("Albedo linear = baseColorFactor x baseColorTexture x COLOR_0 (COLOR_0 nur bei aktiver Vertexfarbe); "
+             "Faktor <= 1; jede Wirkung in genau einer Schicht")
+NEUTRAL_LAEUFER = V.NEUTRAL          # linear 0,5 = sRGB 188
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -292,10 +296,10 @@ class Patina:
         return V.verschmutzen(prims, P, self._vertex_regeln({q["material"] for q in prims}), welt=welt,
                               kanten=kanten, kachel_m=kachel_m)
 
-    def laeufer_bild(self, groesse=512):
-        """Läufer-Textur (linear, Zeile 0 = Oberkante) mit Dichte nach Stufe."""
+    def laeufer_bild(self, groesse=512, neutral=NEUTRAL_LAEUFER):
+        """Läufer-Textur (linear, Zeile 0 = Oberkante) mit Dichte nach Stufe. ``neutral`` linear (Standard 0,5)."""
         return V.laeufer_textur(groesse, groesse, seed=self.seed + 2, dichte=self.stufe["laeufer_dichte"],
-                                neutral=NEUTRAL_LAEUFER)
+                                neutral=neutral)
 
     def glb(self, g, knoten=None, kachel_m=4.0, nochmal=False):
         """Vertexschicht auf ein ``core.dienste.glb_skin.Glb`` anwenden (alle Mesh-Knoten oder ``knoten`` = Pfade).
@@ -348,22 +352,35 @@ class Patina:
             ex = m.setdefault("extras", {}).setdefault("knetomati", {})
             ex["patina"] = self.beschreibung(m["name"])
         if laeufer:
-            png = _png(self.laeufer_bild())
-            bild = g.bild_neu(png, name="Patina_Laeufer")
-            g.j.setdefault("samplers", []).append({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497,
-                                                   "wrapT": 10497})
-            g.j.setdefault("textures", []).append({"sampler": len(g.j["samplers"]) - 1, "source": bild,
-                                                   "name": "Patina_Laeufer"})
-            ti = len(g.j["textures"]) - 1
+            # Je benötigtem Neutralwert eine Textur: dunkle Lacke teilen sich 0,5 (sRGB 188), hellere bekommen einen
+            # angehobenen Neutralwert, damit der Faktor <= 1 bleibt und ungestörte Stellen genau die alte Farbe zeigen.
+            texturen = {}
+            samp = None
             for m in g.j["materials"]:
-                if m["name"] in laeufer:
-                    pbr = m.setdefault("pbrMetallicRoughness", {})
-                    alt = pbr.get("baseColorFactor", [1, 1, 1, 1])
-                    pbr["baseColorFactor"] = V.material_faktor(alt, NEUTRAL_LAEUFER)
-                    pbr["baseColorTexture"] = {"index": ti}
-                    if max(alt[:3]) > NEUTRAL_LAEUFER:
-                        bericht["hinweise"].append(f"{m['name']}: Lack heller als {NEUTRAL_LAEUFER} linear, Faktor "
-                                                   "bei 1,0 gekappt (ungestörte Stellen etwas dunkler)")
+                if m["name"] not in laeufer:
+                    continue
+                pbr = m.setdefault("pbrMetallicRoughness", {})
+                alt = list(pbr.get("baseColorFactor", [1, 1, 1, 1]))
+                n = V.laeufer_neutral([alt], NEUTRAL_LAEUFER)
+                code = K.neutral_gespeichert(n)[0]
+                if code not in texturen:
+                    if samp is None:
+                        g.j.setdefault("samplers", []).append({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497,
+                                                               "wrapT": 10497})
+                        samp = len(g.j["samplers"]) - 1
+                    name = "Patina_Laeufer" if code == K.neutral_gespeichert(NEUTRAL_LAEUFER)[0] \
+                        else f"Patina_Laeufer_{code}"
+                    bild = g.bild_neu(_png(self.laeufer_bild(neutral=n)), name=name)
+                    g.j.setdefault("textures", []).append({"sampler": samp, "source": bild, "name": name})
+                    texturen[code] = len(g.j["textures"]) - 1
+                pbr["baseColorFactor"] = V.material_faktor(alt, n)
+                pbr["baseColorTexture"] = {"index": texturen[code]}
+                m.setdefault("extras", {}).setdefault("knetomati", {})["laeufer_neutral"] = {
+                    "linear": round(n, 5), "srgb8": code, "farbe_alt": [round(float(x), 5) for x in alt[:3]]}
+                if code != K.neutral_gespeichert(NEUTRAL_LAEUFER)[0]:
+                    bericht["hinweise"].append(f"{m['name']}: Lack heller als {NEUTRAL_LAEUFER} linear, eigene "
+                                               f"Läufer-Textur mit Neutralwert {n:.3f} linear (sRGB {code}); "
+                                               "Faktor bleibt <= 1, Rostläufer hellen dort weniger auf")
             bericht["laeufer"] = sorted(laeufer)
         return bericht
 
@@ -477,8 +494,6 @@ def _png(rgb_linear):
     import io
 
     from PIL import Image
-    c = np.clip(np.asarray(rgb_linear, dtype=np.float64), 0, 1)
-    srgb = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
     b = io.BytesIO()
-    Image.fromarray(np.round(srgb * 255).astype(np.uint8), "RGB").save(b, "PNG", optimize=True)
+    Image.fromarray(K.srgb8(rgb_linear), "RGB").save(b, "PNG", optimize=True)
     return b.getvalue()

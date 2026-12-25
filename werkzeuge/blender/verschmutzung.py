@@ -21,8 +21,14 @@ Zwei Schichten:
 2. **Läufer-Textur** (optional, ``laeufer_textur`` + ``laeufer_uv``): Rost- und Schmutzläufer, die unter der
    Oberkante jeder Fläche beginnen und nach unten auslaufen. Die Textur wiederholt sich nur waagerecht; ``v`` läuft je
    Fläche von 0 (Oberkante) bis 1 (Unterkante), oben und unten sind neutrale Zeilen. Die Textur hat einen neutralen
-   Grauwert ``neutral`` und kann damit auch **aufhellen** (heller Rost auf dunklem Lack): ``material_faktor`` gibt den
-   dazu passenden baseColorFactor zurück (alt / neutral), sodass ungestörte Stellen genau die alte Farbe behalten.
+   Grauwert ``neutral`` (linear; Standard 0,5 = sRGB 188 in der PNG, **nicht** 128) und kann damit auch heller Rost
+   auf dunklem Lack zeigen. ``material_faktor`` gibt den dazu passenden baseColorFactor zurück (alte Farbe / wirklich
+   gespeicherter Neutralwert), sodass ungestörte Stellen genau die alte Farbe behalten – nicht heller.
+
+   **Farbregel:** Albedo linear = baseColorFactor × Textur (linear gelesen) × COLOR_0; COLOR_0 nur, wenn die
+   Vertexfarbe am Material/in der Engine aktiv ist. Der Faktor bleibt **≤ 1**. Ist die alte Farbe heller als der
+   Neutralwert (alt / 0,5 > 1), wird nicht der Faktor gekappt, sondern der Neutralwert angehoben:
+   ``laeufer_neutral(alt)`` liefert einen Neutralwert ≥ max(alt), mit dem Faktor ≤ 1 und Ergebnis = alt gilt.
 
 Einstieg: ``verschmutzen(prims, parameter, regeln, welt=None)`` -> neue Primitive mit ``farben`` (und ``uv``, wenn
 ein Material Läufer bekommt). ``regeln`` je Materialname: Zahl (Stärke 0..1) oder dict
@@ -243,8 +249,12 @@ def laeufer_textur(breite=512, hoehe=512, seed=3, dichte=0.55, neutral=0.5, rost
                    dunkel=(0.55, 0.50, 0.46), anteil_rost=0.6, start=(0.04, 0.22), laenge=(0.15, 0.65)):
     """Rost-/Schmutzläufer als RGB-Bild (hoehe, breite, 3), Werte 0..1 **linear**, Zeile 0 = Oberkante (v = 0).
 
-    Waagerecht nahtlos wiederholbar. Neutral ist ``neutral`` (Grau); ``rost`` und ``dunkel`` sind Faktoren auf diesen
-    Wert: Rostläufer heller und warm (auf dunklem Lack sichtbar), Schmutzläufer dunkler. Die obersten 3 % und die untersten 3 % bleiben neutral."""
+    Waagerecht nahtlos wiederholbar. Neutral ist ``neutral`` (Grau, linear); er wird auf den Wert gelegt, der nach dem
+    Speichern als 8-Bit-sRGB wirklich gelesen wird (``_patina_kern.neutral_gespeichert``: 0,5 -> sRGB 188 -> 0,5029),
+    damit ``material_faktor`` exakt ausgleicht. ``rost`` und ``dunkel`` sind Faktoren auf diesen Wert: Rostläufer
+    heller und warm (auf dunklem Lack sichtbar), Schmutzläufer dunkler. Die obersten 3 % und die untersten 3 % bleiben
+    neutral. Als PNG mit ``_patina_kern.srgb8`` speichern (sRGB, gerundet)."""
+    neutral = _K.neutral_gespeichert(neutral)[1]
     rnd = np.random.default_rng(seed)
     bild = np.ones((hoehe, breite, 3)) * neutral
     v = (np.arange(hoehe) + 0.5) / hoehe
@@ -272,10 +282,29 @@ def laeufer_textur(breite=512, hoehe=512, seed=3, dichte=0.55, neutral=0.5, rost
     return np.clip(bild, 0, 1)
 
 
-def material_faktor(faktor, neutral=0.5):
-    """baseColorFactor für ein Material mit Läufer-Textur (Textur neutral = ``neutral``): ungestörte Stellen behalten
-    genau die alte Farbe. Begrenzt auf 1,0 (sehr helle Lacke können dann nicht weiter aufgehellt werden)."""
-    f = np.asarray(faktor[:3], dtype=np.float64) / max(neutral, 1e-6)
+NEUTRAL = 0.5          # Standard-Neutralwert der Läufer-Textur (linear; gespeichert als sRGB 188)
+
+
+def laeufer_neutral(farben, minimum=NEUTRAL):
+    """Neutralwert (linear, so wie er gespeichert gelesen wird) für eine Läufer-Textur, mit dem für alle ``farben``
+    (alte baseColorFactor, linear) der Faktor ≤ 1 bleibt und ungestörte Stellen genau die alte Farbe zeigen.
+
+    = gespeicherter Wert von max(``minimum``, hellster Kanal aller Farben). Für dunkle Lacke bleibt es bei 0,5."""
+    hell = float(minimum)
+    for f in farben:
+        hell = max(hell, float(np.max(np.asarray(f[:3], dtype=np.float64))))
+    return _K.neutral_gespeichert(min(hell, 1.0))[1]
+
+
+def material_faktor(faktor, neutral=NEUTRAL):
+    """baseColorFactor für ein Material mit Läufer-Textur (Textur neutral = ``neutral`` linear): ungestörte Stellen
+    behalten genau die alte Farbe (Faktor × gespeicherter Neutralwert = alt, nicht heller).
+
+    Gerechnet wird mit dem Neutralwert, wie er aus der 8-Bit-sRGB-PNG gelesen wird (0,5 -> 0,5029). Der Faktor ist
+    nie größer als 1; wäre er es, ist ``neutral`` zu klein gewählt – dann ``laeufer_neutral(alt)`` nehmen (sonst
+    würde hier gekappt und das Material dunkler)."""
+    n = _K.neutral_gespeichert(neutral)[1]
+    f = np.asarray(faktor[:3], dtype=np.float64) / max(n, 1e-6)
     return [float(min(1.0, x)) for x in f] + [float(faktor[3]) if len(faktor) > 3 else 1.0]
 
 

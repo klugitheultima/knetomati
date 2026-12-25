@@ -172,7 +172,9 @@ def test_glb_einmal_mit_laeufer_und_extras(tmp_path):
     assert b["knoten"]["Body"]["dreiecke_nachher"] > b["knoten"]["Body"]["dreiecke_vorher"]
     g = glb_skin.Glb.lesen(tmp_path / "b.glb")
     lack = next(m for m in g.j["materials"] if m["name"] == "Lack")
-    assert lack["pbrMetallicRoughness"]["baseColorFactor"][:3] == pytest.approx([0.4, 0.6, 0.2])
+    # Faktor = alt / gelesener Neutralwert (sRGB 188 -> 0,5029), nicht pauschal alt × 2 (Farbregel 2)
+    assert lack["pbrMetallicRoughness"]["baseColorFactor"][:3] == pytest.approx(
+        list(np.array([0.2, 0.3, 0.1]) / K.neutral_gespeichert(0.5)[1]))
     assert "baseColorTexture" in lack["pbrMetallicRoughness"]
     assert lack["extras"]["knetomati"]["patina"]["schicht"] == "vertex+laeufer"
     d = glb_skin.mesh_daten(g, "Body")[0]

@@ -174,3 +174,40 @@ def abstand_zu_strecken(p, strecken, grenze=1.0, block=4096):
             best = np.minimum(best, np.linalg.norm(q[:, None, :] - nah, axis=2).min(1))
         out[k:k + block] = best
     return out
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Farbraum: Texturen werden als 8-Bit-sRGB gespeichert, gerechnet wird linear
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+def linear_zu_srgb(c):
+    """Linear 0..1 -> sRGB 0..1 (IEC 61966-2-1)."""
+    c = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+
+
+def srgb_zu_linear(s):
+    """sRGB 0..1 -> linear 0..1 (so liest eine Engine eine sRGB-Grundfarbtextur)."""
+    s = np.clip(np.asarray(s, dtype=np.float64), 0.0, 1.0)
+    return np.where(s <= 0.04045, s / 12.92, np.power((s + 0.055) / 1.055, 2.4))
+
+
+def srgb8(c):
+    """Linear 0..1 -> 8-Bit-sRGB (gerundet), wie es in einer PNG-Grundfarbtextur steht."""
+    return np.round(linear_zu_srgb(c) * 255).astype(np.uint8)
+
+
+def neutral_gespeichert(neutral):
+    """Neutralwert einer Grundfarbtextur, wie er nach dem Speichern als 8-Bit-sRGB wirklich gelesen wird.
+
+    Gibt ``(code, linear)`` zurück: ``code`` = kleinster 8-Bit-sRGB-Wert, dessen linearer Wert **mindestens**
+    ``neutral`` ist (aufgerundet, damit ein daraus berechneter Faktor ``alt / linear`` nie über ``alt / neutral``
+    liegt), ``linear`` = dessen linearer Wert. Beispiel: 0,5 linear -> sRGB 188 -> 0,5029 linear."""
+    n = float(np.clip(neutral, 0.0, 1.0))
+    code = int(np.clip(math.ceil(float(linear_zu_srgb(n)) * 255 - 1e-6), 0, 255))
+    lin = float(srgb_zu_linear(code / 255))
+    if lin < n - 1e-12 and code < 255:          # Rundungsschutz
+        code += 1
+        lin = float(srgb_zu_linear(code / 255))
+    return code, lin
