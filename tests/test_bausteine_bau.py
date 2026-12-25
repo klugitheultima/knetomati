@@ -57,6 +57,25 @@ def test_huelle_wuerfel_und_fasen():
     assert min(p[0] for p in P) == 0.0 and max(p[0] for p in P) == 1.0
 
 
+def test_huelle_ohne_innere_punkte():
+    """Punkte in einer Fläche oder auf einer Kante sind keine Ecken (sonst einspringende Ecken und Kerben)."""
+    pts = []
+    for x in (0.0, 0.1):
+        pts += [(x, 0.0, 0.0), (x, 1.0, 0.0), (x, 1.0, 1.0), (x, 0.0, 1.0)]
+        pts += [(x, 0.5, 0.5), (x, 0.2, 0.6), (x, 0.5, 0.0)]           # innen und auf einer Kante
+    P, f = bb.huelle(pts)
+    assert len(f) == 6 and all(len(x) == 4 for x in f)
+    # Umlauf nach außen bleibt: Normale der Fläche x = 0 zeigt nach −x
+    seite = next(x for x in f if all(abs(P[i][0]) < 1e-9 for i in x))
+    a, b, c = (P[i] for i in seite[:3])
+    n = bs.v_cross(bs.v_sub(b, a), bs.v_sub(c, a))
+    assert n[0] < 0
+    # Fläche vollständig: Summe der Dreiecksflächen = 1 m² je Seite
+    tri = sum(0.5 * bs.v_len(bs.v_cross(bs.v_sub(P[seite[k]], P[seite[0]]), bs.v_sub(P[seite[k + 1]], P[seite[0]])))
+              for k in range(1, len(seite) - 1))
+    assert abs(tri - 1.0) < 1e-9
+
+
 def test_mauerfeld_masse_und_winklig():
     netz, kol, anker, richtung, info, _, _ = bs.bauen("mauerfeld", {})
     m, mn, mx = masse(netz)

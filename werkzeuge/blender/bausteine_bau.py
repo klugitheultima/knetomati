@@ -195,8 +195,37 @@ def huelle(punkte, eps=1e-7):
         u = bs.v_norm(bs.v_sub(P[idx[0]], c))
         w = bs.v_cross(nv, u)
         idx.sort(key=lambda m: math.atan2(bs.v_dot(bs.v_sub(P[m], c), w), bs.v_dot(bs.v_sub(P[m], c), u)))
-        flaechen.append(idx)
+        flaechen.append(_nur_ecken(idx, P, c, u, w))
     return P, flaechen
+
+
+def _nur_ecken(idx, P, c, u, w, eps=1e-9):
+    """Nur die echten Ecken einer ebenen Fläche (2D-Hülle, gegen den Uhrzeigersinn wie ``idx``): Punkte, die in der
+    Fläche oder auf einer Kante liegen, kämen sonst als einspringende Ecken ins Polygon, und die Triangulierung
+    ließe Kerben (Löcher) in der Fläche."""
+    if len(idx) <= 3:
+        return idx
+    q = {m: (bs.v_dot(bs.v_sub(P[m], c), u), bs.v_dot(bs.v_sub(P[m], c), w)) for m in idx}
+    reihe = sorted(idx, key=lambda m: q[m])
+
+    def kreuz(o, a, b):
+        return (q[a][0] - q[o][0]) * (q[b][1] - q[o][1]) - (q[a][1] - q[o][1]) * (q[b][0] - q[o][0])
+    unten, oben = [], []
+    for m in reihe:
+        while len(unten) >= 2 and kreuz(unten[-2], unten[-1], m) <= eps:
+            unten.pop()
+        unten.append(m)
+    for m in reversed(reihe):
+        while len(oben) >= 2 and kreuz(oben[-2], oben[-1], m) <= eps:
+            oben.pop()
+        oben.append(m)
+    ecken = unten[:-1] + oben[:-1]
+    if len(ecken) < 3:
+        return idx
+    # Anfang wie in idx (erste verbliebene Ecke in Winkelreihenfolge), Umlauf bleibt gegen den Uhrzeigersinn
+    start = next(m for m in idx if m in ecken)
+    k = ecken.index(start)
+    return ecken[k:] + ecken[:k]
 
 
 def koerper(netz, punkte, material, glatt=False):
