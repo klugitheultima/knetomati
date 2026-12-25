@@ -92,8 +92,10 @@ def gruppen(j: dict) -> list[dict]:
         zerstoert = bool(ex.get("zerstoert")) or name.endswith("_zerstoert")
         basis = name if z == "intakt" else _basis(name, z, zerstoert)
         key = (eltern.get(i), basis)
-        g = out.setdefault(key, {"name": basis, "eltern": eltern.get(i), "zustaende": {}})
+        g = out.setdefault(key, {"name": basis, "eltern": eltern.get(i), "zustaende": {}, "zusatz": False})
         g["zustaende"].setdefault(z, i)
+        # Zusatz (extras.zusatz / wirkung „zusaetzlich“): kommt zum sichtbaren Modell dazu, ersetzt nichts
+        g["zusatz"] = g["zusatz"] or ex.get("zusatz") is True or ex.get("wirkung") == "zusaetzlich"
     # Basisknoten ohne extras.zustand, deren Geschwister Zustände tragen: gelten als intakt
     for (e, basis), g in out.items():
         if "intakt" not in g["zustaende"]:
@@ -441,7 +443,9 @@ def _pruefen(e: dict, intakt: dict | None, gr, j, beilage_z: dict | None) -> lis
         if d0 and e["dreiecke"].get("lod0") is not None and int(d0) != int(e["dreiecke"]["lod0"]):
             p.append({"ok": None, "text": f"zustaende.json nennt {d0} Dreiecke (LOD0), die GLB hat {e['dreiecke']['lod0']}"})
         kn = beilage_z.get("knoten")
-        if kn and not any(nodes[i].get("name") == kn for g in gr for z, i in g["zustaende"].items() if z == e["name"]):
+        pf = _pfade(nodes, _eltern(nodes))                 # Beilage nennt Pfade („Body/Schaden“) oder Namen
+        if kn and not any(kn in (nodes[i].get("name"), pf.get(i)) for g in gr for z, i in g["zustaende"].items()
+                          if z == e["name"]):
             p.append({"ok": None, "text": f"zustaende.json: Knoten „{kn}“ passt nicht zur GLB"})
     elif e["name"] != (intakt or {}).get("name", "intakt") and e.get("art") != "extras":
         p.append({"ok": None, "text": "fehlt in beilagen/zustaende.json"})
@@ -498,6 +502,7 @@ def _eigen_lesen(glb_pfad: Path) -> dict:
         zeigen, verst = auswahl(gr, so, z)
         n_modell, tris = _dreiecke(j, bin_, _sichtbare_netze(j, zeigen, verst))
         nur_extras = z not in regulaer and (z in so or not gr)       # Budget je sichtbarem Zustand: ganzes Modell
+        nur_extras = nur_extras or any(g.get("zusatz") for g in gr)  # Zusatz-Gruppe: Basis plus Zusatz
         dreiecke = {"lod0": n_modell if nur_extras else _objekt_dreiecke(j, gr, z)}   # sonst wie zustaende.json
         modell = {"lod0": n_modell}                                # das ganze Modell, so wie es sichtbar ist
         for lod, jl, bl, grl, sol in lods:

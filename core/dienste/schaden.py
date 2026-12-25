@@ -7,6 +7,10 @@ Format (verbindlich): planung/technik/schadenszustaende_format.md. Kurz:
 * Geschwister ``<name>_<zustand>`` (ausgeblendet über KHR_node_visibility, ``extras.zustand``),
 * ``<name>_zerstoert`` bleibt als kompatibler Endzustand (``extras.zerstoert = true`` und ``extras.zustand``),
 * Bruchstücke ``<name>_zerbrochen/Bruch_01 …`` mit ``extras.bruchstueck`` und ``extras.masse_anteil`` (Summe 1).
+* Zusatz-Gruppen (``extras.zusatz = true`` bzw. ``extras.wirkung = "zusaetzlich"``): Der Zustandsknoten kommt zum
+  sichtbaren Modell **dazu** statt es zu ersetzen (z. B. ein Schadensnetz mit Dellen und Einschüssen unter dem Körper,
+  der Körper bleibt sichtbar). Die Basis darf dann ein leerer Knoten sein. Hülle, Boden und Budget eines solchen
+  Zustands gelten für das ganze sichtbare Modell (Basis plus Zusatz).
 * Modellspezifische Zustandsnamen sind erlaubt (z. B. aus / aktiv / beschaedigt / zerstoert, Standard „aus“): Der
   Grundzustand kommt aus ``zustaende.json`` (``grundzustand``/``standard``/``default``) bzw. vom sichtbaren
   Basisknoten; mehrere Gruppen ``<basis>`` + ``<basis>_<zustand>`` bilden zusammen einen Zustand.
@@ -48,6 +52,13 @@ _LOD_DATEI = re.compile(r"^modell(?:_lod(\d+))?\.glb$")
 def _extras(n: dict) -> dict:
     e = n.get("extras")
     return e if isinstance(e, dict) else {}
+
+
+def ist_zusatz(n: dict) -> bool:
+    """Ist der Knoten ein Zusatz (kommt zum sichtbaren Modell dazu, ersetzt nichts)? ``extras.zusatz = true`` oder
+    ``extras.wirkung = "zusaetzlich"``."""
+    e = _extras(n)
+    return e.get("zusatz") is True or e.get("wirkung") == "zusaetzlich"
 
 
 def _zustand_aus_name(basis: str, name: str, erlaubt=None) -> str | None:
@@ -201,7 +212,8 @@ def struktur(j: dict, daten: dict | None = None) -> dict | None:
     bname0 = nodes[b0].get("name") or ""
     zs = [{"name": grund, "knoten": ps[b0], "index": b0, "sichtbar": not gb.ausgeblendet(nodes[b0]),
            "zerstoert": False, "bruchstuecke": [], "extras_zustand": _extras(nodes[b0]).get("zustand"),
-           "knoten_alle": [ps[g["basis"]] for g in gruppen], "indizes": [g["basis"] for g in gruppen]}]
+           "knoten_alle": [ps[g["basis"]] for g in gruppen], "indizes": [g["basis"] for g in gruppen],
+           "zusatz": False}]
     nach_name = {}
     for g in gruppen:
         for name, k, zerst in g["eintraege"]:
@@ -209,16 +221,19 @@ def struktur(j: dict, daten: dict | None = None) -> dict | None:
             if z is None:
                 z = {"name": name, "knoten": ps[k], "index": k, "sichtbar": not gb.ausgeblendet(nodes[k]),
                      "zerstoert": zerst, "bruchstuecke": [], "extras_zustand": _extras(nodes[k]).get("zustand"),
-                     "knoten_alle": [], "indizes": []}
+                     "knoten_alle": [], "indizes": [], "zusatz": False}
                 zs.append(z)
                 nach_name[name] = z
             z["knoten_alle"].append(ps[k])
             z["indizes"].append(k)
+            z["zusatz"] = z["zusatz"] or ist_zusatz(nodes[k])
             z["bruchstuecke"] += bruch(k)
     aus_gruppen = [{"basis": g["basis"], "pfad": ps[g["basis"]],
                     "zustaende": {n: k for n, k, _z in reversed(g["eintraege"])},
                     "knoten": [(n, k) for n, k, _z in g["eintraege"]],
-                    "zerstoert": {k: z for _n, k, z in g["eintraege"]}} for g in gruppen]
+                    "zerstoert": {k: z for _n, k, z in g["eintraege"]},
+                    "zusatz": ist_zusatz(nodes[g["basis"]]) or any(ist_zusatz(nodes[k]) for _n, k, _z in g["eintraege"])}
+                   for g in gruppen]
     return {"basis": {"name": bname0, "pfad": ps[b0], "index": b0}, "grundzustand": grund, "zustaende": zs,
             "gruppen": aus_gruppen}
 
@@ -227,7 +242,10 @@ def zustand_knoten(j: dict, s: dict, name: str) -> list[int]:
     """Knoten, die im Zustand ``name`` sichtbar sind und zu einer Zustandsgruppe gehören (Basis- oder Zustandsknoten
     samt Unterbaum): je Gruppe ``<basis>_<name>`` statt der Basis, ohne diesen Zustandsknoten die Basis; andere
     Zustandsknoten aus. Was sonst per KHR_node_visibility ausgeblendet ist, bleibt aus. Immer sichtbare Teile
-    außerhalb der Gruppen (Fundament, Marker …) zählen nicht mit."""
+    außerhalb der Gruppen (Fundament, Marker …) zählen nicht mit. Hat das Modell eine Zusatz-Gruppe, zählt das ganze
+    sichtbare Modell (Basis plus Zusatz), siehe ``modell_knoten``."""
+    if any(g.get("zusatz") for g in s["gruppen"]):
+        return modell_knoten(j, s, name)
     relevant = set()
     for g in s["gruppen"]:
         for k in [g["basis"]] + [k for _n, k in g["knoten"]]:
@@ -238,7 +256,9 @@ def zustand_knoten(j: dict, s: dict, name: str) -> list[int]:
 def zustand_dreiecke(j: dict, s: dict, name: str) -> int:
     """Dreiecke eines Zustands wie in ``zustaende.json`` (und im Prüfstand): je Gruppe der gezeigte Knoten
     (``<basis>_<name>``, sonst die Basis) samt Unterbaum. Für ein Modell mit einer Gruppe ist das genau der
-    Zustandsknoten."""
+    Zustandsknoten. Mit einer Zusatz-Gruppe: das ganze sichtbare Modell (Budget je sichtbarem Zustand)."""
+    if any(g.get("zusatz") for g in s["gruppen"]):
+        return _tri_zahl(j, modell_knoten(j, s, name))
     n = 0
     for g in s["gruppen"]:
         n += _tri_zahl(j, gb.unterbaum(j, g["zustaende"].get(name, g["basis"])))
@@ -356,6 +376,10 @@ def _volumen_schwerpunkt(T: np.ndarray) -> tuple[float, np.ndarray]:
 # ---------------------------------------------------------------------------------------------------------------------
 # Vermessen und zustaende.json
 
+_GEMESSEN = {"name", "knoten", "knoten_alle", "zerstoert", "zusatz", "wirkung", "haengt_an", "dreiecke", "huelle",
+             "hoehe_max", "kollision", "bruchstuecke"}
+
+
 def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None, vorlage: dict | None = None) -> dict:
     """Inhalt von ``zustaende.json`` aus den GLBs je Detailstufe ({"lod0": pfad, …}). Hülle, Höhe, Kollisionsvorschlag
     und Bruchstücke kommen aus lod0, die Dreiecke aus jeder Stufe – je Zustand alle dann sichtbaren Knoten der
@@ -382,6 +406,12 @@ def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None, vorlage
             e["knoten_alle"] = list(z["knoten_alle"])
         if z["zerstoert"]:
             e["zerstoert"] = True
+        if z.get("zusatz"):
+            e["zusatz"] = True
+            e["wirkung"] = "zusaetzlich"
+            eltern_pfade = sorted({k.rsplit("/", 1)[0] for k in z["knoten_alle"] if "/" in k})
+            if eltern_pfade:
+                e["haengt_an"] = eltern_pfade[0] if len(eltern_pfade) == 1 else eltern_pfade
         e["dreiecke"] = {}
         for lod, (j, _b, s) in daten.items():
             gleich = next((x for x in s["zustaende"] if x["knoten"] == z["knoten"]), None)
@@ -407,6 +437,12 @@ def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None, vorlage
         else:
             e["kollision"] = [_box(lo, hi)] if len(T) else []
         e["bruchstuecke"] = bruch
+        # Angaben aus der bisherigen Beilage, die hier nicht gemessen werden (z. B. ``bleibt_sichtbar`` bei einem
+        # Zusatz oder ein ``tip``), bleiben erhalten
+        alt = next((x for x in (vorlage or {}).get("zustaende") or [] if isinstance(x, dict) and x.get("name") == z["name"]), None)
+        for k, v in (alt or {}).items():
+            if k not in _GEMESSEN:
+                e.setdefault(k, v)
         zs.append(e)
     grund = s0["grundzustand"]
     ue = uebergaenge if uebergaenge is not None else [
@@ -708,6 +744,8 @@ def _json_vergleichen(daten: dict, geladen: dict) -> list[str]:
                     if ext.get(b["knoten"]) is not None and b.get("masse_anteil") is not None \
                             and abs(float(ext[b["knoten"]]) - float(b["masse_anteil"])) > 1e-3:
                         f.append(f"{b['knoten']}: masse_anteil in zustaende.json ≠ extras")
+            if bool(e.get("zusatz") or e.get("wirkung") == "zusaetzlich") != bool(z.get("zusatz")):
+                f.append(f"{name}: zusatz-Kennung in zustaende.json passt nicht zum GLB")
             soll_z = e["zerstoert"] if "zerstoert" in e else name == "zerstoert"   # „zerstoert“ ist Endzustand
             if bool(soll_z) != bool(z["zerstoert"]):
                 f.append(f"{name}: zerstoert-Kennung in zustaende.json passt nicht")
@@ -811,9 +849,16 @@ def chips(glb_pfad) -> list[dict]:
 
 def zustand_glb(glb_pfad, knoten: str, ziel) -> Path:
     """Kopie der GLB, in der nur der Zustandsknoten ``knoten`` (samt Vorfahren) übrig und sichtbar ist – für
-    Vorschaubilder mit Blender (der Import kennt KHR_node_visibility nicht und zeigte sonst alles übereinander)."""
+    Vorschaubilder mit Blender (der Import kennt KHR_node_visibility nicht und zeigte sonst alles übereinander).
+    Bei einem Zusatz-Knoten bleibt das ganze sichtbare Modell und der Zusatz kommt dazu."""
     j, b = gb.lesen(glb_pfad)
     i = gb.suchen(j, knoten)
+    if ist_zusatz(j["nodes"][i]):
+        # Zusatz: das ganze Modell im Grundzustand plus diesen Knoten (der Körper bleibt sichtbar)
+        import copy
+        j = copy.deepcopy(j)
+        gb.sichtbarkeit_setzen(j, i, True)
+        return gb.schreiben(ziel, gb.ohne_ausgeblendete(j) or j, b)
     return gb.schreiben(ziel, gb.nur_unterbaum(j, i), b)
 
 
@@ -907,6 +952,6 @@ def erzeugen(projekt: str, bereich: str, modell: str, spec: dict, quell_version:
             "pruefung": pr, "blender": erg}
 
 
-__all__ = ["struktur", "grundzustand", "zustand_knoten", "zustand_dreiecke", "modell_knoten", "lesen", "lod_dateien", "messen", "json_schreiben", "beilage_schreiben", "pruefen",
+__all__ = ["ist_zusatz", "struktur", "grundzustand", "zustand_knoten", "zustand_dreiecke", "modell_knoten", "lesen", "lod_dateien", "messen", "json_schreiben", "beilage_schreiben", "pruefen",
            "version_pruefen", "pruefpunkte", "chips", "zustand_glb", "erzeugen", "hat_zustaende", "durchdringung",
            "ZUSTAENDE", "ALLE"]
