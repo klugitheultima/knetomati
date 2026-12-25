@@ -152,6 +152,11 @@ markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, pu
 #   an Kollisionskörpern (-colonly/-convcolonly/_Kollision, nur sichtbarer Zustand), sonst an der sichtbaren Form (Glas
 #   = Wand, nie Boden). egoKollision(an) bzw. Taste C = freies Fliegen (E/Q hoch/runter), Taste K = Kollisionskörper
 #   zeigen; egoInfo.quelle koerper|sichtbar|frei, egoInfo.luecken {durch, haengen, orte}; Python: Ansicht3D.ego_kollision
+#   EG2 Prüfkörper aus den Beilagen (Vorrang vor GLB-Kollisionsknoten und sichtbarer Form): core/dienste/pruefkoerper.lesen
+#   (vd, zustand) -> {quelle beilage|grundriss|None, boxen [{mitte, groesse, drehung_y, knoten?}], fluegel [{knoten}],
+#   boeden [{boden_y, polygon}], text}; zustaende.json-Boxen je Zustand, sonst Wandboxen aus grundriss.json (Türen/Tore/
+#   Durchgänge frei, Fenster zu, Flügel aus den Netzen von oeffnung.knoten). Ansicht3D.pruefkoerper(daten) →
+#   viewer.egoPruefkoerper; Boxen mit knoten folgen dem Knoten (Ruhestellung → aktuelle Lage); egoAnzeigeInfo für Tests.
 # Zustand „fensterbruch“: Knoten mit extras.knetomati.ersetzt (z. B. Glass_Broken ersetzt Glass) – pruefstand.sonder_zustaende
 # Prüfstand-Overlays: PruefstandPanel.overlay_hinzu(widget) (Abschnitt „Ansicht und Overlays“, z. B. Grundriss)
 #   „Grundriss zeigen“ (nur mit beilagen/grundriss.json): grundriss.overlay_der_version(vd) -> {linien, ok, fehler}

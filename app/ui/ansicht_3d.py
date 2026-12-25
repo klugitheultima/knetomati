@@ -482,6 +482,7 @@ class Ansicht3DSeite(QWidget):
         self.pruefstand.ego_umschalten.connect(self.ego_umschalten)
         self.ansicht.ego_stand.connect(self._ego_stand)
         self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefstand_stand_pruefen())
+        self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefkoerper_senden())
         self._ps_stand: str | None = None
         self._ps_timer = QTimer(self)                      # Stand (Zustand, Gelenke, Clip) für Wunschtext und blasse Marken
         self._ps_timer.setInterval(400)
@@ -758,6 +759,8 @@ class Ansicht3DSeite(QWidget):
         an = bool(an) and self.ansicht.hat_webgl() is not False
         if an and self._vgl_version is not None:
             self._vergleich_beenden()
+        if an:
+            self._pruefkoerper_senden()
         self.ansicht.ego(an)
         if an:                                             # jedes Begehen startet mit Kollision (der Viewer ebenso)
             self.s_ego_kollision.blockSignals(True)
@@ -767,6 +770,15 @@ class Ansicht3DSeite(QWidget):
 
     def ego_aktiv(self) -> bool:
         return self._ego
+
+    def _pruefkoerper_senden(self):
+        """EG2: Prüfkörper aus den Beilagen der gezeigten Version (zustaende.json bzw. grundriss.json, im Zustand des
+        Prüfstands) an den Viewer – das Begehen prallt an ihnen ab, Taste K zeigt sie."""
+        vd = self.kontext.version_dir()
+        ps = getattr(self, "pruefstand", None)
+        zustand = ps.zustand if ps is not None and ps.aktiv else None
+        daten = kern.wert("pruefkoerper.lesen", vd, zustand, standard=None) if vd is not None else None
+        self.ansicht.pruefkoerper(daten)
 
     def _ego_stand(self, d: dict):
         """Meldung des Viewers: Ego beendet (Esc, Ansichtswürfel) bzw. Taste C (Kollision/Fliegen) oder K (Kollisionskörper)."""
@@ -812,6 +824,7 @@ class Ansicht3DSeite(QWidget):
             self.b_markieren.setChecked(False)
             self._ps_stand = None
             QTimer.singleShot(0, self._marken_senden)
+            self._pruefkoerper_senden()                    # zurück im Grundzustand: dessen Prüfkörper
         if getattr(self, "bewegung", None) is not None and self.bewegung.aktiv:
             self.bewegung.deaktivieren()
         if hasattr(self, "b_bewegung"):
@@ -1270,6 +1283,7 @@ class Ansicht3DSeite(QWidget):
         gleich = self._geladen_fuer == (k.bereich, k.modell)
         self._geladen_fuer = (k.bereich, k.modell)
         self.ansicht.laden(vd / "modell.glb", vorschau[0] if vorschau else None, kamera_behalten=gleich)
+        self._pruefkoerper_senden()                        # EG2: Kollisionsboxen der Beilagen fürs Begehen
         self._zustaende_laden(vd / "modell.glb", gleiches_modell=gleich)
         if self.bewegung.aktiv:                  # Prüfstand offen: Gelenke und Zustände der neuen Version lesen
             self.bewegung.laden(vd / "modell.glb", anwenden=False)

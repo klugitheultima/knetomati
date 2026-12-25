@@ -541,6 +541,11 @@ class Ansicht3D(QWidget):
         if self._ansicht is not None:
             self._ansicht.setFocus(Qt.OtherFocusReason)
 
+    def pruefkoerper(self, daten: dict | None):
+        """EG2: Prüfkörper aus den Beilagen (core/dienste/pruefkoerper.lesen) – Vorrang vor Kollisionsknoten und
+        sichtbarer Form beim Begehen; „Kollision zeigen“ bzw. Taste K zeigt sie. None = keine."""
+        self._js(f"viewer.egoPruefkoerper && viewer.egoPruefkoerper({json.dumps(daten)})")
+
     def ego_setzen(self, pos, ziel):
         """Ego-Kamera an eine Augenposition mit Blick auf ``ziel`` (z. B. aus einer Markierung)."""
         self._js(f"viewer.egoSetzen && viewer.egoSetzen({json.dumps(list(pos))},{json.dumps(list(ziel))})")

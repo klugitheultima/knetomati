@@ -191,6 +191,7 @@ const api = {
       if (modell) { szene.remove(modell); vergessen(modell); }
       modell = gltf.scene; szene.add(modell);
       kollisionMarkieren(modell); laubkartenAnpassen(modell);
+      if (ego) ego.geladen(modell);                              // Ruhestellung für Prüfkörper mit Knotenbezug
       if (pst) pst.geladen(modell, ruhe);
       if (bew) bew.geladen(gltf, modell);
       if (zust) zust.geladen('a', modell, gltf.animations);     // gewählter Zustand gilt auch für die neue Version
@@ -306,7 +307,7 @@ if (pst) Object.assign(api, pst.api);
 // Ego-Kamera (Augenhöhe 1,7 m, WASD + Maus, Esc = zurück) – eigene Datei ego.js
 const ego = renderer ? erstelleEgo({ kamera, steuerung, element: renderer.domElement, holeModell: () => modell, sende,
   istKollision, istAusgeblendet, istGlas, kollisionZeigen: an => { kollisionSichtbar = !!an; kollisionAnwenden(); },
-  kollisionSichtbar: () => kollisionSichtbar }) : null;
+  kollisionSichtbar: () => kollisionSichtbar, szene }) : null;
 if (ego) Object.assign(api, ego.api);
 window.viewer = api;
 window.viewerKollision = kollision;            // für Tests: die reine Kollisionsrechnung (kollision.js)
@@ -500,6 +501,7 @@ function schleife() {
   else { flugSchritt(); steuerung.update(); }
   if (bew) { bew.schritt(dt); bew.ausrichten(kamera); }
   if (zust) zust.schritt(dt);
+  if (ego) ego.anzeigeAktualisieren();                           // Prüfkörper (Taste K) folgen Türen/Clips
   const w = window.innerWidth, h = window.innerHeight;
   zeichnen();
   // kleiner Ansichtswürfel oben rechts: dreht sich mit der Hauptkamera
