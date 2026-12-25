@@ -1,0 +1,1863 @@
+"""Fahrzeug-Wrack-Baukasten: Karosserie als Loft, Fahrwerk, Innenraum, Wrack-Patina, Stapler-Teile.
+
+Reiner Rechenteil (numpy), schreibt die GLB selbst wie ``bausteine_gebaeude.py`` – kein Blender nötig. Aus **einem
+Plan** entstehen ``modell.glb`` (LOD0) und ``modell_lod1.glb`` (LOD1) mit demselben Knoten ``Body``, gleicher
+Bodenlage und gleichen Öffnungen.
+
+    import bausteine_karosserie as bk
+    bau = bk.bauen(plan, lod=0)                      # Bau: Netz, Info (Dreiecke, Hülle, Plätze)
+    erg = bk.liefern(plan, "ordner", budget=(6500, 980))   # GLBs + Patina (App-Python, braucht core.dienste)
+
+Achsen wie überall: Meter, Y oben, vorne −Z, rechts +X, Ursprung Bodenmitte.
+
+**Karosserie (Loft).** Seitenriss (``unten`` = Unterkante, ``guertel`` = Gürtellinie/Haube/Kofferraumdeckel,
+``dach`` = Dachlinie über der Kabine), Draufsicht (``breite`` = halbe Breite, ``schulter`` = Einzug der Kabine) und ein
+Querschnitt (Kanten­radien, Einzug der Seitenscheiben, Bauch) ergeben je Station einen gerundeten Querschnitt mit
+fester Punktzahl. Die Kurven werden monoton kubisch (PCHIP) interpoliert, damit nichts überschwingt. Die Kabine wächst
+aus der Haube heraus (Kabinenhöhe 0 = Punkte liegen flach auf der Haube) – deshalb ist die Hülle ein einziges
+geschlossenes Netz mit gerundeter Front- und Heckfläche (Gitter, leicht gewölbt).
+- **Radläufe:** echte Ausschnitte. Je Achse steigt die Unterkante der Seite auf einen Kreisbogen; darunter liegt ein
+  geschlossenes Radhaus (Innenwand bei ``x_innen``, Decke).
+- **Fenster:** echte Öffnungen (Frontscheibe, Heckscheibe, je zwei Seitenscheiben) mit Gummi-Laibung, dahinter eine
+  geschlossene Innenverkleidung (Himmel, Türverkleidung, Boden, Stirnwand, Rückwand). Scheiben sind dünne
+  zweiseitige Platten (GlassDark); ``fenster.offen`` lässt eine Scheibe teilweise herunter.
+- **Scheinwerfer:** Topf in der Frontfläche; ``scheinwerfer.fehlt`` = Seite, deren Lampe fehlt (echte Öffnung mit
+  Fassung), die andere bekommt eine Streuscheibe. Rückleuchten über den Baustein ``leuchte``.
+- **Türfugen** über den Baustein ``fuge`` auf der Hülle, Türgriffe als kleine Körper.
+
+**Fahrwerk:** ``rad`` (mit Nabenträger) und ``achse`` aus ``bausteine_fahrzeug.py``; die Lagerleisten der Achse
+sitzen an der Radhaus-Innenwand und auf einem Längsträger (Rahmen) – Nabe → Achse → Rahmen sichtbar verbunden. Ein
+platter Reifen entsteht mit ``schaden.stauchen`` (Rechenkern ``_schaden_rechnen.stauchen``) im Band unter der Felge;
+die Felge sinkt um ``platt_tiefe``, die Achsseite geht mit.
+
+**Innenraum:** weiche Polster (Sitze, Rückbank) mit Durchhang, eingerissener Fahrersitz, Armaturenbrett, Lenkrad mit
+Säule.
+
+**Wrack-Patina:** ``patina("alt")``. Die Hülle bekommt eine eigene Lacktextur (``textur.material``), gerechnet aus
+``Patina.masken`` + ``abnutzung.lack_farbe`` je Texel; Gründe: Spritzwasser an Schwellern, Radlauf­kanten, Kanten der
+Öffnungen, Laufspuren unter den Fensterkanten, Griffstellen an den Türgriffen, Ausbleichen auf den Oberseiten
+(Sonne), Rost an Schwellern und Radläufen. Alle anderen Plätze bekommen die Vertexschicht von ``patina``.
+
+**Stapler-Teile:** ``hubmast``, ``gabeln`` (Mittenabstand 0,56 m), ``schutzdach`` (aus ``rohr``), ``sitz``.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import struct
+import sys
+
+import numpy as np
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+if HIER not in sys.path:
+    sys.path.insert(0, HIER)
+
+import _schaden_rechnen as SR  # noqa: E402
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Materialplätze (sRGB, Metall, Rauheit)
+# ----------------------------------------------------------------------------------------------------------------------
+MATERIALIEN = {
+    "Steel": ("#8a9099", 0.75, 0.45),
+    "SteelDark": ("#3b3e43", 0.7, 0.55),
+    "Rust": ("#7a4127", 0.3, 0.85),
+    "GlassDark": ("#1b2328", 0.1, 0.08),
+    "Glass": ("#9fc4d6", 0.1, 0.05),
+    "Rubber": ("#2a2a2a", 0.0, 0.9),
+    "Fabric": ("#7d6a4a", 0.0, 0.95),
+}
+
+STANDARD_PLAN = {
+    "name": "Fahrzeug",
+    "laenge": 4.2,
+    "breite": 1.82,
+    "hoehe": 1.55,
+    "seitenriss": {
+        # [z, y]; vorne −Z
+        "unten": [[-2.1, 0.30], [-1.98, 0.22], [-1.7, 0.19], [1.7, 0.19], [1.98, 0.23], [2.1, 0.32]],
+        "guertel": [[-2.1, 0.70], [-1.92, 0.79], [-1.3, 0.86], [-0.95, 0.885], [0.92, 0.93], [1.75, 0.945],
+                    [2.0, 0.925], [2.1, 0.84]],
+        "dach": [[-0.95, 0.885], [-0.42, 1.535], [0.05, 1.55], [0.52, 1.53], [0.92, 0.93]],
+    },
+    "draufsicht": {
+        "breite": [[-2.1, 0.70], [-2.03, 0.835], [-1.85, 0.89], [-1.2, 0.902], [1.3, 0.902], [1.9, 0.885],
+                   [2.04, 0.835], [2.1, 0.75]],
+        "schulter": 0.08,             # Kabine so viel schmaler als die Karosserie (je Seite, an der Gürtellinie)
+    },
+    "querschnitt": {
+        "unten_radius": 0.10,         # untere Kante (Schweller)
+        "schulter_hoehe": 0.18,       # Höhe der oberen Rundung (Schulter bis Haubenmitte)
+        "schulter_exponent": 4.0,     # 2 = Ellipse, größer = kastiger
+        "einzug": 0.18,               # Seitenscheiben neigen sich nach innen (Anteil der Kabinenbreite oben)
+        "bauch": 0.012,               # Seitenwand: so viel schmaler oben/unten als in der Mitte
+        "stufe": 0.03,                # Bodenstufe am Radhaus (Schwellerunterkante über der Bodenplatte)
+    },
+    "stationen": None,                # None = automatisch aus den Merkmalen; sonst Liste z
+    "fenster": {
+        "frontscheibe": [-0.90, -0.44],     # z-Bereich der Öffnung
+        "heckscheibe": [0.56, 0.88],
+        "seiten": [[-0.62, -0.05], [0.05, 0.56]],
+        "offen": {},                  # {"links_0": 0.45}: Seite_Index -> geöffneter Anteil von oben
+        "dicke": 0.035,               # Wandstärke Hülle -> Innenverkleidung
+    },
+    "tueren": {"kanten": [[-0.90, -0.015], [0.015, 0.90]], "griffe": True},
+    "scheinwerfer": {"spalten": [0.52, 0.90], "fehlt": "links", "tiefe": 0.09},
+    "ruecklichter": {"breite": 0.24, "hoehe": 0.09, "x": 0.62, "y": None},
+    "stossstangen": {"hoehe": 0.075, "tiefe": 0.04, "seitlich": 0.16, "y": None},   # None/False = keine
+    "grill": True,
+    "fahrwerk": {
+        "achsen": [-1.33, 1.30],      # z der Achsen
+        "spur": 1.56,
+        "rad_d": 0.58,
+        "rad_breite": 0.165,
+        "segmente": 20,
+        "speichen": 4,
+        "traeger_d": 0.14,
+        "radlauf_luft": 0.055,        # Luft über dem Reifen (Scheitel des Radlaufs)
+        "radlauf_breite": None,       # halbe Breite des Radlauf-Bogens; None = Radradius + 0,09
+        "lenkbar": [True, False],
+        "daempfer": [True, False],
+        "platt": "vorn_rechts",       # None | vorn_links | vorn_rechts | hinten_links | hinten_rechts
+        "platt_tiefe": 0.075,         # so weit sinkt die Felge
+        "rahmen": True,
+    },
+    "innenraum": {"sitze": True, "lenkrad": "links", "riss": True},
+    "patina": {"stufe": "alt", "lack": "#6d8791", "ausbleichen": 0.55, "seed": 3, "rost": 1.0},
+    "textur": {"groesse": 1024, "material": None},   # None = "<name>_Lack"
+    "seed": 3,
+}
+
+PROFIL_LOD0 = ["boden", "innen_u", "innen_o", "lippe", "seite_u", "seite_o", "schulter_u", "schulter_m",
+               "kabine", "fenster_u", "fenster_m", "fenster_o", "holm", "dach", "mitte"]
+PROFIL_LOD1 = ["boden", "innen_u", "innen_o", "lippe", "schulter_u", "kabine", "holm", "mitte"]
+# Kabinen-Querschnitt: (x-Anteil der Kabinenbreite ohne Einzug, Höhenanteil)
+KABINE = {"kabine": (1.0, 0.0), "fenster_u": (None, 0.08), "fenster_m": (None, 0.5), "fenster_o": (None, 0.86),
+          "holm": (0.93, 0.965), "dach": (0.5, 0.996), "mitte": (0.0, 1.0)}
+GLAS_STAERKE = (0.28, 0.46)
+STOSS_EINGESTECKT = 0.015            # so tief steckt die Stoßstange in der Hülle
+STIRN_WOELBUNG = 0.035               # so weit wölben sich Front- und Heckfläche vor (LOD0)          # Lage der Scheibenflächen zwischen Hülle (0) und Verkleidung (1)
+
+
+class PlanFehler(ValueError):
+    pass
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Plan
+# ----------------------------------------------------------------------------------------------------------------------
+def _mischen(std, ein, pfad="plan"):
+    out = copy.deepcopy(std)
+    for k, v in (ein or {}).items():
+        if k not in std:
+            raise PlanFehler(f"{pfad}: unbekannter Schlüssel {k!r}")
+        if isinstance(std[k], dict) and isinstance(v, dict) and std[k] and k not in ("offen",):
+            out[k] = _mischen(std[k], v, f"{pfad}.{k}")
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def plan_vollstaendig(plan=None) -> dict:
+    p = _mischen(STANDARD_PLAN, plan or {})
+    fw = p["fahrwerk"]
+    if fw["platt"] not in (None, "vorn_links", "vorn_rechts", "hinten_links", "hinten_rechts"):
+        raise PlanFehler("fahrwerk.platt: None | vorn_links | vorn_rechts | hinten_links | hinten_rechts")
+    if p["scheinwerfer"]["fehlt"] not in (None, "links", "rechts"):
+        raise PlanFehler("scheinwerfer.fehlt: None | links | rechts")
+    if p["innenraum"]["lenkrad"] not in ("links", "rechts", None):
+        raise PlanFehler("innenraum.lenkrad: links | rechts | None")
+    for k in p["fenster"]["offen"]:
+        s, _, i = k.partition("_")
+        if s not in ("links", "rechts") or not i.isdigit() or int(i) >= len(p["fenster"]["seiten"]):
+            raise PlanFehler(f"fenster.offen: Schlüssel {k!r} (links_0, rechts_1, …)")
+    if p["textur"]["material"] is None:
+        p["textur"]["material"] = f"{p['name']}_Lack"
+    return p
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Netz in Dateiachsen
+# ----------------------------------------------------------------------------------------------------------------------
+class KNetz:
+    """Flächen (Vielecke) mit Material, Glättung, UV und Farbe je Ecke. Punkte in Dateiachsen."""
+
+    def __init__(self, name="Teil"):
+        self.name = name
+        self.P = []
+        self.F = []            # (idx, material, glatt)
+        self.UV = {}           # Flächenindex -> [(u, v), …]
+        self.C = {}            # Flächenindex -> [(r, g, b), …]
+
+    def punkt(self, p):
+        self.P.append((float(p[0]), float(p[1]), float(p[2])))
+        return len(self.P) - 1
+
+    def punkte(self, arr):
+        k = len(self.P)
+        for p in np.asarray(arr, float).reshape(-1, 3):
+            self.P.append((float(p[0]), float(p[1]), float(p[2])))
+        return list(range(k, len(self.P)))
+
+    def flaeche(self, idx, mat, glatt=True, uv=None, farbe=None, hint=None):
+        idx = list(idx)
+        sauber = []
+        for i in idx:                      # aufeinanderfolgende doppelte Punkte (zusammengefallene Gitterzeilen)
+            if not sauber or (sauber[-1] != i and self.P[sauber[-1]] != self.P[i]):
+                sauber.append(i)
+        if len(sauber) > 1 and (sauber[0] == sauber[-1] or self.P[sauber[0]] == self.P[sauber[-1]]):
+            sauber = sauber[:-1]
+        if len(sauber) < 3:
+            return None
+        if uv is not None:
+            uv = [uv[idx.index(i)] for i in sauber]
+        if farbe is not None and not isinstance(farbe[0], (int, float)):
+            farbe = [farbe[idx.index(i)] for i in sauber]
+        if hint is not None and np.dot(self.normale_von(sauber), hint) < 0:
+            sauber = sauber[::-1]
+            uv = uv[::-1] if uv is not None else None
+            if farbe is not None and not isinstance(farbe[0], (int, float)):
+                farbe = farbe[::-1]
+        self.F.append((tuple(sauber), mat, glatt))
+        fi = len(self.F) - 1
+        if uv is not None:
+            self.UV[fi] = [tuple(map(float, q)) for q in uv]
+        if farbe is not None:
+            self.C[fi] = [tuple(farbe)] * len(sauber) if isinstance(farbe[0], (int, float)) else [tuple(c) for c in farbe]
+        return fi
+
+    def normale_von(self, idx):
+        P = np.asarray([self.P[i] for i in idx])
+        n = np.zeros(3)
+        for k in range(len(P)):
+            a, b = P[k], P[(k + 1) % len(P)]
+            n += np.array([(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])])
+        return n
+
+    def anhaengen(self, o, versatz=None):
+        k = len(self.P)
+        d = np.zeros(3) if versatz is None else np.asarray(versatz, float)
+        self.P.extend((p[0] + d[0], p[1] + d[1], p[2] + d[2]) for p in o.P)
+        f0 = len(self.F)
+        for fi, (idx, m, g) in enumerate(o.F):
+            self.F.append((tuple(i + k for i in idx), m, g))
+            if fi in o.UV:
+                self.UV[f0 + fi] = o.UV[fi]
+            if fi in o.C:
+                self.C[f0 + fi] = o.C[fi]
+        return self
+
+    def faerben(self, fn, material=None):
+        """Farbe je Ecke mit fn(punkt) -> rgb multiplizieren."""
+        for fi, (idx, m, _) in enumerate(self.F):
+            if material is not None and m != material:
+                continue
+            alt = self.C.get(fi, [(1.0, 1.0, 1.0)] * len(idx))
+            self.C[fi] = [tuple(a * b for a, b in zip(c, fn(self.P[i]))) for c, i in zip(alt, idx)]
+        return self
+
+    def material_ersetzen(self, alt, neu):
+        self.F = [(i, neu if m == alt else m, g) for i, m, g in self.F]
+        return self
+
+    def dreiecke(self):
+        return len(dreiecke_von(self)[0])
+
+    def bbox(self):
+        P = np.asarray(self.P) if self.P else np.zeros((1, 3))
+        return P.min(0), P.max(0)
+
+    def materialien(self):
+        out = []
+        for _, m, _ in self.F:
+            if m not in out:
+                out.append(m)
+        return out
+
+
+def dreiecke_von(netz):
+    """Fächer-Triangulation ohne Nullflächen: (tris (T,3) Indizes, fläche_je_tri (T,) Flächenindex)."""
+    P = np.asarray(netz.P, float)
+    tris, quelle = [], []
+    for fi, (idx, _, _) in enumerate(netz.F):
+        for k in range(1, len(idx) - 1):
+            a, b, c = idx[0], idx[k], idx[k + 1]
+            if np.linalg.norm(np.cross(P[b] - P[a], P[c] - P[a])) > 1e-10:
+                tris.append((a, b, c))
+                quelle.append(fi)
+    return np.asarray(tris, np.int64).reshape(-1, 3), np.asarray(quelle, np.int64)
+
+
+def _orientieren(netz):
+    """Umlaufsinn je zusammenhängendem Teil vereinheitlichen und nach außen drehen (für Baustein-Netze, deren
+    Flächen erst Blender mit recalc_face_normals ausrichtet)."""
+    F = [list(f[0]) for f in netz.F]
+    if not F:
+        return netz
+    kanten = {}
+    for fi, idx in enumerate(F):
+        for k in range(len(idx)):
+            a, b = idx[k], idx[(k + 1) % len(idx)]
+            kanten.setdefault((min(a, b), max(a, b)), []).append((fi, a < b))
+    gedreht = [None] * len(F)
+    P = np.asarray(netz.P, float)
+    for start in range(len(F)):
+        if gedreht[start] is not None:
+            continue
+        gedreht[start] = False
+        teil, stapel = [start], [start]
+        while stapel:
+            f = stapel.pop()
+            idx = F[f]
+            for k in range(len(idx)):
+                a, b = idx[k], idx[(k + 1) % len(idx)]
+                nb = kanten[(min(a, b), max(a, b))]
+                if len(nb) != 2:
+                    continue
+                for g, vorwaerts in nb:
+                    if g == f or gedreht[g] is not None:
+                        continue
+                    mein = (a < b) != gedreht[f]
+                    sein = vorwaerts
+                    gedreht[g] = (mein == sein)
+                    teil.append(g)
+                    stapel.append(g)
+        c = np.mean([P[i] for f in teil for i in F[f]], axis=0)
+        vol = 0.0
+        for f in teil:
+            idx = F[f][::-1] if gedreht[f] else F[f]
+            for k in range(1, len(idx) - 1):
+                vol += np.dot(P[idx[0]] - c, np.cross(P[idx[k]] - c, P[idx[k + 1]] - c))
+        if vol < 0:
+            for f in teil:
+                gedreht[f] = not gedreht[f]
+    neu = []
+    for fi, (idx, m, g) in enumerate(netz.F):
+        if gedreht[fi]:
+            neu.append((tuple(reversed(idx)), m, g))
+            if fi in netz.UV:
+                netz.UV[fi] = netz.UV[fi][::-1]
+            if fi in netz.C:
+                netz.C[fi] = netz.C[fi][::-1]
+        else:
+            neu.append((idx, m, g))
+    netz.F = neu
+    return netz
+
+
+_BS = None
+
+
+def _bs():
+    """bausteine.py (registriert rad, achse, fuge, leuchte, rohr …) ohne Blender laden."""
+    global _BS
+    if _BS is None:
+        import bausteine
+        _BS = bausteine
+    return _BS
+
+
+def baustein(art, parameter, materialien=None, orientieren=True) -> KNetz:
+    """Baustein aus bausteine.py bauen und als KNetz in Dateiachsen zurückgeben (Blender (x, y, z) -> Datei
+    (x, z, −y)). ``materialien``: {alt: neu} zum Umbenennen."""
+    bs = _bs()
+    netz = bs.bauen(art, dict(parameter, kollision=False) if "kollision" in bs.STANDARD.get(art, {}) else parameter)[0]
+    k = KNetz(netz.name)
+    k.P = [(v[0], v[2], -v[1]) for v in netz.verts]
+    for idx, mi, glatt in netz.faces:
+        name = netz.materialien[mi] if mi < len(netz.materialien) else "SteelDark"
+        k.F.append((tuple(idx), (materialien or {}).get(name, name), bool(glatt)))
+    return _orientieren(k) if orientieren else k
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Interpolation
+# ----------------------------------------------------------------------------------------------------------------------
+def pchip(punkte):
+    """Monotone kubische Interpolation (Fritsch–Carlson) über [[x, y], …]; außerhalb konstant."""
+    a = np.asarray(sorted(punkte), float)
+    xs, ys = a[:, 0], a[:, 1]
+    if len(xs) == 1:
+        return lambda x: np.full_like(np.asarray(x, float), ys[0])
+    h = np.diff(xs)
+    d = np.diff(ys) / h
+    m = np.zeros(len(xs))
+    m[0], m[-1] = d[0], d[-1]
+    for k in range(1, len(xs) - 1):
+        if d[k - 1] * d[k] > 0:
+            w1, w2 = 2 * h[k] + h[k - 1], h[k] + 2 * h[k - 1]
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k])
+
+    def f(x):
+        x = np.asarray(x, float)
+        xc = np.clip(x, xs[0], xs[-1])
+        k = np.clip(np.searchsorted(xs, xc) - 1, 0, len(xs) - 2)
+        t = (xc - xs[k]) / h[k]
+        t2, t3 = t * t, t * t * t
+        return ((2 * t3 - 3 * t2 + 1) * ys[k] + (t3 - 2 * t2 + t) * h[k] * m[k] + (-2 * t3 + 3 * t2) * ys[k + 1]
+                + (t3 - t2) * h[k] * m[k + 1])
+    return f
+
+
+def _schwelle(x, a, b):
+    t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Hülle (Loft)
+# ----------------------------------------------------------------------------------------------------------------------
+class Huelle:
+    """Loft aus Seitenriss, Draufsicht und Querschnitt. Gitter ``G`` (N Stationen × R Ringpunkte × 3); Ring:
+    r = 0 Bodenmitte, r = 1…M−1 rechte Hälfte nach oben bis zur Dachmitte, dann linke Hälfte nach unten."""
+
+    def __init__(self, p, lod=0):
+        self.p = p
+        self.lod = lod
+        L = float(p["laenge"])
+        self.woelbung = STIRN_WOELBUNG if lod == 0 else 0.0
+        st = p.get("stossstangen")
+        vor = (float(st["tiefe"]) - STOSS_EINGESTECKT) if (st and lod == 0) else 0.0
+        self.z0, self.z1 = -L / 2 + self.woelbung + vor, L / 2 - self.woelbung - vor
+        sr, dr, q = p["seitenriss"], p["draufsicht"], p["querschnitt"]
+        self.f_unten = pchip(sr["unten"])
+        self.f_guertel = pchip(sr["guertel"])
+        dach = sorted(sr["dach"])
+        self.dach_von, self.dach_bis = dach[0][0], dach[-1][0]
+        self.f_dach = pchip(dach)
+        self.f_breite = pchip(dr["breite"])
+        self.schulter = float(dr["schulter"])
+        self.q = q
+        fw = p["fahrwerk"]
+        self.rad_r = fw["rad_d"] / 2
+        self.radlauf_a = float(fw["radlauf_breite"]) if fw["radlauf_breite"] else self.rad_r + 0.09
+        self.radlauf_r = self.radlauf_a
+        self.x_innen = rumpf_x(p)
+        self.profil = PROFIL_LOD0 if lod == 0 else PROFIL_LOD1
+        self.M = len(self.profil)
+        self.R = 2 * self.M - 2
+        self.v_profil = self._v_werte()
+        self.z = np.asarray(self._stationen(), float)
+        self.N = len(self.z)
+        self.H = np.zeros((self.N, self.M, 2))
+        for i, z in enumerate(self.z):
+            self.H[i] = self.halbprofil(z)
+        self.G = np.zeros((self.N, self.R, 3))
+        for r in range(self.R):
+            j = self.j_von(r)
+            s = 1.0 if r <= self.M - 1 else -1.0
+            self.G[:, r, 0] = s * self.H[:, j, 0]
+            self.G[:, r, 1] = self.H[:, j, 1]
+            self.G[:, r, 2] = self.z
+
+    # -- Ringindex <-> Halbprofil -------------------------------------------------------------------------------------
+    def j_von(self, r):
+        return r if r <= self.M - 1 else self.R - r
+
+    def r_von(self, j, seite):
+        return j if seite > 0 else (self.R - j) % self.R
+
+    # -- Station -------------------------------------------------------------------------------------------------------
+    def kabinen_hoehe(self, z):
+        z = np.asarray(z, float)
+        h = np.where((z >= self.dach_von) & (z <= self.dach_bis), self.f_dach(z) - self.f_guertel(z), 0.0)
+        return np.maximum(h, 0.0)
+
+    def radlauf_y(self, z):
+        """Unterkante der Seite: Radlauf als Halbellipse (Mitte auf der Schwellerstufe, Scheitel ``radlauf_luft``
+        über dem Reifen, senkrechte Tangente an den Enden) oder die Schwellerstufe."""
+        stufe = float(self.q["stufe"])
+        y = float(self.f_unten(z)) + stufe
+        for za in self.p["fahrwerk"]["achsen"]:
+            d = z - za
+            a = self.radlauf_a
+            if abs(d) < a:
+                yc = float(self.f_unten(za)) + stufe
+                b = 2 * self.rad_r + float(self.p["fahrwerk"]["radlauf_luft"]) - yc
+                y = max(y, yc + b * math.sqrt(max(1 - (d / a) ** 2, 0.0)))
+        return y
+
+    def halbprofil(self, z):
+        """Halber Querschnitt (M × 2: x, y) von der Bodenmitte bis zur Dachmitte."""
+        q = self.q
+        yu, yg = float(self.f_unten(z)), float(self.f_guertel(z))
+        b = float(self.f_breite(z))
+        h = float(self.kabinen_hoehe(z))
+        yn = self.radlauf_y(z)
+        xi = min(self.x_innen, 0.8 * b)
+        ru = min(float(q["unten_radius"]), 0.35 * (yg - yu))
+        rt = min(float(q["schulter_hoehe"]), 0.42 * (yg - yu))
+        ysh = yg - rt
+        yn = min(yn, ysh - 0.06)
+        bauch = float(q["bauch"])
+
+        def x_seite(y):
+            m, hh = (yu + ysh) / 2, max((ysh - yu) / 2, 1e-6)
+            x = b - bauch * ((y - m) / hh) ** 2
+            qq = min(max((yu + ru - y) / max(ru, 1e-6), 0.0), 1.0)
+            return x - ru * (1 - math.sqrt(max(1 - qq * qq, 0.0)))
+
+        bt = x_seite(ysh)
+        n_o = float(q["schulter_exponent"])
+
+        def deck(x):
+            return ysh + rt * max(1 - (min(abs(x) / bt, 1.0)) ** n_o, 0.0) ** (1 / n_o)
+
+        bk = min(b - self.schulter, bt - 0.02)
+        e = float(q["einzug"])
+        pts = {"boden": (0.0, yu), "innen_u": (xi, yu), "innen_o": (xi, yn)}
+        xl = x_seite(yn)
+        pts["lippe"] = (xl, yn)
+        pts["seite_u"] = (x_seite(yn + 0.3 * (ysh - yn)), yn + 0.3 * (ysh - yn))
+        pts["seite_o"] = (x_seite(yn + 0.7 * (ysh - yn)), yn + 0.7 * (ysh - yn))
+        pts["schulter_u"] = (bt, ysh)
+        xm = 0.5 * (bt + bk)
+        pts["schulter_m"] = (xm, deck(xm))
+        for name, (xf, yf) in KABINE.items():
+            if xf is None:
+                xf = 1.0 - e * yf
+            elif name == "holm":
+                xf = (1.0 - e) * xf
+            elif name == "dach":
+                xf = (1.0 - e) * xf
+            x = bk * xf
+            pts[name] = (x, deck(x) + h * yf)
+        return np.array([pts[k] for k in self.profil])
+
+    def _v_werte(self):
+        """Feste v-Koordinate je Profilpunkt (Bogenlänge an einer Bezugsstation, 0 = Bodenmitte, 0,5 = Dachmitte),
+        gleich für alle Stationen und Detailstufen."""
+        alt = self.profil
+        self.profil = PROFIL_LOD0
+        self.M = len(PROFIL_LOD0)
+        zr = 0.5 * (self.dach_von + self.dach_bis)
+        H = self.halbprofil(zr)
+        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(H, axis=0), axis=1))])
+        v = dict(zip(PROFIL_LOD0, 0.5 * s / s[-1]))
+        self.profil = alt
+        self.M = len(alt)
+        return np.array([v[k] for k in alt])
+
+    def _stationen(self):
+        if self.p.get("stationen"):
+            return sorted(float(z) for z in self.p["stationen"])
+        z0, z1 = self.z0, self.z1
+        merk = [z0, z1]
+        if self.lod == 0:
+            merk += [z0 + 0.04, z0 + 0.12, z0 + 0.26, z1 - 0.04, z1 - 0.12, z1 - 0.26]
+        else:
+            merk += [z0 + 0.12, z1 - 0.12]
+        for za in self.p["fahrwerk"]["achsen"]:
+            n = 7 if self.lod == 0 else 3
+            for t in np.linspace(-math.pi / 2, math.pi / 2, n):
+                merk.append(za + self.radlauf_a * math.sin(t))
+        fe = self.p["fenster"]
+        merk += [self.dach_von, self.dach_bis]
+        if self.lod == 0:
+            merk += list(fe["frontscheibe"]) + list(fe["heckscheibe"])
+            for a, b in fe["seiten"]:
+                merk += [a, b]
+        else:
+            merk += [0.5 * (self.dach_von + fe["frontscheibe"][1]), fe["heckscheibe"][0]]
+        merk = sorted(merk)
+        sauber = []
+        for z in merk:
+            if not sauber or z - sauber[-1] > 0.02:
+                sauber.append(z)
+        # auffüllen: höchstens 0,32 m (LOD0) bzw. 0,7 m Abstand
+        mx = 0.32 if self.lod == 0 else 0.7
+        out = [sauber[0]]
+        for z in sauber[1:]:
+            n = int(math.ceil((z - out[-1]) / mx))
+            for k in range(1, n):
+                out.append(out[-1] + (z - out[-1]) / (n - k + 1))
+            out.append(z)
+        return out
+
+    def station_index(self, z):
+        return int(np.argmin(np.abs(self.z - z)))
+
+    # -- Fläche auswerten (bilinear auf dem Gitter, liegt damit genau auf dem Netz) --------------------------------
+    def punkt(self, z, s, seite=1):
+        """Punkt und Normale auf der Hülle bei z und Profil-Parameter s (Index im Halbprofil, gebrochen)."""
+        i = int(np.clip(np.searchsorted(self.z, z) - 1, 0, self.N - 2))
+        t = (z - self.z[i]) / (self.z[i + 1] - self.z[i])
+        j = int(np.clip(math.floor(s), 0, self.M - 2))
+        u = s - j
+
+        def P(ii, jj):
+            x, y = self.H[ii, jj]
+            return np.array([seite * x, y, self.z[ii]])
+
+        a = (1 - u) * P(i, j) + u * P(i, j + 1)
+        b = (1 - u) * P(i + 1, j) + u * P(i + 1, j + 1)
+        p = (1 - t) * a + t * b
+        dz = b - a
+        ds = (1 - t) * (P(i, j + 1) - P(i, j)) + t * (P(i + 1, j + 1) - P(i + 1, j))
+        n = np.cross(ds, dz) * seite
+        n = n / max(np.linalg.norm(n), 1e-12)
+        if np.dot(n, [seite * 1.0, 0.3, 0.0]) < 0 and s < self.M - 1.5:
+            n = -n
+        return p, n
+
+    def profil_index(self, name):
+        return self.profil.index(name)
+
+
+def rumpf_x(p):
+    """Größte Lage der Radhaus-Innenwand, an der die Achse noch Platz für die Lenker hat (wie achse prüft)."""
+    fw = p["fahrwerk"]
+    h = fw["spur"] / 2
+    innen = fw["rad_breite"] / 2 + 0.03
+    dl = max(0.02, 0.15 * fw["traeger_d"])
+    u_knie = -(innen + 0.008 + 0.6 * dl + 0.02)
+    return h + u_knie - dl - 0.01
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Karosserie bauen
+# ----------------------------------------------------------------------------------------------------------------------
+class Bau:
+    def __init__(self, plan, lod):
+        self.plan = plan
+        self.lod = lod
+        self.netz = KNetz("Body")
+        self.huelle = None
+        self.info = {}
+        self.kanten = []            # Strecken (a, b) für die Lacktextur (Kanten: Radlauf, Schweller, Öffnungen)
+        self.tropfkanten = []       # Strecken, unter denen Wasser abläuft (Fensterunterkanten)
+        self.griffstellen = []      # (x, y, z, r)
+        self.lippe = []             # Strecken der Radlauf-/Schwellerkante (Rost)
+        self.stirn = {}             # vorn/hinten -> Flächenindizes der Stirnfläche
+        self.textur = None          # PNG-Bytes der Lacktextur (nach ``lack_backen``)
+        self.patina = None
+
+
+def _uv_huelle(hu, i, r, u_max=0.82):
+    u = u_max * (hu.z[i] - hu.z0) / (hu.z1 - hu.z0)
+    v = hu.v_profil[hu.j_von(r)]
+    return (u, 1.0 - v if r > hu.M - 1 else v)
+
+
+def _karosserie(bau: Bau):
+    p, lod = bau.plan, bau.lod
+    hu = Huelle(p, lod)
+    bau.huelle = hu
+    netz = bau.netz
+    N, R, M = hu.N, hu.R, hu.M
+    lack = p["textur"]["material"]
+    idx = np.array(netz.punkte(hu.G.reshape(-1, 3))).reshape(N, R)
+    fe = p["fenster"]
+
+    def stationen_in(a, b):
+        return [i for i in range(N - 1) if hu.z[i] >= a - 1e-6 and hu.z[i + 1] <= b + 1e-6]
+
+    # --- Öffnungen (Quads (i, r)) ---
+    oeffnungen = []        # [{name, quads: set, art}]
+    if lod == 0:
+        jh = hu.profil_index("holm")
+        quads = {(i, r) for i in stationen_in(*fe["frontscheibe"]) for r in range(jh, R - jh)}
+        oeffnungen.append({"name": "Frontscheibe", "quads": quads, "art": "front"})
+        quads = {(i, r) for i in stationen_in(*fe["heckscheibe"]) for r in range(jh, R - jh)}
+        oeffnungen.append({"name": "Heckscheibe", "quads": quads, "art": "heck"})
+        ju, jo = hu.profil_index("fenster_u"), hu.profil_index("fenster_o")
+        for k, (a, b) in enumerate(fe["seiten"]):
+            for seite, sname in ((1, "rechts"), (-1, "links")):
+                rs = range(ju, jo) if seite > 0 else range(R - jo, R - ju)
+                quads = {(i, r) for i in stationen_in(a, b) for r in rs}
+                oeffnungen.append({"name": f"Seite_{sname}_{k}", "quads": quads, "art": "seite",
+                                   "offen": float(fe["offen"].get(f"{sname}_{k}", 0.0)), "seite": seite})
+    alle_offen = set().union(*[o["quads"] for o in oeffnungen]) if oeffnungen else set()
+    # --- Glasflächen in LOD1 (geschlossene dunkle Flächen statt Öffnungen) ---
+    glas_lod1 = set()
+    if lod == 1:
+        jk, jh = hu.profil_index("kabine"), hu.profil_index("holm")
+        for i in range(N - 1):
+            zm = 0.5 * (hu.z[i] + hu.z[i + 1])
+            if hu.kabinen_hoehe(zm) > 0.15:
+                glas_lod1 |= {(i, r) for r in list(range(jk, jh)) + list(range(R - jh, R - jk))}
+                if zm < fe["frontscheibe"][1] + 0.02 or zm > fe["heckscheibe"][0] - 0.02:
+                    glas_lod1 |= {(i, r) for r in range(jh, R - jh)}
+    # --- Hülle ---
+    for i in range(N - 1):
+        for r in range(R):
+            if (i, r) in alle_offen:
+                continue
+            r2 = (r + 1) % R
+            q = [idx[i, r], idx[i, r2], idx[i + 1, r2], idx[i + 1, r]]
+            uv = [_uv_huelle(hu, i, r), _uv_huelle(hu, i, r2), _uv_huelle(hu, i + 1, r2), _uv_huelle(hu, i + 1, r)]
+            if r2 == 0:
+                uv[1] = (uv[1][0], 1.0)
+                uv[2] = (uv[2][0], 1.0)
+            mat = "GlassDark" if (i, r) in glas_lod1 else lack
+            netz.flaeche(q, mat, True, uv=uv if mat == lack else None)
+    # Ausrichtung: Dachmitte muss nach oben zeigen
+    ir = int(np.argmax(hu.kabinen_hoehe(hu.z)))
+    f_dach = [k for k, f in enumerate(netz.F) if set(f[0]) >= {idx[ir, M - 1], idx[ir + 1, M - 1]}]
+    if f_dach and netz.normale_von(netz.F[f_dach[0]][0])[1] < 0:
+        for k in range(len(netz.F)):
+            ii, m, g = netz.F[k]
+            netz.F[k] = (tuple(reversed(ii)), m, g)
+            if k in netz.UV:
+                netz.UV[k] = netz.UV[k][::-1]
+    a, b, c = hu.G[ir, M - 1], hu.G[ir, M], hu.G[ir + 1, M]
+    kanon = 1.0 if np.cross(b - a, c - a)[1] > 0 else -1.0     # Gitter-Umlauf (i,r),(i,r+1),(i+1,r+1) zeigt nach außen?
+    # --- Front- und Heckfläche ---
+    _stirn(bau, hu, idx, vorn=True)
+    _stirn(bau, hu, idx, vorn=False)
+    # --- Kanten für die Textur: Radlauflippe/Schweller, Stirnkanten ---
+    jl = hu.profil_index("lippe")
+    for s in (1, -1):
+        r = hu.r_von(jl, s)
+        for i in range(N - 1):
+            bau.kanten.append((hu.G[i, r], hu.G[i + 1, r]))
+            bau.lippe.append((hu.G[i, r], hu.G[i + 1, r]))
+    for i in (0, N - 1):
+        for r in range(R):
+            bau.kanten.append((hu.G[i, r], hu.G[i, (r + 1) % R]))
+    if lod == 0:
+        _innenverkleidung(bau, hu, idx, oeffnungen, kanon)
+    bau.info["oeffnungen"] = {o["name"]: len(o["quads"]) for o in oeffnungen}
+    bau.info["stationen"] = int(N)
+    bau.info["ringpunkte"] = int(R)
+    return hu
+
+
+def _stirn(bau, hu, idx, vorn=True):
+    """Front- bzw. Heckfläche als Gitter: Zeilen = Ringpunkte j (links ↔ rechts), Spalten = Anteile der Breite.
+    Vorne mit Scheinwerfertöpfen."""
+    p, lod, netz = bau.plan, bau.lod, bau.netz
+    lack = p["textur"]["material"]
+    i = 0 if vorn else hu.N - 1
+    H = hu.H[i]
+    M = hu.M
+    z_end = hu.z[i]
+    sw = p["scheinwerfer"]
+    if lod == 0 and vorn:
+        spalten = sorted({0.0, 0.28, float(sw["spalten"][0]), float(sw["spalten"][1]), 1.0})
+    elif lod == 0:
+        spalten = [0.0, 0.5, 1.0]
+    else:
+        spalten = [0.0, 1.0]
+    C = sorted({-c for c in spalten} | set(spalten))
+    k0 = C.index(0.0)
+    ymin, ymax = H[1:, 1].min(), H[:, 1].max()
+    ym, hm = 0.5 * (ymin + ymax), max(0.5 * (ymax - ymin), 1e-6)
+    bulge = hu.woelbung
+    rich = -1.0 if vorn else 1.0
+    u0 = 0.84 if vorn else 0.92
+    V = {}
+
+    def uv_von(q):
+        return (u0 + 0.075 * (q[1] - ymin) / max(ymax - ymin, 1e-6), 0.5 + 0.48 * q[0] / 0.95)
+
+    # Zeilen: Ringpunkte ab innen_u. innen_o und die Lippe liegen auf gleicher Höhe (Schwellerstufe): zwischen
+    # ihnen gibt es keine Zellen (sonst waagrechte Nullstreifen); beide Zeilen liegen auf derselben Linie
+    j_io = hu.profil_index("innen_o")
+    zeilen = list(range(1, M))
+    for j in zeilen:
+        x, y = H[j]
+        wy = max(1 - ((y - ym) / hm) ** 2, 0.0)
+        for k, c in enumerate(C):
+            if c == 1.0:
+                V[(j, k)] = idx[i, hu.r_von(j, 1)]
+            elif c == -1.0:
+                V[(j, k)] = idx[i, hu.r_von(j, -1)]
+            elif j == M - 1:
+                V[(j, k)] = idx[i, M - 1]
+            elif j == 1 and k == k0:
+                V[(j, k)] = idx[i, 0]
+            else:
+                V[(j, k)] = netz.punkt((c * x, y, z_end + rich * bulge * (1 - c * c) * wy))
+    loch = set()
+    if lod == 0 and vorn:
+        jl = _lampen_zeile(hu, i)
+        for seite in (1, -1):
+            ka = C.index(seite * float(sw["spalten"][0]) if seite > 0 else -float(sw["spalten"][1]))
+            for jj in (jl, jl + 1):
+                loch.add((jj, ka))
+            kb = ka + 1
+            rand = [V[(jl, ka)], V[(jl, kb)], V[(jl + 1, kb)], V[(jl + 2, kb)], V[(jl + 2, ka)], V[(jl + 1, ka)]]
+            if seite < 0:
+                rand = rand[::-1]
+            _scheinwerfer_topf(bau, rand, seite, fehlt=(sw["fehlt"] == ("rechts" if seite > 0 else "links")))
+    flaechen = []
+    for j, j2 in zip(zeilen[:-1], zeilen[1:]):
+        if j == j_io:
+            continue
+        for k in range(len(C) - 1):
+            if (j, k) in loch:
+                continue
+            q = [V[(j, k)], V[(j, k + 1)], V[(j2, k + 1)], V[(j2, k)]]
+            uv = [uv_von(netz.P[t]) for t in q]
+            fi = netz.flaeche(q, lack, True, uv=uv, hint=(0, 0, rich))
+            if fi is not None:
+                flaechen.append(fi)
+    bau.stirn["vorn" if vorn else "hinten"] = flaechen
+
+
+def _lampen_zeile(hu, i):
+    """Unterste Ringzeile der Scheinwerfer (Loch über zwei Zeilen: seite_o bis schulter_m)."""
+    return hu.profil_index("seite_o")
+
+
+def _scheinwerfer_topf(bau, rand, seite, fehlt):
+    """Topf hinter einem Loch in der Frontfläche (Wände, Boden), mit Fassung; ohne ``fehlt`` mit Streuscheibe.
+    ``rand``: Lochrand (Punktindizes, umlaufend)."""
+    netz = bau.netz
+    tiefe = float(bau.plan["scheinwerfer"]["tiefe"])
+    P = np.array([netz.P[e] for e in rand])
+    c = P.mean(0)
+    n = len(rand)
+    hinten = [netz.punkt(c + 0.8 * (q - c) + np.array([0, 0, tiefe])) for q in P]
+    achse = c + np.array([0, 0, tiefe / 2])
+    for k in range(n):
+        a, b = rand[k], rand[(k + 1) % n]
+        qa, qb = hinten[k], hinten[(k + 1) % n]
+        mitte = 0.25 * (P[k] + P[(k + 1) % n] + np.array(netz.P[qa]) + np.array(netz.P[qb]))
+        netz.flaeche([a, b, qb, qa], "SteelDark", False, hint=achse - mitte)
+        bau.kanten.append((P[k], P[(k + 1) % n]))
+    netz.flaeche(hinten, "Rust" if fehlt else "Steel", False, hint=(0, 0, -1))
+    hc = c + np.array([0, 0, tiefe])
+    d = (P[:, 1].max() - P[:, 1].min()) * 0.25
+    f = baustein("rohr", {"punkte": [[hc[0], hc[1], hc[2] + 0.002], [hc[0], hc[1], hc[2] - 0.035]],
+                          "durchmesser": d, "seiten": 6, "flansche": "keine", "material": "SteelDark"})
+    netz.anhaengen(f)
+    if not fehlt:
+        lin = [netz.punkt(q + np.array([0, 0, 0.006])) for q in P]
+        netz.flaeche(lin, "Glass", False, hint=(0, 0, -1))
+
+
+def _innenverkleidung(bau, hu, idx, oeffnungen, kanon):
+    """Innenverkleidung der Kabine (versetzte Hülle, nach innen gerichtet), Boden, Stirn- und Rückwand, Laibungen
+    der Öffnungen und Scheiben."""
+    p, netz = bau.plan, bau.netz
+    d = float(p["fenster"]["dicke"])
+    jf = hu.profil_index("seite_u")
+    i0 = hu.station_index(hu.dach_von)
+    i1 = hu.station_index(hu.dach_bis)
+    M, R = hu.M, hu.R
+    rs = list(range(jf, R - jf + 1))          # Ringpunkte der Verkleidung (rechts unten -> Dach -> links unten)
+    # versetzte Punkte (2D-Normale des Halbprofils nach innen)
+    L = {}
+    for i in range(i0, i1 + 1):
+        H = hu.H[i]
+        for r in rs:
+            j = hu.j_von(r)
+            s = 1.0 if r <= M - 1 else -1.0
+            a = H[max(j - 1, 0)]
+            b = H[min(j + 1, M - 1)]
+            t = b - a
+            n = np.array([t[1], -t[0]])          # nach außen (Profil läuft gegen den Uhrzeigersinn)
+            n /= max(np.linalg.norm(n), 1e-9)
+            x, y = H[j] - d * n
+            if j == M - 1:
+                x = 0.0
+            L[(i, r)] = netz.punkt((s * x, y, hu.z[i]))
+    offen = set().union(*[o["quads"] for o in oeffnungen]) if oeffnungen else set()
+    stoff, boden_mat, wand = "Fabric", "Rubber", "SteelDark"
+    jk = hu.profil_index("kabine")
+    for i in range(i0, i1):
+        for r in rs[:-1]:
+            if (i, r) in offen:
+                continue
+            j = min(hu.j_von(r), hu.j_von(r + 1))
+            mat = stoff if j >= jk else wand
+            q = [L[(i, r)], L[(i, r + 1)], L[(i + 1, r + 1)], L[(i + 1, r)]]
+            if kanon > 0:
+                q = q[::-1]
+            netz.flaeche(q, mat, True)
+    # Boden (zwischen den unteren Verkleidungspunkten) – nach oben
+    rl, rr = rs[-1], rs[0]
+    for i in range(i0, i1):
+        netz.flaeche([L[(i, rr)], L[(i + 1, rr)], L[(i + 1, rl)], L[(i, rl)]], boden_mat, False, hint=(0, 1, 0))
+    bau.info["boden_y"] = round(float(netz.P[L[(i0, rr)]][1]), 4)
+    # Stirnwand (vorn, Blick nach hinten) und Rückwand
+    for i, h in ((i0, (0, 0, 1)), (i1, (0, 0, -1))):
+        ring = [L[(i, r)] for r in rs]
+        c = np.mean([netz.P[t] for t in ring], axis=0)
+        ci = netz.punkt(c)
+        for k in range(len(ring)):
+            netz.flaeche([ring[k], ring[(k + 1) % len(ring)], ci], wand, False, hint=h)
+    # Laibungen und Scheiben
+    for o in oeffnungen:
+        Q = o["quads"]
+        if not Q:
+            continue
+        mitte = np.mean([hu.G[i, r] for (i, r) in Q], axis=0)
+        rand = []
+        for (i, r) in Q:
+            for (di, dr, a, b) in ((-1, 0, (i, r), (i, r + 1)), (1, 0, (i + 1, r), (i + 1, r + 1)),
+                                   (0, -1, (i, r), (i + 1, r)), (0, 1, (i, r + 1), (i + 1, r + 1))):
+                if (i + di, r + dr) not in Q:
+                    rand.append((a, b))
+        for a, b in rand:
+            A, B = idx[a[0], a[1] % R], idx[b[0], b[1] % R]
+            q = [A, B, L[(b[0], b[1])], L[(a[0], a[1])]]
+            pm = np.mean([netz.P[t] for t in q], axis=0)
+            netz.flaeche(q, "Rubber", False, hint=mitte - pm)
+            # Tropfkante: untere Kante der Seitenscheiben (Wasser läuft vom Gummi die Tür hinunter)
+            if o["art"] == "seite" and a[0] != b[0]:
+                j = hu.j_von(a[1])
+                if j == hu.profil_index("fenster_u"):
+                    bau.tropfkanten.append((hu.G[a[0], a[1] % R], hu.G[b[0], b[1] % R]))
+                    bau.kanten.append((hu.G[a[0], a[1] % R], hu.G[b[0], b[1] % R]))
+        _scheibe(bau, hu, idx, L, o, kanon)
+
+
+def _scheibe(bau, hu, idx, L, o, kanon):
+    """Zweiseitige Scheibe in einer Öffnung (Außen- und Innenfläche zwischen Hülle und Verkleidung)."""
+    netz = bau.netz
+    Q = sorted(o["quads"])
+    offen = float(o.get("offen", 0.0))
+    R = hu.R
+
+    def lage(i, r, t):
+        a = np.array(netz.P[idx[i, r % R]])
+        b = np.array(netz.P[L[(i, r)]])
+        return a + t * (b - a)
+
+    if o["art"] != "seite" or offen <= 0.0:
+        for t, aussen in ((GLAS_STAERKE[0], True), (GLAS_STAERKE[1], False)):
+            V = {}
+            for (i, r) in Q:
+                for key in ((i, r), (i, r + 1), (i + 1, r + 1), (i + 1, r)):
+                    if key not in V:
+                        V[key] = netz.punkt(lage(key[0], key[1], t))
+                q = [V[(i, r)], V[(i, r + 1)], V[(i + 1, r + 1)], V[(i + 1, r)]]
+                if (kanon > 0) != aussen:
+                    q = q[::-1]
+                netz.flaeche(q, "GlassDark", True)
+        return
+    # teilweise geöffnete Seitenscheibe: Scheibe bis (1 − offen) der Fensterhöhe, mit Oberkante
+    rs = sorted({r for _, r in Q})
+    i_s = sorted({i for i, _ in Q})
+    s = o["seite"]
+    r_unten = rs[0] if s > 0 else rs[-1] + 1
+    r_oben = rs[-1] + 1 if s > 0 else rs[0]
+    hoehe = 1.0 - offen
+    reihen = [0.0, hoehe * 0.5, hoehe]
+
+    def pkt(i, f, t):
+        rr = r_unten + (r_oben - r_unten) * f
+        r0 = int(math.floor(rr)) if s > 0 else int(math.ceil(rr))
+        r1 = r0 + 1 if s > 0 else r0 - 1
+        u = abs(rr - r0)
+        return (1 - u) * lage(i, r0, t) + u * lage(i, r1, t)
+
+    stationen = i_s + [i_s[-1] + 1]
+    schichten = {}
+    for t in GLAS_STAERKE:
+        schichten[t] = {(i, k): netz.punkt(pkt(i, f, t)) for i in stationen for k, f in enumerate(reihen)}
+    for t, aussen in ((GLAS_STAERKE[0], True), (GLAS_STAERKE[1], False)):
+        V = schichten[t]
+        for a, b in zip(stationen[:-1], stationen[1:]):
+            for k in range(len(reihen) - 1):
+                q = [V[(a, k)], V[(a, k + 1)], V[(b, k + 1)], V[(b, k)]]
+                netz.flaeche(q, "GlassDark", True, hint=np.array([s, 0.0, 0.0]) * (1 if aussen else -1))
+    A, B = schichten[GLAS_STAERKE[0]], schichten[GLAS_STAERKE[1]]
+    k = len(reihen) - 1
+    for a, b in zip(stationen[:-1], stationen[1:]):
+        netz.flaeche([A[(a, k)], A[(b, k)], B[(b, k)], B[(a, k)]], "GlassDark", False, hint=(0, 1, 0))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Fahrwerk
+# ----------------------------------------------------------------------------------------------------------------------
+def _fahrwerk(bau: Bau):
+    p, lod, netz, hu = bau.plan, bau.lod, bau.netz, bau.huelle
+    fw = p["fahrwerk"]
+    R = fw["rad_d"] / 2
+    h = fw["spur"] / 2
+    xi = hu.x_innen
+    info = {"rumpf_x": round(xi, 4), "achsen": []}
+    for k, za in enumerate(fw["achsen"]):
+        vorn = k == 0
+        for s, sname in ((1, "rechts"), (-1, "links")):
+            platt = fw["platt"] == f"{'vorn' if vorn else 'hinten'}_{sname}"
+            tief = float(fw["platt_tiefe"]) if platt else 0.0
+            if lod == 0:
+                rad = baustein("rad", {"durchmesser": fw["rad_d"], "breite": fw["rad_breite"],
+                                       "segmente": fw["segmente"], "speichen": fw["speichen"], "profil": "glatt",
+                                       "detail": "sparsam", "seite": sname,
+                                       "nabenkappe": False, "material_reifen": "Rubber", "material_felge": "Steel",
+                                       "material_nabe": "SteelDark"})
+                rad.anhaengen(_trommel(s, fw["rad_breite"], fw["traeger_d"]))
+            else:
+                rad = _rad_einfach(fw["rad_d"], fw["rad_breite"], 10)
+            if platt:
+                _platt(rad, R, tief)
+            netz.anhaengen(rad, versatz=(s * h, R, za))
+            if lod == 0:
+                ach = baustein("achse", {"spur": fw["spur"], "rad_breite": fw["rad_breite"],
+                                         "traeger_d": fw["traeger_d"], "traeger_ueberstand": 0.03,
+                                         "lenkbar": bool(fw["lenkbar"][k]), "rumpf_x": xi, "spalt": 0.008,
+                                         "daempfer": bool(fw["daempfer"][k]), "seiten": sname, "segmente": 6,
+                                         "material": "Steel", "material_dunkel": "SteelDark"})
+                netz.anhaengen(ach, versatz=(0.0, R - tief, za))
+        if lod == 1:   # durchgehende Achse
+            _quader(netz, (-h + fw["rad_breite"] / 2 - 0.01, R - 0.035, za - 0.035),
+                    (h - fw["rad_breite"] / 2 + 0.01, R + 0.035, za + 0.035), "SteelDark")
+        info["achsen"].append({"z": za, "nabe_y": round(R, 4), "lenkbar": bool(fw["lenkbar"][k])})
+    # Rahmen: Längsträger an der Radhaus-Innenwand, trägt die Lagerleisten der Achsen
+    if lod == 0 and fw["rahmen"]:
+        z_a = min(fw["achsen"]) - hu.radlauf_r - 0.12
+        z_b = max(fw["achsen"]) + hu.radlauf_r + 0.12
+        yu = float(hu.f_unten(0.0))
+        y_l = R - 0.08                                   # untere Lagerleiste der Achse (rumpf_y[0])
+        for s in (1, -1):
+            x0, x1 = sorted((s * (xi - 0.06), s * xi))
+            _quader(netz, (x0, min(yu - 0.045, y_l - 0.06), z_a), (x1, max(yu + 0.02, y_l + 0.0), z_b), "SteelDark")
+        info["rahmen"] = {"x": round(xi, 4), "z": [round(z_a, 3), round(z_b, 3)]}
+    bau.info["fahrwerk"] = info
+
+
+def _trommel(seite, rad_breite, traeger_d, ueberstand=0.03, seiten=8):
+    """Nabenträger-Trommel innen am Rad (wie ``rad.traeger_d``, aber mit wenigen Seiten): reicht von den Speichen
+    bis ``ueberstand`` über die Reifenflanke, dort setzt die ``achse`` an. Ursprung = Nabe."""
+    w = rad_breite / 2
+    wb = 0.86 * w
+    x_a = 0.45 * wb - max(0.012, 0.09 * wb) / 2 - 0.004
+    x_i = -(w + ueberstand)
+    rd = traeger_d / 2 + 0.0035          # Vieleck: Flächenmitten liegen so auf Sollradius, Lager bleiben < 1 cm
+    n = KNetz("Trommel")
+    ringe = []
+    for x in (x_a, x_i):
+        ringe.append([n.punkt((seite * x, rd * math.cos(t), rd * math.sin(t)))
+                      for t in np.linspace(0, 2 * math.pi, seiten, endpoint=False)])   # Ecke oben/unten (Lager)
+    for k in range(seiten):
+        k2 = (k + 1) % seiten
+        q = [ringe[0][k], ringe[0][k2], ringe[1][k2], ringe[1][k]]
+        c = np.mean([n.P[t] for t in q], axis=0)
+        n.flaeche(q, "SteelDark", True, hint=(0, c[1], c[2]))
+    n.flaeche(ringe[0], "SteelDark", False, hint=(seite, 0, 0))
+    n.flaeche(ringe[1], "SteelDark", False, hint=(-seite, 0, 0))
+    return n
+
+
+def _platt(rad: KNetz, R, tief):
+    """Platter Reifen: ``schaden.stauchen`` im Band zwischen Boden und Felgenunterkante, alles darüber sinkt starr
+    um ``tief`` (Felge, Nabe, Träger)."""
+    P = np.asarray(rad.P, float) + np.array([0.0, R, 0.0])
+    reifen = np.zeros(len(P), bool)
+    for idx, m, _ in rad.F:
+        if m == "Rubber":
+            reifen[list(idx)] = True
+    rf = 0.62 * R
+    band = R - rf + 0.01
+    f = (band - tief) / band
+    lo = P[reifen].min(0)
+    hi = P[reifen].max(0)
+    ref = (np.array([lo[0], 0.0, lo[2]]), np.array([hi[0], band, hi[2]]))
+    op = SR.operation_normalisieren({"art": "stauchen", "hoehe_faktor": f, "ausbeulen": 0.035, "falten": 1,
+                                     "falten_tiefe": 0.006, "rauschen": 0.003})
+    Q = SR.stauchen(P, op, ref, seed=7)
+    unten = reifen & (P[:, 1] < band)
+    neu = P.copy()
+    neu[:, 1] -= tief
+    neu[unten] = Q[unten]
+    neu[unten, 1] = np.maximum(neu[unten, 1], 0.0)
+    neu -= np.array([0.0, R, 0.0])
+    rad.P = [tuple(q) for q in neu]
+
+
+def _rad_einfach(d, b, seiten):
+    n = KNetz("Rad")
+    r = d / 2
+    ring_a = [n.punkt((-b / 2, r * math.cos(t), r * math.sin(t))) for t in np.linspace(0, 2 * math.pi, seiten, endpoint=False)]
+    ring_b = [n.punkt((b / 2, r * math.cos(t), r * math.sin(t))) for t in np.linspace(0, 2 * math.pi, seiten, endpoint=False)]
+    for k in range(seiten):
+        k2 = (k + 1) % seiten
+        q = [ring_a[k], ring_a[k2], ring_b[k2], ring_b[k]]
+        c = np.mean([n.P[t] for t in q], axis=0)
+        n.flaeche(q, "Rubber", True, hint=(0, c[1], c[2]))
+    n.flaeche(ring_a, "Steel", False, hint=(-1, 0, 0))
+    n.flaeche(ring_b, "Steel", False, hint=(1, 0, 0))
+    return n
+
+
+def _quader(netz, mn, mx, mat, glatt=False):
+    x0, y0, z0 = mn
+    x1, y1, z1 = mx
+    v = [netz.punkt(q) for q in ((x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+                                  (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))]
+    for q, h in (((0, 1, 2, 3), (0, 0, -1)), ((4, 5, 6, 7), (0, 0, 1)), ((0, 1, 5, 4), (0, -1, 0)),
+                 ((3, 2, 6, 7), (0, 1, 0)), ((0, 3, 7, 4), (-1, 0, 0)), ((1, 2, 6, 5), (1, 0, 0))):
+        netz.flaeche([v[t] for t in q], mat, glatt, hint=h)
+
+
+def _kiste(netz, mitte, achsen, halb, mat):
+    """Gedrehter Quader (achsen: 3 Einheitsvektoren)."""
+    m = np.asarray(mitte, float)
+    A = np.asarray(achsen, float)
+    hb = np.asarray(halb, float)
+    e = {}
+    for a in (-1, 1):
+        for b in (-1, 1):
+            for c in (-1, 1):
+                e[(a, b, c)] = netz.punkt(m + a * hb[0] * A[0] + b * hb[1] * A[1] + c * hb[2] * A[2])
+    for ax in range(3):
+        for s in (-1, 1):
+            o = [k for k in range(3) if k != ax]
+            q = []
+            for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                key = [0, 0, 0]
+                key[ax], key[o[0]], key[o[1]] = s, a, b
+                q.append(e[tuple(key)])
+            netz.flaeche(q, mat, False, hint=s * A[ax])
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Anbauteile: Fugen, Griffe, Rückleuchten
+# ----------------------------------------------------------------------------------------------------------------------
+def _anbauteile(bau: Bau):
+    p, netz, hu = bau.plan, bau.netz, bau.huelle
+    jl, ju_s = hu.profil_index("lippe"), hu.profil_index("seite_u")
+    jo_s, jk = hu.profil_index("seite_o"), hu.profil_index("kabine")
+    s_unten = jl + 0.45
+    s_oben = jk - 0.05
+    kanten = sorted(z for t in p["tueren"]["kanten"] for z in t)
+    zs = []
+    for z in kanten:                       # benachbarte Türkanten (B-Säule) zu einer Fuge zusammenfassen
+        if zs and z - zs[-1][-1] < 0.06:
+            zs[-1].append(z)
+        else:
+            zs.append([z])
+    zs = [sum(g) / len(g) for g in zs]
+
+    def fuge(linie, s):
+        pts, nrm = [], []
+        for z, ss in linie:
+            q, n = hu.punkt(z, ss, s)
+            pts.append(q.tolist())
+            nrm.append(n.tolist())
+        netz.anhaengen(baustein("fuge", {"punkte": pts, "normalen": nrm, "breite": 0.007, "dicke": 0.004,
+                                         "ueberstand": 0.0012, "ecken_radius": 0.0, "material": "Rubber"}))
+
+    senkrecht = [s_oben, jo_s, ju_s, s_unten]
+    for s in (1, -1):
+        a, b = zs[0], zs[-1]
+        fuge([(a, t) for t in senkrecht] + [(b, t) for t in senkrecht[::-1]], s)
+        for z in zs[1:-1]:
+            fuge([(z, t) for t in senkrecht], s)
+        if p["tueren"]["griffe"]:
+            for _, b in p["tueren"]["kanten"]:
+                q, n = hu.punkt(b - 0.11, jo_s + 0.55, s)
+                t = np.array([0.0, 0.0, 1.0])
+                t = t - n * np.dot(t, n)
+                t /= np.linalg.norm(t)
+                o = np.cross(n, t)
+                _kiste(netz, q + n * 0.006, (t, o, n), (0.06, 0.012, 0.011), "Steel")
+                bau.griffstellen.append((float(q[0]), float(q[1]), float(q[2]), 0.11))
+    st = p.get("stossstangen")
+    if st:
+        for vorn in (True, False):
+            _stossstange(bau, vorn, float(st["hoehe"]), float(st["tiefe"]), st.get("y"), float(st["seitlich"]))
+    if p.get("grill"):
+        _grill(bau)
+    # Rückleuchten (Baustein leuchte, ohne Strom: Streuscheibe Glass, rot getönt über die Vertexfarbe)
+    rl = p["ruecklichter"]
+    i = hu.N - 1
+    H = hu.H[i]
+    y = rl["y"] if rl["y"] is not None else float(H[hu.profil_index("seite_o"), 1]) + 0.06
+    for s in (1, -1):
+        x = s * float(rl["x"])
+        z = _stirn_z(bau, "hinten", x, y)
+        f = baustein("leuchte", {"art": "ruecklicht", "form": "rechteck", "breite": rl["breite"], "hoehe": rl["hoehe"],
+                                 "ecken_radius": 0.0, "richtung": [0, 0, 1], "tiefe": 0.02, "material": "Glass",
+                                 "material_gehaeuse": "SteelDark"})
+        f.faerben(lambda q: (1.0, 0.13, 0.10), material="Glass")
+        netz.anhaengen(f, versatz=(x, y, z))
+
+
+def _s_bei_hoehe(hu, z, y, seite):
+    """Profil-Parameter s auf der Seitenwand (zwischen Lippe und Schulter), an dem die Hülle bei z die Höhe y hat."""
+    lo, hi = float(hu.profil_index("lippe")), float(hu.profil_index("schulter_u"))
+    for _ in range(40):
+        m = 0.5 * (lo + hi)
+        if hu.punkt(z, m, seite)[0][1] < y:
+            lo = m
+        else:
+            hi = m
+    return 0.5 * (lo + hi)
+
+
+def _stossstange(bau, vorn=True, hoehe=0.075, tiefe=0.04, y=None, seitlich=0.16):
+    """Stoßstange als Kastenprofil, das der Hülle von der Seite um die Ecke über die Stirnfläche folgt (steckt
+    1,2 cm in der Hülle)."""
+    hu, netz = bau.huelle, bau.netz
+    i = 0 if vorn else hu.N - 1
+    H = hu.H[i]
+    if y is None:
+        y = float(H[hu.profil_index("seite_u"), 1]) + 0.01
+    rich = -1.0 if vorn else 1.0
+    z_end = hu.z[i]
+    pts, nrm = [], []
+    zs = sorted({z_end - rich * seitlich, z_end - rich * min(0.12, 0.6 * seitlich), z_end - rich * 0.04},
+                key=lambda t: rich * (t - z_end))
+    w = float(np.interp(y, H[1:hu.profil_index("schulter_u") + 1, 1], H[1:hu.profil_index("schulter_u") + 1, 0]))
+    for seite in (1, -1):
+        seite_pts = []
+        for z in zs:
+            q, n = hu.punkt(z, _s_bei_hoehe(hu, z, y, seite), seite)
+            seite_pts.append((q, n))
+        for c in (0.7, 0.3):
+            x = seite * c * w
+            seite_pts.append((np.array([x, y, _stirn_z(bau, "vorn" if vorn else "hinten", x, y)]),
+                              np.array([0.0, 0.0, rich])))
+        if seite > 0:
+            pts += [q for q, _ in seite_pts]
+            nrm += [n for _, n in seite_pts]
+        else:
+            pts += [q for q, _ in seite_pts[::-1]]
+            nrm += [n for _, n in seite_pts[::-1]]
+    up = np.array([0.0, 1.0, 0.0])
+    ringe = []
+    for q, n in zip(pts, nrm):
+        n = n - up * np.dot(n, up)
+        n /= np.linalg.norm(n)
+        c = q + n * (tiefe / 2 - STOSS_EINGESTECKT)
+        ringe.append([netz.punkt(c + a * n * tiefe / 2 + b * up * hoehe / 2)
+                      for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    mitte = np.array([0.0, y, z_end - rich * 0.4])
+    for k in range(len(ringe) - 1):
+        for e in range(4):
+            q = [ringe[k][e], ringe[k][(e + 1) % 4], ringe[k + 1][(e + 1) % 4], ringe[k + 1][e]]
+            pm = np.mean([netz.P[t] for t in q], axis=0)
+            ach = np.array([pm[0], y, pm[2]])
+            hint = (pm - ach) if e in (0, 2) else (ach - mitte) * (1 if e == 1 else -1)
+            netz.flaeche(q, "Steel", False, hint=hint)
+    for k, r in ((0, ringe[0]), (-1, ringe[-1])):
+        d = np.array(netz.P[ringe[k][0]]) - np.array(netz.P[ringe[1 if k == 0 else -2][0]])
+        netz.flaeche(r, "Steel", False, hint=d)
+
+
+def _grill(bau, breite=0.5, hoehe=0.12, staebe=3):
+    """Kühlergrill zwischen den Scheinwerfern: Rahmenplatte (SteelDark) mit waagrechten Stäben (Steel)."""
+    hu, netz = bau.huelle, bau.netz
+    H = hu.H[0]
+    jl = _lampen_zeile(hu, 0)
+    y = float(0.5 * (H[jl, 1] + H[jl + 2, 1]))
+    z = _stirn_z(bau, "vorn", 0.0, y)
+    _quader(netz, (-breite / 2, y - hoehe / 2, z - 0.014), (breite / 2, y + hoehe / 2, z + 0.012), "SteelDark")
+    for k in range(staebe):
+        yy = y - hoehe / 2 + hoehe * (k + 1) / (staebe + 1)
+        _quader(netz, (-breite / 2 + 0.015, yy - 0.007, z - 0.022), (breite / 2 - 0.015, yy + 0.007, z - 0.010), "Steel")
+
+
+def _stirn_z(bau, welche, x, y):
+    """z der Stirnfläche bei (x, y) (Strahl längs Z gegen deren Dreiecke)."""
+    netz = bau.netz
+    best = None
+    for fi in bau.stirn[welche]:
+        idx = netz.F[fi][0]
+        for k in range(1, len(idx) - 1):
+            a, b, c = (np.array(netz.P[t]) for t in (idx[0], idx[k], idx[k + 1]))
+            m = np.array([[b[0] - a[0], c[0] - a[0]], [b[1] - a[1], c[1] - a[1]]])
+            if abs(np.linalg.det(m)) < 1e-12:
+                continue
+            u, v = np.linalg.solve(m, [x - a[0], y - a[1]])
+            if u >= -1e-6 and v >= -1e-6 and u + v <= 1 + 1e-6:
+                z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])
+                best = z if best is None else (max(best, z) if welche == "hinten" else min(best, z))
+    if best is None:
+        raise PlanFehler(f"Punkt ({x:.2f}, {y:.2f}) liegt nicht auf der Stirnfläche {welche}")
+    return float(best)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Innenraum
+# ----------------------------------------------------------------------------------------------------------------------
+def polster(netz, mitte, halb, mat="Fabric", runde=0.45, durchhang=0.0, neigung=0.0, nu=8, nv=5, farbe=None):
+    """Weiches Polster (Superellipsoid) um ``mitte`` mit halben Maßen (x, y, z); ``runde`` 0 = kastig, 1 = rund;
+    ``durchhang`` senkt die Oberseite zur Mitte; ``neigung`` (Grad) kippt um X (Lehne nach hinten)."""
+    e = max(0.15, min(1.0, runde))
+    a, b, c = halb
+    pts = {}
+    m = np.asarray(mitte, float)
+    w = math.radians(neigung)
+    rot = np.array([[1, 0, 0], [0, math.cos(w), -math.sin(w)], [0, math.sin(w), math.cos(w)]])
+
+    def sp(v, ex):
+        return math.copysign(abs(v) ** ex, v)
+
+    ids = {}
+    for iv in range(nv + 1):
+        phi = -math.pi / 2 + math.pi * iv / nv
+        for iu in range(nu):
+            th = 2 * math.pi * iu / nu + math.pi / nu
+            x = a * sp(math.cos(phi), e) * sp(math.cos(th), e)
+            z = c * sp(math.cos(phi), e) * sp(math.sin(th), e)
+            y = b * sp(math.sin(phi), e)
+            if y > 0 and durchhang:
+                y -= durchhang * (1 - (x / a) ** 2) * (1 - (z / c) ** 2)
+            q = m + rot @ np.array([x, y, z])
+            if iv in (0, nv):
+                key = (iv, 0)
+                if key not in ids:
+                    ids[key] = netz.punkt(m + rot @ np.array([0, y, 0]))
+                ids[(iv, iu)] = ids[key]
+            else:
+                ids[(iv, iu)] = netz.punkt(q)
+            pts[(iv, iu)] = q
+    for iv in range(nv):
+        for iu in range(nu):
+            q = [ids[(iv, iu)], ids[(iv, (iu + 1) % nu)], ids[(iv + 1, (iu + 1) % nu)], ids[(iv + 1, iu)]]
+            pm = np.mean([netz.P[t] for t in dict.fromkeys(q)], axis=0)
+            netz.flaeche(q, mat, True, hint=pm - m, farbe=farbe)
+    return netz
+
+
+def sitz(netz, mitte, breite=0.5, tiefe=0.5, hoehe_kissen=0.3, lehne=0.62, neigung=16.0, kopfstuetze=True,
+         riss=False, boden_y=0.0, abgenutzt=False):
+    """Sitz: Fuß (Konsole bis zum Boden), Kissen und Lehne als Polster, optional Kopfstütze und Riss
+    (dunkler Spalt + hochstehender Lappen). ``mitte`` = Kissenmitte (x, y Oberseite, z)."""
+    x, y, z = mitte
+    dk = 0.12
+    _quader(netz, (x - 0.16, boden_y - 0.01, z - 0.16), (x + 0.16, y - dk + 0.02, z + 0.12), "SteelDark")
+    durch = 0.035 if abgenutzt or riss else 0.018
+    polster(netz, (x, y - dk / 2, z), (breite / 2, dk / 2, tiefe / 2), durchhang=durch, runde=0.4)
+    zl = z + tiefe / 2 - 0.02
+    w = math.radians(neigung)
+    lm = (x, y - 0.02 + lehne / 2 * math.cos(w), zl + lehne / 2 * math.sin(w))
+    polster(netz, lm, (breite / 2 * 0.96, lehne / 2, 0.06), neigung=neigung, durchhang=0.0, runde=0.42, nu=6, nv=4)
+    if kopfstuetze:
+        top = (x, y - 0.02 + lehne * math.cos(w) + 0.06, zl + lehne * math.sin(w) + 0.02)
+        polster(netz, top, (0.13, 0.08, 0.05), neigung=neigung, runde=0.55, nu=6, nv=3)
+    if riss:
+        # Riss im Kissen: dunkler Spalt (fuge) und ein hochstehender Stofflappen
+        a_, c_ = breite / 2, tiefe / 2
+
+        def oben(dx, dz):
+            return y - durch * (1 - (dx / a_) ** 2) * (1 - (dz / c_) ** 2)
+
+        lin = [(-0.10, -0.12), (-0.02, -0.02), (0.05, 0.06), (0.12, 0.14)]
+        pts = [[x + dx, oben(dx, dz) - 0.003, z + dz] for dx, dz in lin]
+        f = baustein("fuge", {"punkte": pts, "normale": [0, 1, 0], "breite": 0.018, "dicke": 0.008,
+                              "ueberstand": 0.002, "ecken_radius": 0.0, "material": "Rubber"})
+        netz.anhaengen(f)
+        a = np.array([x - 0.02, oben(-0.02, -0.02) - 0.002, z - 0.02])
+        b = np.array([x + 0.05, oben(0.05, 0.06) - 0.002, z + 0.06])
+        c = np.array([x + 0.05, oben(0.05, -0.01) + 0.045, z - 0.01])
+        for q in ((a, b, c), (a, c, b)):
+            netz.flaeche([netz.punkt(t) for t in q], "Fabric", False, farbe=(0.75, 0.7, 0.62))
+    return netz
+
+
+def _innenraum(bau: Bau):
+    p, netz, hu = bau.plan, bau.netz, bau.huelle
+    ir = p["innenraum"]
+    if not ir["sitze"] or bau.lod != 0:
+        return
+    by = bau.info.get("boden_y", 0.35)
+    zv0, zv1 = hu.dach_von, hu.dach_bis
+    lenk = {"links": -1, "rechts": 1, None: 0}[ir["lenkrad"]]
+    x_s = 0.36
+    z_v = zv0 + 0.85                                   # Vordersitze (Kissenmitte)
+    for s in (1, -1):
+        sitz(netz, (s * x_s, by + 0.30, z_v), riss=bool(ir["riss"]) and s == lenk, boden_y=by)
+    # Rückbank
+    z_h = zv1 - 0.42
+    _quader(netz, (-0.6, by - 0.01, z_h - 0.2), (0.6, by + 0.17, z_h + 0.18), "SteelDark")
+    polster(netz, (0.0, by + 0.23, z_h), (0.66, 0.06, 0.25), durchhang=0.02, runde=0.4, nu=6, nv=4)
+    lehne = max(0.25, min(0.5, float(hu.f_guertel(z_h)) - by - 0.22))
+    polster(netz, (0.0, by + 0.25 + lehne / 2, z_h + 0.25), (0.66, lehne / 2, 0.06), neigung=18, runde=0.42,
+            nu=6, nv=4)
+    # Armaturenbrett an der Stirnwand
+    i0 = hu.station_index(zv0)
+    za = hu.z[i0]
+    yb = float(hu.f_guertel(za)) - 0.05
+    breite = _innen_breite(hu, i0, yb + 0.03, float(p["fenster"]["dicke"])) + 0.004
+    dp = 0.30
+    _armaturen(netz, za - 0.01, yb, breite, dp)
+    if lenk:
+        zr = za + dp + 0.12
+        mitte = np.array([lenk * x_s, yb + 0.12, zr])
+        _lenkrad(netz, mitte, (za + dp - 0.02, yb - 0.08))
+    bau.info["innenraum"] = {"boden_y": by, "vordersitze_z": round(z_v, 3), "rueckbank_z": round(z_h, 3)}
+
+
+def _innen_breite(hu, i, y, d):
+    """Halbe lichte Breite der Kabine an Station i in Höhe y (Hülle minus Wandstärke)."""
+    H = hu.H[i]
+    jf, jm = hu.profil_index("seite_u"), hu.M - 1
+    ys, xs = H[jf:jm + 1, 1], H[jf:jm + 1, 0]
+    k = int(np.clip(np.searchsorted(ys, y), 1, len(ys) - 1))
+    t = (y - ys[k - 1]) / max(ys[k] - ys[k - 1], 1e-9)
+    return float(xs[k - 1] + t * (xs[k] - xs[k - 1])) - d
+
+
+def _armaturen(netz, z0, y_oben, halb_breite, tiefe):
+    """Armaturenbrett: Profil (Seitenansicht) quer extrudiert, Enden geschlossen."""
+    prof = [(0.0, -0.26), (0.0, 0.0), (0.06, 0.02), (tiefe * 0.75, 0.0), (tiefe, -0.06), (tiefe * 0.9, -0.16),
+            (tiefe * 0.55, -0.26)]
+    xs = [-halb_breite, -halb_breite * 0.35, halb_breite * 0.35, halb_breite]
+    ids = [[netz.punkt((x, y_oben + dy, z0 + dz)) for dz, dy in prof] for x in xs]
+    n = len(prof)
+    for a in range(len(xs) - 1):
+        for k in range(n):
+            k2 = (k + 1) % n
+            q = [ids[a][k], ids[a][k2], ids[a + 1][k2], ids[a + 1][k]]
+            pm = np.mean([netz.P[t] for t in q], axis=0)
+            c = np.array([pm[0], y_oben - 0.1, z0 + tiefe * 0.45])
+            netz.flaeche(q, "Rubber", False, hint=pm - c)
+    netz.flaeche(ids[0], "Rubber", False, hint=(-1, 0, 0))
+    netz.flaeche(ids[-1], "Rubber", False, hint=(1, 0, 0))
+
+
+def _lenkrad(netz, mitte, ziel):
+    """Lenkrad (Kranz als Ring, zwei Speichen) mit Säule zum Armaturenbrett; Kranz zum Fahrer geneigt."""
+    w = math.radians(62)
+    ax = np.array([0.0, math.sin(math.pi / 2 - w), math.cos(math.pi / 2 - w)])    # Lenkachse (zum Fahrer)
+    ax = np.array([0.0, 0.45, 0.89])
+    ax /= np.linalg.norm(ax)
+    u = np.array([1.0, 0.0, 0.0])
+    v = np.cross(ax, u)
+    r, d = 0.18, 0.016
+    _ring(netz, mitte, u, v, r, d, 10, 4, "Rubber")
+    for t in (math.pi * 0.0, math.pi):
+        a = mitte + (r - 0.01) * (math.cos(t) * u + math.sin(t) * v)
+        _kiste(netz, (a + mitte) / 2, (u * math.cos(t) + v * math.sin(t), ax, np.cross(ax, u * math.cos(t) + v * math.sin(t))),
+               (r / 2, 0.008, 0.02), "Rubber")
+    ende = np.array([mitte[0], ziel[1], ziel[0]])
+    _kiste(netz, mitte - ax * 0.02, (u, v, ax), (0.035, 0.035, 0.03), "Rubber")
+    sl = baustein("rohr", {"punkte": [list(mitte - ax * 0.04), list(ende - (mitte - ende) * 0.05)], "durchmesser": 0.045,
+                           "seiten": 6, "flansche": "keine", "material": "SteelDark"})
+    netz.anhaengen(sl)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Stapler-Teile
+# ----------------------------------------------------------------------------------------------------------------------
+def _ring(netz, mitte, u, v, R, r, nseg, nseiten, mat):
+    """Torus (Kranz) um ``mitte`` in der Ebene (u, v)."""
+    w = np.cross(u, v)
+    ids = {}
+    for a in range(nseg):
+        t = 2 * math.pi * a / nseg
+        e = math.cos(t) * u + math.sin(t) * v
+        for b in range(nseiten):
+            f = 2 * math.pi * b / nseiten + math.pi / nseiten
+            ids[(a, b)] = netz.punkt(mitte + (R + r * math.cos(f)) * e + r * math.sin(f) * w)
+    for a in range(nseg):
+        for b in range(nseiten):
+            q = [ids[(a, b)], ids[((a + 1) % nseg, b)], ids[((a + 1) % nseg, (b + 1) % nseiten)], ids[(a, (b + 1) % nseiten)]]
+            pm = np.mean([netz.P[t] for t in q], axis=0)
+            t = 2 * math.pi * (a + 0.5) / nseg
+            kern = mitte + R * (math.cos(t) * u + math.sin(t) * v)
+            netz.flaeche(q, mat, True, hint=pm - kern)
+
+
+def hubmast(hoehe=2.2, breite=0.9, profil=0.10, innen=True, hub=0.0, mat="SteelDark"):
+    """Hubmast: zwei U-Profile (außen) mit Querträgern, optional innerer Mast (um ``hub`` angehoben), Hubkette
+    angedeutet als flacher Streifen. Ursprung: Mitte unten an der Vorderseite des Mastes; Mast steht in −Z vor dem
+    Fahrzeug. Rückgabe: KNetz und Anker {gabeltraeger_y}."""
+    n = KNetz("Hubmast")
+    bx = breite / 2
+    for s in (1, -1):
+        x0 = s * bx
+        # U-Profil: Steg + zwei Flansche (offen nach innen)
+        _quader(n, (min(x0, x0 - s * 0.012), 0.0, -profil), (max(x0, x0 - s * 0.012), hoehe, 0.0), mat)
+        for zf in (-profil, -0.012):
+            _quader(n, (min(x0, x0 - s * profil * 0.7), 0.0, zf), (max(x0, x0 - s * profil * 0.7), hoehe, zf + 0.012), mat)
+    for y in (0.08, hoehe * 0.55, hoehe - 0.08):
+        _quader(n, (-bx, y - 0.04, -profil + 0.012), (bx, y + 0.04, -0.012), mat)
+    if innen:
+        bi = bx - profil * 0.7 - 0.005
+        for s in (1, -1):
+            _quader(n, (min(s * bi, s * (bi - 0.07)), 0.05 + hub, -profil + 0.02),
+                    (max(s * bi, s * (bi - 0.07)), hoehe - 0.05 + hub, -0.02), mat)
+        _quader(n, (-bi, hoehe - 0.12 + hub, -profil + 0.02), (bi, hoehe - 0.05 + hub, -0.02), mat)
+    return n, {"gabeltraeger_y": 0.12 + hub, "vorne_z": -profil}
+
+
+def gabeln(abstand=0.56, laenge=1.0, breite=0.10, dicke=0.04, ruecken=0.55, traeger_breite=0.9, mat="SteelDark"):
+    """Gabelträger mit zwei Gabelzinken (L-Form), Mittenabstand ``abstand`` (Standard 0,56 m). Ursprung: Mitte des
+    Trägers an der Rückseite der Zinkenrücken, Höhe = Oberseite der Zinken bei 0. Zinken zeigen nach −Z."""
+    n = KNetz("Gabeln")
+    tb = traeger_breite / 2
+    _quader(n, (-tb, -0.02, 0.0), (tb, 0.10, 0.06), mat)
+    _quader(n, (-tb, ruecken - 0.16, 0.0), (tb, ruecken - 0.06, 0.06), mat)
+    for s in (1, -1):
+        xm = s * abstand / 2
+        _quader(n, (xm - breite / 2, -dicke, -dicke), (xm + breite / 2, ruecken, 0.0), mat)        # Rücken
+        _quader(n, (xm - breite / 2, -dicke, -laenge), (xm + breite / 2, 0.0, -dicke), mat)          # Zinke
+        _quader(n, (xm - breite / 2 * 0.8, -dicke * 0.6, -laenge - 0.04), (xm + breite / 2 * 0.8, -0.004, -laenge), mat)
+    return n, {"mittenabstand": abstand, "zinken": [[-abstand / 2, 0, 0], [abstand / 2, 0, 0]]}
+
+
+def schutzdach(breite=1.0, laenge=1.2, hoehe=2.1, rohr_d=0.06, streben=4, mat="SteelDark"):
+    """Fahrerschutzdach aus Rohren (Baustein ``rohr``): zwei Bügel (vorn schräg, hinten senkrecht), Dachrahmen und
+    Querstreben. Ursprung: Bodenmitte des Daches; vorne −Z."""
+    n = KNetz("Schutzdach")
+    bx, lz = breite / 2, laenge / 2
+    for s in (1, -1):
+        pts = [[s * bx, 0.0, -lz - 0.15], [s * bx, hoehe, -lz + 0.1], [s * bx, hoehe, lz], [s * bx, 0.0, lz]]
+        n.anhaengen(baustein("rohr", {"punkte": pts, "durchmesser": rohr_d, "seiten": 8, "flansche": "enden",
+                                      "material": mat, "material_flansch": mat, "bogen_radius": 0.12}))
+    for k in range(streben):
+        z = -lz + 0.1 + (2 * lz - 0.1) * (k + 0.5) / streben
+        n.anhaengen(baustein("rohr", {"punkte": [[-bx, hoehe, z], [bx, hoehe, z]], "durchmesser": rohr_d * 0.7,
+                                      "seiten": 6, "flansche": "keine", "material": mat}))
+    return n, {"fuesse": [[s * bx, 0.0, z] for s in (1, -1) for z in (-lz - 0.15, lz)]}
+
+
+def stapler_teile(seed=1):
+    """Musteraufbau der Stapler-Teile (zum Prüfen): Grundkörper, Hubmast, Gabeln, Schutzdach, abgenutzter Sitz,
+    vier Räder. Rückgabe KNetz."""
+    n = KNetz("Body")
+    _quader(n, (-0.55, 0.15, -0.9), (0.55, 0.85, 0.9), "SteelDark")
+    mast, am = hubmast(2.3, 0.86)
+    n.anhaengen(mast, versatz=(0, 0.1, -0.9))
+    g, _ = gabeln(0.56)
+    n.anhaengen(g, versatz=(0, 0.22 + 0.04, -0.9 - 0.10 - 0.06))
+    d, _ = schutzdach(1.0, 1.3, 1.25)
+    n.anhaengen(d, versatz=(0, 0.85, 0.15))
+    sitz(n, (0.0, 1.15, 0.25), breite=0.48, tiefe=0.42, lehne=0.5, kopfstuetze=False, boden_y=0.85, abgenutzt=True,
+         riss=True)
+    for z in (-0.65, 0.6):
+        for s in (1, -1):
+            rad = baustein("rad", {"durchmesser": 0.5, "breite": 0.18, "segmente": 12, "speichen": 0, "profil": "glatt",
+                                   "detail": "sparsam", "seite": "rechts" if s > 0 else "links",
+                                   "material_reifen": "Rubber", "material_felge": "Steel"})
+            n.anhaengen(rad, versatz=(s * 0.64, 0.25, z))
+            _quader(n, (min(s * 0.55, s * 0.6), 0.2, z - 0.04), (max(s * 0.55, s * 0.6), 0.3, z + 0.04), "SteelDark")
+    return n
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Bauen, Messen
+# ----------------------------------------------------------------------------------------------------------------------
+def bauen(plan=None, lod=0) -> Bau:
+    p = plan_vollstaendig(plan)
+    if lod not in (0, 1):
+        raise PlanFehler("lod: 0 | 1")
+    bau = Bau(p, lod)
+    _karosserie(bau)
+    _fahrwerk(bau)
+    if lod == 0:
+        _anbauteile(bau)
+        _innenraum(bau)
+    bau.info.update(messen(bau))
+    return bau
+
+
+def messen(bau: Bau) -> dict:
+    T, _ = dreiecke_von(bau.netz)
+    P = np.asarray(bau.netz.P, float)
+    lo, hi = P[T.reshape(-1)].min(0), P[T.reshape(-1)].max(0)
+    return {"dreiecke": int(len(T)), "huelle_min": [round(float(v), 4) for v in lo],
+            "huelle_max": [round(float(v), 4) for v in hi],
+            "masse": {"breite": round(float(hi[0] - lo[0]), 4), "hoehe": round(float(hi[1] - lo[1]), 4),
+                      "tiefe": round(float(hi[2] - lo[2]), 4)},
+            "materialien": bau.netz.materialien()}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Lacktextur (Wrack-Patina, je Texel aus Patina.masken)
+# ----------------------------------------------------------------------------------------------------------------------
+def _srgb_lin(h):
+    h = h.lstrip("#")
+    c = np.array([int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)])
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def lack_backen(bau: Bau, groesse=None):
+    """Lacktextur für die Hülle backen (nur numpy): Texel -> Lage/Normale über die UV-Rasterung, dann
+    ``Patina.masken`` (Stufe aus ``plan.patina``) mit den Gründen dieses Fahrzeugs und ``abnutzung.lack_farbe``.
+    Zusätzlich: Ausbleichen auf Oberseiten (Sonne), Rost an Schwellern und Radläufen. Ergebnis: ``bau.textur``
+    (PNG-Bytes) und ``bau.patina``."""
+    import abnutzung as A
+    import patina as PT
+    p = bau.plan
+    pa = p["patina"]
+    n = int(groesse or p["textur"]["groesse"])
+    lack = p["textur"]["material"]
+    netz = bau.netz
+    T, quelle = dreiecke_von(netz)
+    sel = np.array([netz.F[f][1] == lack and f in netz.UV for f in quelle])
+    T, quelle = T[sel], quelle[sel]
+    P = np.asarray(netz.P, float)
+    uv_tris = np.zeros((len(T), 3, 2))
+    for k, (t, f) in enumerate(zip(T, quelle)):
+        idx = netz.F[f][0]
+        for c in range(3):
+            uv_tris[k, c] = netz.UV[f][idx.index(t[c])]
+    nrm = _normalen(netz, T, quelle, P)
+    welcher, bary = A.uv_rastern(uv_tris, n, n)
+    maske, pt, nt, _ = A.texel_punkte(welcher, bary, P[T], nrm)
+    seed = int(pa["seed"])
+    pat = PT.patina(pa["stufe"], {lack: {"art": "textur"}},
+                    parameter={"boden_y": 0.0, "griffstellen": bau.griffstellen}, seed=seed)
+    kv = np.array([[a, b] for a, b in bau.kanten], float).reshape(-1, 2, 3)
+    d_k = A.abstand_zu_strecken(pt, kv, radius=0.15)
+    tropf = A.unter_kanten(pt, nt, np.array(bau.tropfkanten, float).reshape(-1, 2, 3), laenge=0.45, quer=0.004) \
+        if bau.tropfkanten else None
+    hoehe = float(P[:, 1].max())
+    mk = pat.masken(pt, nt, kante=d_k, tropf=tropf, boden=0.0, hoehe=hoehe, massstab=0.8)
+    # Rost an Schwellern und Radläufen (Spritzwasser, stehende Nässe hinter der Radlauflippe)
+    w = pat.wert
+    hu = bau.huelle
+    lippe = np.array([[a, b] for a, b in bau.lippe], float).reshape(-1, 2, 3)
+    d_l = A.abstand_zu_strecken(pt, lippe, radius=0.2)
+    r1 = A.rauschen(pt, 7.0, seed + 31, 4)
+    r2 = A.rauschen(pt, 22.0, seed + 32, 3)
+    schweller = _schwelle(0.42 - pt[:, 1], 0.0, 0.18) * (1 - _schwelle(np.abs(nt[:, 1]), 0.75, 0.95))
+    nah = np.exp(-d_l / (0.03 + 0.05 * w))
+    rost_feld = np.clip(0.9 * nah + 0.75 * schweller, 0, 1.2)
+    rost_x = _schwelle(rost_feld * (0.55 + 0.45 * r1) + 0.25 * (r2 - 0.5), 0.42, 0.62) * float(pa["rost"]) * w
+    mk["rost"] = np.maximum(mk["rost"], rost_x)
+    mk["schmutz"] = np.maximum(mk["schmutz"], 0.45 * _schwelle(0.35 - pt[:, 1], 0.0, 0.25) * (0.6 + 0.4 * r1))
+    basis = _srgb_lin(pa["lack"])
+    rgb, rau, met, _h = A.lack_farbe(basis, mk, stufe=w)
+    # Ausbleichen: Sonne auf Oberseiten (Haube, Dach, Kofferraum), heller und entsättigt
+    sonne = _schwelle(nt[:, 1], 0.15, 0.85) * (0.75 + 0.25 * r1) * float(pa["ausbleichen"])
+    lack_anteil = np.clip(1 - mk["rost"] - mk["abplatzer"] - mk["schmutz"], 0, 1)
+    grau = rgb.mean(1, keepdims=True)
+    blass = 0.55 * rgb + 0.45 * grau
+    blass = blass * 1.45 + 0.025
+    rgb = rgb + (blass - rgb) * (sonne * lack_anteil)[:, None]
+    bild = np.zeros((n, n, 3))
+    bild[maske] = np.clip(rgb, 0, 1)
+    bild = A.ausdehnen(bild, maske, schritte=12)
+    leer = ~A.ausdehnen(maske[..., None].astype(float), maske, schritte=12)[..., 0].astype(bool)
+    bild[leer] = basis
+    bau.textur = _png(bild)
+    bau.patina = pat
+    bau.info["textur"] = {"groesse": n, "belegt": round(float(maske.mean()), 3),
+                          "rost_anteil": round(float((mk["rost"] > 0.5).mean()), 3), "material": lack}
+    return bau.textur
+
+
+def _png(rgb_linear):
+    import io
+    from PIL import Image
+    c = np.clip(np.asarray(rgb_linear, dtype=np.float64), 0, 1)
+    srgb = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+    b = io.BytesIO()
+    Image.fromarray(np.round(srgb * 255).astype(np.uint8), "RGB").save(b, "PNG", optimize=True)
+    return b.getvalue()
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Normalen und GLB
+# ----------------------------------------------------------------------------------------------------------------------
+def _normalen(netz, T, quelle, P, winkel=38.0):
+    """Normale je Dreiecksecke (T, 3, 3): glatte Flächen mitteln die Nachbarn (gleicher Punkt, beide glatt, Winkel
+    unter ``winkel``), harte Flächen nehmen ihre Flächennormale."""
+    fn = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    ln = np.linalg.norm(fn, axis=1, keepdims=True)
+    fe = fn / np.maximum(ln, 1e-12)
+    glatt = np.array([netz.F[f][2] for f in quelle], bool)
+    out = np.repeat(fe[:, None, :], 3, axis=1)
+    cosg = math.cos(math.radians(winkel))
+    an = {}
+    for t, tri in enumerate(T):
+        if glatt[t]:
+            for v in tri:
+                an.setdefault(int(v), []).append(t)
+    for v, ts in an.items():
+        ts = np.asarray(ts)
+        N = fe[ts]
+        W = fn[ts]
+        dots = N @ N.T > cosg
+        summe = dots.astype(float) @ W
+        summe /= np.maximum(np.linalg.norm(summe, axis=1, keepdims=True), 1e-12)
+        for k, t in enumerate(ts):
+            c = int(np.nonzero(T[t] == v)[0][0])
+            out[t, c] = summe[k]
+    return out
+
+
+def glb_schreiben(pfad, bau: Bau, asset_extras=None):
+    netz = bau.netz
+    T, quelle = dreiecke_von(netz)
+    P = np.asarray(netz.P, float)
+    N = _normalen(netz, T, quelle, P)
+    buf = bytearray()
+    views, accs = [], []
+
+    def view(daten, ziel=None):
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(daten)
+        v = {"buffer": 0, "byteOffset": off, "byteLength": len(daten)}
+        if ziel:
+            v["target"] = ziel
+        views.append(v)
+        return len(views) - 1
+
+    def acc(arr, typ, ziel=34962, minmax=False):
+        arr = np.ascontiguousarray(arr)
+        if arr.dtype.kind == "f":
+            arr = arr.astype(np.float32)
+            ct = 5126
+        elif arr.max(initial=0) < 65536:
+            arr = arr.astype(np.uint16)
+            ct = 5123
+        else:
+            arr = arr.astype(np.uint32)
+            ct = 5125
+        a = {"bufferView": view(arr.tobytes(), ziel), "componentType": ct, "count": int(len(arr)), "type": typ}
+        if minmax:
+            a["min"] = [float(x) for x in arr.min(0)]
+            a["max"] = [float(x) for x in arr.max(0)]
+        accs.append(a)
+        return len(accs) - 1
+
+    lack = bau.plan["textur"]["material"]
+    mats, mat_index = [], {}
+    images, textures, samplers = [], [], []
+    pt = bau.patina
+
+    def material(name):
+        if name not in mat_index:
+            m = {"name": name, "extras": {"knetomati": {"platz": name}}}
+            if name == lack and bau.textur is not None:
+                samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
+                images.append({"bufferView": view(bau.textur), "mimeType": "image/png", "name": name})
+                textures.append({"sampler": len(samplers) - 1, "source": len(images) - 1, "name": name})
+                m["pbrMetallicRoughness"] = {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.15,
+                                             "roughnessFactor": 0.75, "baseColorTexture": {"index": len(textures) - 1}}
+                m["extras"]["knetomati"] = {"textur": "lack", "eigen": True}
+            else:
+                farbe, met, rau = MATERIALIEN.get(name, MATERIALIEN["Steel"] if name == lack else ("#808080", 0, 0.8))
+                if name == lack:
+                    farbe = bau.plan["patina"]["lack"]
+                m["pbrMetallicRoughness"] = {"baseColorFactor": [float(c) for c in _srgb_lin(farbe)] + [1.0],
+                                             "metallicFactor": met, "roughnessFactor": rau}
+            if pt is not None:
+                m["extras"]["knetomati"]["patina"] = pt.beschreibung(name)
+            mat_index[name] = len(mats)
+            mats.append(m)
+        return mat_index[name]
+
+    prims = []
+    mat_t = np.array([netz.F[f][1] for f in quelle], dtype=object)
+    for name in netz.materialien():
+        s = np.nonzero(mat_t == name)[0]
+        if not len(s):
+            continue
+        pos = P[T[s]].reshape(-1, 3)
+        nrm = N[s].reshape(-1, 3)
+        uv = np.zeros((len(s), 3, 2))
+        col = np.ones((len(s), 3, 3))
+        for k, t in enumerate(s):
+            f = quelle[t]
+            idx = netz.F[f][0]
+            for c in range(3):
+                pos_i = idx.index(T[t, c])
+                if f in netz.UV:
+                    uv[k, c] = netz.UV[f][pos_i]
+                if f in netz.C:
+                    col[k, c] = netz.C[f][pos_i]
+        uv = uv.reshape(-1, 2)
+        if name != lack:
+            uv = _uv_box(pos, nrm)
+        col = col.reshape(-1, 3)
+        schl = np.round(np.c_[pos, nrm, uv, col] * 1e5).astype(np.int64)
+        _, erst, inv = np.unique(schl, axis=0, return_index=True, return_inverse=True)
+        inv = inv.reshape(-1)
+        attr = {"POSITION": acc(pos[erst], "VEC3", minmax=True), "NORMAL": acc(nrm[erst], "VEC3"),
+                "TEXCOORD_0": acc(uv[erst], "VEC2"),
+                "COLOR_0": acc(np.c_[np.clip(col[erst], 0, 1), np.ones(len(erst))], "VEC4")}
+        prims.append({"attributes": attr, "indices": acc(inv.astype(np.int64), "SCALAR", ziel=34963),
+                      "material": material(name), "mode": 4})
+    node = {"name": "Body", "mesh": 0, "extras": {"knetomati": {"baustein": "karosserie", "lod": bau.lod}}}
+    if pt is not None:
+        node["extras"]["knetomati"]["patina"] = pt.beschreibung()
+    gltf = {"asset": {"version": "2.0", "generator": "Knet-O-MatI bausteine_karosserie"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": [node], "meshes": [{"name": "Body", "primitives": prims}],
+            "materials": mats}
+    if images:
+        gltf["images"], gltf["textures"], gltf["samplers"] = images, textures, samplers
+    if asset_extras:
+        gltf["asset"]["extras"] = asset_extras
+    gltf["bufferViews"] = views
+    gltf["accessors"] = accs
+    while len(buf) % 4:
+        buf.append(0)
+    gltf["buffers"] = [{"byteLength": len(buf)}]
+    js = json.dumps(gltf, separators=(",", ":"), ensure_ascii=False).encode()
+    js += b" " * (-len(js) % 4)
+    ges = 12 + 8 + len(js) + 8 + len(buf)
+    os.makedirs(os.path.dirname(os.path.abspath(pfad)), exist_ok=True)
+    with open(pfad, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, ges))
+        f.write(struct.pack("<I4s", len(js), b"JSON") + js)
+        f.write(struct.pack("<I4s", len(buf), b"BIN\x00") + bytes(buf))
+    return pfad
+
+
+def glb_aus_netz(pfad, netz: KNetz, name="Body"):
+    """Beliebiges KNetz (z. B. ``stapler_teile``) als GLB mit einem Knoten schreiben (ohne Lacktextur)."""
+    bau = Bau(plan_vollstaendig({"name": name}), 0)
+    bau.netz = netz
+    return glb_schreiben(pfad, bau)
+
+
+def _uv_box(pos, nrm):
+    a = np.abs(nrm)
+    uv = np.where((a[:, 1] >= np.maximum(a[:, 0], a[:, 2]))[:, None], pos[:, [0, 2]],
+                  np.where((a[:, 0] >= a[:, 2])[:, None], pos[:, [2, 1]], pos[:, [0, 1]]))
+    return uv
+
+
+PATINA_REGELN = {"GlassDark": {"staerke": 0.45, "kanten": False, "verfeinern": False},
+                 "Glass": {"staerke": 0.4, "kanten": False, "verfeinern": False},
+                 "Rubber": {"staerke": 0.7, "verfeinern": False}, "Fabric": {"staerke": 0.8, "verfeinern": False},
+                 "_standard": {"staerke": 0.9, "verfeinern": False}}
+
+
+def liefern(plan, ordner, budget=None, patina_anwenden=True, log=print) -> dict:
+    """LOD0 und LOD1 bauen, Lacktextur backen, GLBs schreiben (``modell.glb``, ``modell_lod1.glb``) und die
+    Vertexschicht von ``patina`` anwenden. ``budget`` (lod0, lod1) wird geprüft (Fehler bei Überschreitung)."""
+    import patina as PT
+    os.makedirs(ordner, exist_ok=True)
+    erg = {}
+    textur, pat = None, None
+    for lod, datei in ((0, "modell.glb"), (1, "modell_lod1.glb")):
+        bau = bauen(plan, lod)
+        if lod == 0:
+            textur = lack_backen(bau)
+            pat = bau.patina
+        else:
+            bau.textur, bau.patina = textur, pat
+        pfad = os.path.join(ordner, datei)
+        glb_schreiben(pfad, bau)
+        if patina_anwenden:
+            lack = bau.plan["textur"]["material"]
+            regeln = dict(PATINA_REGELN, **{lack: {"art": "textur"}})
+            pv = PT.patina(bau.plan["patina"]["stufe"], regeln,
+                           parameter={"boden_y": 0.0, "griffstellen": bau.griffstellen}, seed=bau.plan["patina"]["seed"])
+            g = PT._glb_skin().Glb.lesen(pfad)
+            gl = g.j["nodes"][0].get("extras", {}).get("knetomati", {})
+            gl.pop("patina", None)
+            bericht = pv.glb(g)
+            g.speichern(pfad)
+            bau.info["patina_vertex"] = {"kanten": bericht["kanten"], "knoten": bericht["knoten"]}
+        if budget is not None and bau.info["dreiecke"] > budget[lod]:
+            raise PlanFehler(f"LOD{lod}: {bau.info['dreiecke']} Dreiecke > Budget {budget[lod]}")
+        erg[f"lod{lod}"] = dict(bau.info, datei=pfad)
+        log(f"LOD{lod}: {bau.info['dreiecke']} Dreiecke, Maße {bau.info['masse']}")
+    return erg
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) < 2:
+        print("Aufruf: python bausteine_karosserie.py <plan.json> <ordner> [lod0_budget lod1_budget]")
+        return 2
+    plan = json.loads(open(argv[0], encoding="utf-8").read())
+    budget = (int(argv[2]), int(argv[3])) if len(argv) >= 4 else None
+    erg = liefern(plan, argv[1], budget)
+    print(json.dumps({k: {kk: vv for kk, vv in v.items() if kk in ("dreiecke", "masse", "datei")}
+                      for k, v in erg.items()}, indent=1, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
