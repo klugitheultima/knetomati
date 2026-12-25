@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -102,6 +104,8 @@ def _md(a: dict) -> str:
     z += ["", "## Vorgaben", ""]
     if a.get("max_dreiecke"):
         z.append(f"- max_dreiecke: {a['max_dreiecke']}")
+    if a.get("mass_toleranz") is not None:
+        z.append(f"- mass_toleranz: {a['mass_toleranz']}")
     if a.get("materialplaetze"):
         z.append("- materialplaetze: " + ", ".join(a["materialplaetze"]))
     if a.get("teile"):
@@ -114,22 +118,73 @@ def _md(a: dict) -> str:
     return "\n".join(z).rstrip() + "\n"
 
 
+def toleranz_normal(v):
+    """``mass_toleranz`` wie angegeben speichern: Zahl (0.05 = Anteil, 5 = Prozent) oder Text wie „5 %“; leer → None.
+    Ausgewertet wird sie in versionen._toleranz."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    t = str(v).strip()
+    if not t:
+        return None
+    try:
+        z = float(t.replace(",", "."))
+        return int(z) if z.is_integer() else z
+    except ValueError:
+        return t
+
+
 def _speichern(p: Path, a: dict) -> dict:
     d.json_schreiben(p / "auftrag.json", a)
     d.schreiben(p / "auftrag.md", _md(a))
     return a
 
 
-def liste(projekt_id: str, status=None) -> list[dict]:
-    out = []
+# Lese-Speicher für ``liste``: je Projektordner {Ordnername: (Stand, Text, Dict)}. Stand = (mtime_ns, Größe, inode) von
+# auftrag.json – _speichern schreibt atomar (neue inode), Änderungen von außen fallen über mtime/Größe auf. Je Aufruf
+# kostet das nur ein scandir + ein stat je Auftrag statt Lesen + JSON-Parsen (Entscheiden fragt je Karte mehrfach).
+# Die gespeicherten Dicts verlassen das Modul nie: Aufrufer bekommen frische Kopien (json.loads aus dem Text).
+_SPEICHER: dict[str, dict[str, tuple]] = {}
+_SPEICHER_SPERRE = threading.Lock()
+
+
+def _alle(projekt_id: str) -> list[tuple[str, str, dict]]:
+    """Alle Aufträge des Projekts als (Ordnername, JSON-Text, geteiltes Dict), nach Ordnername sortiert. Das Dict
+    NICHT verändern und nicht herausgeben (Kopie: ``json.loads(text)``)."""
     wurzel = _dir(projekt_id)
-    if wurzel.is_dir():
-        for p in sorted(wurzel.iterdir()):
-            if p.is_dir() and (p / "auftrag.json").is_file():
-                a = d.json_lesen(p / "auftrag.json")
-                if status is None or a.get("status") == status:
-                    out.append(a)
+    try:
+        eintraege = sorted((e.name, e.path) for e in os.scandir(wurzel))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    with _SPEICHER_SPERRE:
+        alt = _SPEICHER.get(str(wurzel), {})
+    neu: dict[str, tuple] = {}
+    out = []
+    for name, pfad in eintraege:
+        datei = os.path.join(pfad, "auftrag.json")
+        try:
+            st = os.stat(datei)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        stand = (st.st_mtime_ns, st.st_size, st.st_ino)
+        e = alt.get(name)
+        if e is None or e[0] != stand:
+            try:
+                text = Path(datei).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            e = (stand, text, json.loads(text))
+        neu[name] = e
+        out.append((name, e[1], e[2]))
+    with _SPEICHER_SPERRE:
+        _SPEICHER[str(wurzel)] = neu
     return out
+
+
+def liste(projekt_id: str, status=None) -> list[dict]:
+    """Alle Aufträge (optional nur mit ``status``), nach Ordnername sortiert. Gibt eigene Kopien zurück."""
+    return [json.loads(text) for _n, text, a in _alle(projekt_id) if status is None or a.get("status") == status]
 
 
 def anlegen(projekt_id: str, daten: dict) -> dict:
@@ -146,8 +201,10 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
         art = m.get("art", "genau")
         if art not in ARTEN:
             raise ValueError(f"Unbekannte Maßart: {art}")
-        masse.append({"was": m["was"], "wert": m["wert"], "wert2": m.get("wert2"),
-                      "einheit": m.get("einheit", "m"), "art": art})
+        e = {"was": m["was"], "wert": m["wert"], "wert2": m.get("wert2"), "einheit": m.get("einheit", "m"), "art": art}
+        if toleranz_normal(m.get("toleranz")) is not None:          # Toleranz nur für dieses Maß
+            e["toleranz"] = toleranz_normal(m.get("toleranz"))
+        masse.append(e)
     a = {"id": aid, "titel": titel, "projekt": projekt_id, "bereich": daten.get("bereich", ""),
          "modell": daten.get("modell") or d.slug(titel), "status": "eingang", "weg": weg,
          "absender": daten.get("absender", "timo"), "erstellt": d.jetzt(),
@@ -158,6 +215,9 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
          "anhaenge": list(daten.get("anhaenge", []))}
     if arten_normal(daten.get("arten")):
         a["arten"] = arten_normal(daten.get("arten"))
+    tol = toleranz_normal(daten.get("mass_toleranz", daten.get("toleranz")))
+    if tol is not None:                                # Maßtoleranz für alle Maße (sonst ±10 %, versionen._toleranz)
+        a["mass_toleranz"] = tol
     if daten.get("teile_fehler"):
         a["notiz"] = daten["teile_fehler"]
     p = wurzel / f"{date.today().isoformat()}_{aid}"
@@ -168,7 +228,11 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
 
 
 def lade(projekt_id: str, auftrag_id: str) -> dict:
-    return d.json_lesen(_finde(projekt_id, auftrag_id) / "auftrag.json")
+    """Ein Auftrag (eigene Kopie, aus dem Lese-Speicher von ``liste``). FileNotFoundError, wenn es ihn nicht gibt."""
+    for name, text, _a in _alle(projekt_id):                 # gleiche Regel wie _finde: Ordner „<datum>_<id>“
+        if name.split("_", 1)[-1] == auftrag_id:
+            return json.loads(text)
+    raise FileNotFoundError(f"Auftrag nicht gefunden: {auftrag_id}")
 
 
 def markdown(projekt_id: str, auftrag_id: str) -> str:
@@ -300,6 +364,8 @@ def _parse_md(text: str, fallback_titel: str) -> dict:
     daten["nacht"] = kopf.get("nacht", "").lower() in ("ja", "true", "1")
     if kopf.get("max_dreiecke", "").isdigit():
         daten["max_dreiecke"] = int(kopf["max_dreiecke"])
+    if toleranz_normal(kopf.get("mass_toleranz")) is not None:
+        daten["mass_toleranz"] = toleranz_normal(kopf["mass_toleranz"])
     daten["beschreibung"] = "\n".join(abschnitte.get("was", [])).strip()
     masse = []
     for zeile in abschnitte.get("masse", []):
@@ -322,6 +388,9 @@ def _parse_md(text: str, fallback_titel: str) -> dict:
         m = re.match(r"-?\s*max_dreiecke\s*:\s*(\d+)", zeile.strip())
         if m:
             daten["max_dreiecke"] = int(m.group(1))
+        m = re.match(r"-?\s*mass_?toleranz\s*:\s*(.+)", zeile.strip(), re.I)
+        if m and toleranz_normal(m.group(1)) is not None:
+            daten["mass_toleranz"] = toleranz_normal(m.group(1))
         m = re.match(r"-?\s*materialpl(?:ä|ae|a)tze\s*:\s*(.+)", zeile.strip(), re.I)
         if m:
             daten["materialplaetze"] = plaetze_normal(m.group(1))
@@ -427,7 +496,7 @@ def _alter(a: dict):
 
 def des_modells(projekt_id: str, bereich_id: str | None, modell_id: str) -> list[dict]:
     """Alle Aufträge eines Modells, älteste zuerst. Aufträge ohne Bereich zählen zu jedem Bereich."""
-    out = [a for a in liste(projekt_id) if a.get("modell") == modell_id
+    out = [json.loads(text) for _n, text, a in _alle(projekt_id) if a.get("modell") == modell_id
            and (bereich_id is None or a.get("bereich", "") in (bereich_id, ""))]
     out.sort(key=_alter)
     return out

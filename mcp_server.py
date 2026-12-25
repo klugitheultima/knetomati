@@ -37,7 +37,8 @@ _MASS = {"type": "array", "items": {"type": "object", "properties": {
     "was": {"type": "string", "enum": ["hoehe", "laenge", "breite", "tiefe", "grundriss"]},
     "wert": {"type": "number"}, "wert2": {"type": ["number", "null"]},
     "einheit": {"type": "string", "enum": ["m", "cm", "mm"]},
-    "art": {"type": "string", "enum": ["genau", "hoechstens", "mindestens", "bereich"]}},
+    "art": {"type": "string", "enum": ["genau", "hoechstens", "mindestens", "bereich"]},
+    "toleranz": {"type": ["number", "string"], "description": "nur für dieses Maß, z. B. 0.05, 5 oder \"5 %\""}},
     "required": ["was", "wert"]}}
 
 
@@ -84,6 +85,8 @@ TOOLS = [
      _schema({"projekt": _S, "titel": _S, "bereich": _S, "modell": _S,
               "weg": {"type": "string", "enum": ["ki", "skript", "hand", "fremd"]},
               "masse": _MASS, "max_dreiecke": {"type": "integer"}, "beschreibung": _S,
+              "mass_toleranz": {"type": ["number", "string"],
+                                "description": "Maßtoleranz für alle Maße: Anteil 0.05, Prozent 5 oder \"5 %\" (Standard ±10 %)"},
               "absender": _S, "nacht": {"type": "boolean"}, "materialplaetze": _PLAETZE}, ["projekt", "titel"]), False),
     ("auftrag_lesen", "Einen Auftrag als JSON und Markdown lesen.",
      _schema({"projekt": _S, "auftrag": _S}, ["projekt", "auftrag"]), True),
@@ -269,6 +272,21 @@ TOOLS += [
 ]
 
 
+def _budget_zustaende(a: dict, n) -> dict | None:
+    """``max_dreiecke_zustaende`` aus dem Auftrag der Version (sonst dem führenden Auftrag des Modells)."""
+    from core.dienste import auftraege, projekte, versionen
+    try:
+        man = versionen.manifest_lesen(projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n))
+    except (OSError, ValueError):
+        man = None
+    try:
+        aid = auftraege.auftrag_der_version(a["projekt"], a["modell"], n, man)
+        au = auftraege.fuehrender(a["projekt"], a["bereich"], a["modell"], aid)
+    except Exception:  # noqa: BLE001 – ohne Auftrag gilt das LOD0-Budget für jeden Zustand
+        return None
+    return (au or {}).get("max_dreiecke_zustaende") or None
+
+
 def _schaden(name: str, a: dict) -> dict:
     from core.dienste import projekte, schaden
     if name == "schaden_erzeugen":
@@ -290,7 +308,10 @@ def _schaden(name: str, a: dict) -> dict:
     erg = {"version": n, "zustaende": schaden.lesen(vd / "modell.glb"), **schaden.version_pruefen(vd, a.get("budget"))}
     if kz:
         erg["kennzeichen"] = kz
-        erg["kennzeichen_pruefung"] = kennzeichen.pruefpunkte(vd, (a.get("budget") or {}).get("lod0"))
+        # PF2: aufgelöstes LOD0-Budget (Aufruf > Manifest > Auftrag max_dreiecke > projekt.toml, siehe
+        # schaden.budget_der_version) und wie die Prüfliste je Zustand auftrag.max_dreiecke_zustaende
+        lod0 = ((erg.get("budget") or {}).get("je_stufe") or {}).get("lod0")
+        erg["kennzeichen_pruefung"] = kennzeichen.pruefpunkte(vd, lod0, _budget_zustaende(a, n))
     return _text(erg)
 # --- Ende Schadenszustände ---------------------------------------------------------------------------------------------
 

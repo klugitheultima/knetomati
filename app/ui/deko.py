@@ -672,6 +672,9 @@ class FlowLayout(QLayout):
             if it.isEmpty():
                 continue
             sh = it.sizeHint()
+            if sh.width() > feld.width() > 0:            # breiter als die ganze Zeile: auf Zeilenbreite begrenzen
+                sh = _QSize(max(feld.width(), it.minimumSize().width()), it.heightForWidth(feld.width())
+                            if it.hasHeightForWidth() else sh.height())
             if x + sh.width() > feld.right() + 1 and zeile > 0:
                 x, y, zeile = feld.x(), y + zeile + self._abstand, 0
             if setzen:

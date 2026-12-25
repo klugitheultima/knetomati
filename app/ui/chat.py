@@ -113,11 +113,31 @@ def blasen_qss(kompakt: bool) -> str:
     return "\n".join(regeln)
 
 
+ZWSP = "\u200b"                    # unsichtbare Umbruchstelle (nur Anzeige; Kopieren entfernt sie, siehe BlasenText)
+_TRENNER = r"([_/.\\\-?&=#:;,+|@~])"
+_WORTSTUECK = 12                   # PF2: so lange Buchstaben-/Ziffernfolgen ohne Trenner bekommen zusätzliche Umbruchstellen
+
+
 def umbrechbar(text: str, ab: int = 18) -> str:
-    """Lange Wörter ohne Leerzeichen (Knotennamen, Pfade) dürfen in der schmalen Leiste nach _ / . umbrechen – sonst
-    ragen sie rechts aus der Blase. Nur für die Anzeige (unsichtbare Umbruchstelle U+200B)."""
+    """Lange Wörter ohne Leerzeichen (Knotennamen, Pfade, URLs) dürfen umbrechen – sonst ragen sie rechts aus der Blase.
+    Nach Trennern (_ / . \\ - ? & = # : …) und in langen Buchstabenfolgen alle ``_WORTSTUECK`` Zeichen steht eine
+    unsichtbare Umbruchstelle (U+200B). Nur für die Anzeige: ``BlasenText`` entfernt sie beim Kopieren und Markieren."""
     import re
-    return re.sub(r"\S{%d,}" % ab, lambda m: re.sub(r"([_/.\\-])", "\\1\u200b", m.group(0)), text or "")
+
+    def teilen(t):                                   # Buchstabenfolge in Stücke zu _WORTSTUECK Zeichen
+        w = t.group(0)
+        return ZWSP.join(w[i:i + _WORTSTUECK] for i in range(0, len(w), _WORTSTUECK))
+
+    def wort(m):
+        w = re.sub(_TRENNER, "\\1" + ZWSP, m.group(0))
+        return re.sub(r"[^\W_]{%d,}" % (_WORTSTUECK + 1), teilen, w)
+
+    return re.sub(r"\S{%d,}" % ab, wort, text or "")
+
+
+def ohne_umbruchhilfen(text: str) -> str:
+    """Text ohne die unsichtbaren Umbruchstellen aus ``umbrechbar`` (zum Kopieren)."""
+    return (text or "").replace(ZWSP, "")
 
 
 def kurzfassung(text: str, grenze: int = KOMPAKT_ZEICHEN) -> str:
@@ -163,6 +183,106 @@ def zustell_status(projekt, msgs: list[dict]) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- Eine Nachricht
+class BlasenText(QLabel):
+    """Nachrichtentext (markierbar). PF2: Die Umbruchhilfen (U+200B aus ``umbrechbar``) landen nie in der
+    Zwischenablage – eigener Copy-Handler für Strg+C, das Kontextmenü und die Maus-Markierung (X11-Auswahl)."""
+
+    def __init__(self, text: str, voll: str = ""):
+        super().__init__(text)
+        self._original = voll or ohne_umbruchhilfen(text)   # ganzer Nachrichtentext (für „Nachricht kopieren“)
+
+    def setText(self, text: str, voll: str | None = None):
+        super().setText(text)
+        if voll is not None:
+            self._original = voll
+
+    def markiert(self) -> str:
+        """Markierter Text ohne Umbruchhilfen."""
+        return ohne_umbruchhilfen(self.selectedText())
+
+    def kopieren(self, ganz: bool = False):
+        from PySide6.QtGui import QGuiApplication
+        t = self._original if ganz or not self.hasSelectedText() else self.markiert()
+        QGuiApplication.clipboard().setText(t)
+
+    def _auswahl_saeubern(self):
+        from PySide6.QtGui import QClipboard, QGuiApplication
+        cb = QGuiApplication.clipboard()
+        if self.hasSelectedText() and cb.supportsSelection():
+            cb.setText(self.markiert(), QClipboard.Selection)
+
+    def keyPressEvent(self, e):
+        from PySide6.QtGui import QKeySequence
+        if e.matches(QKeySequence.Copy) and self.hasSelectedText():
+            self.kopieren()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)                         # Qt legt die Markierung (mit U+200B) in die X11-Auswahl …
+        self._auswahl_saeubern()                             # … wir ersetzen sie durch den sauberen Text
+
+    def contextMenuEvent(self, e):
+        from PySide6.QtWidgets import QMenu
+        menue = QMenu(self)
+        a = menue.addAction("Kopieren", self.kopieren)
+        a.setEnabled(self.hasSelectedText())
+        menue.addAction("Ganze Nachricht kopieren", lambda: self.kopieren(ganz=True))
+        menue.addSeparator()
+        menue.addAction("Alles markieren", lambda: (self.setSelection(0, len(self.text())), self._auswahl_saeubern()))
+        menue.exec(e.globalPos())
+        e.accept()
+
+
+class _KurzLabel(QLabel):
+    """Einzeiliges Label, dessen Text bei Platzmangel beim Zeichnen mit „…“ gekürzt wird (Tooltip: ganzer Text). Die
+    Mindestbreite ist klein – so sprengt ein langer Absendername oder eine lange Änderungsart die schmale Leiste nicht."""
+
+    MIN_BREITE = 48
+
+    def __init__(self, text: str, rolle: str | None = None, **props):
+        super().__init__(text)
+        if rolle:
+            self.setProperty("rolle", rolle)
+        for k, v in props.items():
+            self.setProperty(k, v)
+        self.setTextFormat(Qt.PlainText)
+        if text:
+            self.setToolTip(text)
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        return QSize(min(self.sizeHint().width(), self.MIN_BREITE), s.height())
+
+    def paintEvent(self, e):
+        if self.width() >= self.sizeHint().width():
+            return super().paintEvent(e)
+        p = QPainter(self)
+        r = self.contentsRect()
+        t = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width())
+        self.style().drawItemText(p, r, int(self.alignment()), self.palette(), self.isEnabled(), t, self.foregroundRole())
+
+
+class _KurzKnopf(QPushButton):
+    """Knopf (Modell-Schild), dessen Text bei Platzmangel beim Zeichnen mit „…“ gekürzt wird; der Text selbst bleibt."""
+
+    MIN_BREITE = 48
+
+    def minimumSizeHint(self):
+        return QSize(min(self.sizeHint().width(), self.MIN_BREITE), super().minimumSizeHint().height())
+
+    def paintEvent(self, _e):
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton, QStylePainter
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        voll = self.sizeHint().width()
+        if self.width() < voll:
+            rand = voll - opt.fontMetrics.horizontalAdvance(opt.text)
+            opt.text = opt.fontMetrics.elidedText(opt.text, Qt.ElideRight, max(0, self.width() - rand))
+        QStylePainter(self).drawControl(QStyle.CE_PushButton, opt)
+
+
 class _Bild(QLabel):
     """Vorschaubild in der Nachricht; Klick öffnet das Bild groß im Bildbetrachter."""
 
@@ -209,19 +329,23 @@ class NachrichtBlase(QFrame):
         v.setContentsMargins(10, 7, 10, 8)
         v.setSpacing(4)
         # Kopf: Schild „modell vN“, Kategorie, Rückfrage
-        kopf = QHBoxLayout()
-        kopf.setSpacing(6)
+        if kompakt:                                      # PF2: schmale Leiste – Schild, Änderungsart, Rückfrage umbrechen
+            from app.ui.deko import FlowLayout
+            kopf = FlowLayout(abstand=6)
+        else:
+            kopf = QHBoxLayout()
+            kopf.setSpacing(6)
         schild = kern.wert("chat.schild", m, standard="")
         if schild:
-            b = QPushButton(f"🧊 {schild}")
+            b = _KurzKnopf(f"🧊 {schild}")
             b.setObjectName("chat_schild")
             b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip("Modell in der 3D-Ansicht öffnen")
+            b.setToolTip(f"🧊 {schild}: Modell in der 3D-Ansicht öffnen")
             b.clicked.connect(lambda: self.schild_geklickt.emit(dict(m.get("bezug") or {})))
             kopf.addWidget(b)
         if m.get("arten"):
             from app.ui.aenderung_chips import kurztext
-            k = label(kurztext(m["arten"]), "klein")
+            k = _KurzLabel(kurztext(m["arten"]), "klein")
             k.setObjectName("chat_arten")
             kopf.addWidget(k)
         if m.get("frage"):
@@ -229,7 +353,7 @@ class NachrichtBlase(QFrame):
             q.setObjectName("chat_frage")
             kopf.addWidget(q)
         kopf.addStretch(1)
-        if kopf.count() > 1:
+        if kopf.count() > (0 if kompakt else 1):
             v.addLayout(kopf)
         # Absender und Zeit
         wer = m.get("name") or NAME_VON.get(von, von)
@@ -237,11 +361,8 @@ class NachrichtBlase(QFrame):
             wer = f"{SYMBOL_VON[von]} {wer}"
         zeile = QHBoxLayout()
         zeile.setSpacing(6)
-        n = label(wer if not system else "", "fett", von=von)
+        n = _KurzLabel(wer if not system else "", "fett", von=von)   # PF2: lange Absender mit „…“ gekürzt
         n.setObjectName("chat_name")
-        if kompakt and len(wer) > 22:                    # lange Absendernamen sprengen sonst die schmale Leiste
-            n.setText(wer[:21].rstrip() + "…")
-            n.setToolTip(wer)
         if not system:
             zeile.addWidget(n)
         z = label(zeit_kurz(m.get("zeit", "")), "klein")
@@ -257,9 +378,12 @@ class NachrichtBlase(QFrame):
         v.addLayout(zeile)
         voll = m.get("text", "")
         lang = kompakt and len(voll) > KOMPAKT_ZEICHEN
-        self._voll = umbrechbar(voll) if kompakt else voll
+        self._voll = umbrechbar(voll)                   # PF2: auch auf der Chat-Seite (Wörter länger als eine Zeile)
         self._kurz = umbrechbar(kurzfassung(voll)) if lang else self._voll
-        t = label(self._kurz, "text" if not system else "dim", wort=True, system=system)
+        t = BlasenText(self._kurz, voll)
+        t.setProperty("rolle", "text" if not system else "dim")
+        t.setProperty("system", system)
+        t.setWordWrap(True)
         t.setTextFormat(Qt.PlainText)
         t.setTextInteractionFlags(Qt.TextSelectableByMouse)
         t.setObjectName("chat_text")                     # UI14: größer, viel gelesener Text (Größe: blasen_qss)
@@ -278,8 +402,12 @@ class NachrichtBlase(QFrame):
             v.addWidget(pz)
         bilder = m.get("bilder") or []
         if bilder:
-            bz = QHBoxLayout()
-            bz.setSpacing(6)
+            if kompakt:                                  # PF2: Bilder brechen in der schmalen Leiste in die nächste Zeile um
+                from app.ui.deko import FlowLayout
+                bz = FlowLayout(abstand=6)
+            else:
+                bz = QHBoxLayout()
+                bz.setSpacing(6)
             kante = BILD_KANTE_KOMPAKT if kompakt else BILD_KANTE_SEITE
             for rel in bilder[:4]:
                 p = kern.wert("chat.bild_pfad", projekt, rel, standard=None)

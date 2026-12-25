@@ -1510,17 +1510,58 @@ def overlay_linien(grundriss, ergebnis: dict | None = None) -> list[dict]:
     return out
 
 
+# Draufsicht: Begehbares wie im Overlay (dunklere Töne, weil das Bild weiß ist)
+FARBEN_PNG = {"buehne": "#c8920a", "leiter": "#4b5563", "perch": "#e0407f", "marker": "#00a596"}
+
+
+def _begehbar_draufsicht(daten: dict) -> dict:
+    """Bühnen, Leitern, Perches und Marker mit Lage für die Draufsicht: {art: [(index, eintrag, hoehe), …]}."""
+    out = {"buehne": [], "leiter": [], "perch": [], "marker": []}
+    for i, b in enumerate(daten.get("buehne") or []):
+        if isinstance(b, dict) and _zahl(b.get("boden_y")) and isinstance(b.get("polygon"), list) \
+                and len(b["polygon"]) >= 3 and all(_vek(p, 2) for p in b["polygon"]):
+            out["buehne"].append((i, b, float(b["boden_y"])))
+    for i, L in enumerate(daten.get("ladders") or []):
+        st = [x for x in (L.get("stops") or []) if isinstance(x, dict) and _vek(x.get("pos"), 2)
+              and _zahl(x.get("height_m"))] if isinstance(L, dict) else []
+        if len(st) >= 2:
+            out["leiter"].append((i, dict(L, stops=st), float(st[0]["height_m"])))
+    for i, pe in enumerate(daten.get("perches") or []):
+        if isinstance(pe, dict) and _vek(pe.get("pos"), 2) and _zahl(pe.get("height_m")):
+            out["perch"].append((i, pe, float(pe["height_m"])))
+    mk = daten.get("marker")
+    if isinstance(mk, dict):
+        for i, (n, v) in enumerate(mk.items()):
+            if isinstance(v, dict) and _vek(v.get("pos"), 2) and _zahl(v.get("height_m")):
+                out["marker"].append((i, dict(v, name=n), float(v["height_m"])))
+    return out
+
+
+def _feld_bei(boeden: list[float], y: float) -> int:
+    """Geschossfeld für etwas auf Höhe ``y``: das oberste Geschoss, dessen Boden höchstens ``y`` (+Toleranz) ist."""
+    unter = [i for i, b in enumerate(boeden) if b <= y + TOL_BODEN]
+    return max(unter, key=lambda i: boeden[i]) if unter else 0
+
+
 def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: float = 60.0):
     """Draufsicht als PNG (je Geschoss ein Feld nebeneinander): Räume flächig mit Namen, Wände dunkel in echter
     Dicke, Öffnungen farbig (Tür orange, Tor violett, Fenster blau, Durchgang grün, rot = Prüfung fehlgeschlagen),
-    Treppen als Pfeil. Blick von oben: +X nach rechts, +Z nach unten. Rückgabe PNG-Bytes; mit ``ziel`` auch gespeichert."""
+    Treppen als Pfeil. Begehbares wie im Overlay, jeweils im Feld des Geschosses darunter (offene Anlage ohne
+    Geschosse: ein Feld): Bühnen schraffiert (gelb), Leitern als Pfeil Fuß → Halte mit Höhen (grau), Perches als
+    Punkt (rosa), Marker als Kreuz (türkis); rot = Prüfung fehlgeschlagen. Blick von oben: +X nach rechts, +Z nach
+    unten. Rückgabe PNG-Bytes; mit ``ziel`` auch gespeichert."""
     from PIL import Image, ImageDraw, ImageFont
-    daten = lesen(grundriss)
+    daten = normalisieren(lesen(grundriss))
     oks = _ok_index(ergebnis)
     gs = daten.get("geschosse", [])
+    bg = _begehbar_draufsicht(daten)
     pkte = [p for g in gs for w in g.get("waende", []) for p in (w["von"], w["nach"])]
     pkte += [p for g in gs for r in g.get("raeume", []) for p in r.get("polygon", [])]
     pkte += [[t[e][0], t[e][2]] for g in gs for t in g.get("treppen") or [] for e in ("von", "nach")]
+    pkte += [p for _i, b, _y in bg["buehne"] for p in b["polygon"]]
+    pkte += [x["pos"] for _i, L, _y in bg["leiter"] for x in L["stops"]]
+    pkte += [L["leiter_xz"] for _i, L, _y in bg["leiter"] if _vek(L.get("leiter_xz"), 2)]
+    pkte += [e["pos"] for k in ("perch", "marker") for _i, e, _y in bg[k]]
     if not pkte:
         pkte = [[0, 0], [1, 1]]
     P = np.asarray(pkte, float)
@@ -1528,7 +1569,9 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
     s = float(px_pro_m)
     fb, fh = int((hi[0] - lo[0]) * s), int((hi[1] - lo[1]) * s)
     kopf = 28
-    bild = Image.new("RGB", (max(1, len(gs)) * (fb + 10) + 10, fh + kopf + 26), "white")
+    boeden = [float(g["boden_y"]) for g in gs]
+    felder = gs or [{"name": "Anlage", "ohne_geschoss": True}]          # offene Anlage: nur Begehbares
+    bild = Image.new("RGB", (len(felder) * (fb + 10) + 10, fh + kopf + 26 + 16), "white")
     dr = ImageDraw.Draw(bild)
     try:                                                # DejaVu kann Umlaute und Pfeile
         schrift = ImageFont.truetype("DejaVuSans.ttf", 14)
@@ -1545,15 +1588,19 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
             t = t.replace(a, b)
         return t.encode("ascii", "replace").decode()
 
-    for gi, g in enumerate(gs):
+    for gi, g in enumerate(felder):
         ox = 10 + gi * (fb + 10)
 
-        def px(x, z):
+        def px(x, z, ox=ox):
             return (ox + (x - lo[0]) * s, kopf + (z - lo[1]) * s)
 
         dr.rectangle([ox, kopf, ox + fb, kopf + fh], outline="#c8ccd2")
-        dr.text((ox + 4, 6), tx(f"{g.get('name', gi)}  (boden_y {g['boden_y']:.2f} m, Höhe {g['hoehe']:.2f} m)"),
-                fill=FARBEN["text"], font=schrift)
+        if g.get("ohne_geschoss"):
+            dr.text((ox + 4, 6), tx("Anlage ohne Geschosse (Bühnen, Leitern, Perches, Marker)"), fill=FARBEN["text"],
+                    font=schrift)
+        else:
+            dr.text((ox + 4, 6), tx(f"{g.get('name', gi)}  (boden_y {g['boden_y']:.2f} m, Höhe {g['hoehe']:.2f} m)"),
+                    fill=FARBEN["text"], font=schrift)
         for i, ra in enumerate(g.get("raeume", [])):
             ok = oks.get((gi, "raeume", i))
             fuell = "#f6d5d7" if ok is False else (FARBEN["raum"] if ra.get("begehbar", True) else "#e4e4e4")
@@ -1597,6 +1644,7 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
             spitze = b - d / max(np.linalg.norm(d), 1e-12) * 0.3
             dr.line([px(*a), px(*b)], fill=farbe, width=2)
             dr.polygon([px(*b), px(*(spitze + q * 0.15)), px(*(spitze - q * 0.15))], fill=farbe)
+        _begehbar_zeichnen(bild, dr, bg, oks, gi if gs else None, boeden, px, s, klein, tx)
         # Maßstab 1 m und Achsen
         y = kopf + fh + 8
         dr.line([(ox + 6, y + 6), (ox + 6 + s, y + 6)], fill=FARBEN["text"], width=2)
@@ -1607,6 +1655,14 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
         leg_x -= breite
         dr.rectangle([leg_x, bild.height - 18, leg_x + 12, bild.height - 8], fill=FARBEN[art])
         dr.text((leg_x + 15, bild.height - 20), art, fill=FARBEN["text"], font=klein)
+    leg_x = bild.width - 10                              # zweite Zeile: Begehbares (nur was vorkommt)
+    for art, text in reversed((("buehne", "Bühne"), ("leiter", "Leiter"), ("perch", "Perch"), ("marker", "Marker"))):
+        if not bg[art]:
+            continue
+        breite = dr.textlength(tx(text), font=klein) + 22
+        leg_x -= breite
+        dr.rectangle([leg_x, bild.height - 34, leg_x + 12, bild.height - 24], fill=FARBEN_PNG[art])
+        dr.text((leg_x + 15, bild.height - 36), tx(text), fill=FARBEN["text"], font=klein)
     puffer = io.BytesIO()
     bild.save(puffer, "PNG")
     roh = puffer.getvalue()
@@ -1614,6 +1670,93 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
         Path(ziel).parent.mkdir(parents=True, exist_ok=True)
         Path(ziel).write_bytes(roh)
     return roh
+
+
+def _begehbar_zeichnen(bild, dr, bg: dict, oks: dict, gi: int | None, boeden: list[float], px, s: float, klein, tx):
+    """Bühnen, Leitern, Perches und Marker des Geschossfelds ``gi`` (None = einziges Feld) in die Draufsicht."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    def hier(y: float) -> bool:
+        return gi is None or _feld_bei(boeden, y) == gi
+
+    def farbe(art: str, ok) -> str:
+        return FARBEN["fehler"] if ok is False else FARBEN_PNG[art]
+
+    belegt: list[tuple] = []
+
+    def schrift(x: float, y: float, text: str, f: str):
+        """Beschriftung links oben bei (x, y); weicht nach unten aus, wenn dort schon eine andere steht."""
+        t = tx(text)
+        for _ in range(12):
+            l, o, r, u = dr.textbbox((x, y), t, font=klein)
+            if not any(l < b[2] and r > b[0] and o < b[3] and u > b[1] for b in belegt):
+                break
+            y += u - o + 2
+        belegt.append(dr.textbbox((x, y), t, font=klein))
+        dr.text((x, y), t, fill=f, font=klein, stroke_width=2, stroke_fill="white")
+
+    for i, b, y in bg["buehne"]:                       # schraffiert: Linien im Abstand von 0,25 m, auf die Fläche begrenzt
+        if not hier(y):
+            continue
+        f = farbe("buehne", oks.get((None, "buehnen", i)))
+        poly = [px(*map(float, p)) for p in b["polygon"]]
+        maske = Image.new("L", bild.size, 0)
+        ImageDraw.Draw(maske).polygon(poly, fill=255)
+        schraffur = Image.new("L", bild.size, 0)
+        sd = ImageDraw.Draw(schraffur)
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        schritt = max(4.0, 0.25 * s)
+        k = x0 - (y1 - y0)
+        while k < x1:
+            sd.line([(k, y1), (k + (y1 - y0), y0)], fill=255, width=2)
+            k += schritt
+        bild.paste(Image.new("RGB", bild.size, f), (0, 0), ImageChops.multiply(maske, schraffur))
+        dr.polygon(poly, outline=f, width=2)
+        oben = min(poly, key=lambda q: (q[1], q[0]))     # Beschriftung am obersten Eckpunkt (Ringe haben ein Loch)
+        schrift(oben[0] + 4, oben[1] + 3, f"{_schluessel(b) or f'Bühne {i}'} ({y:.1f} m)", FARBEN["text"])
+    for i, L, y in bg["leiter"]:                       # Pfeil Fuß → (Leiter) → Halte, Höhen an den Halten
+        if not hier(y):
+            continue
+        f = farbe("leiter", oks.get((None, "leitern", i)))
+        st = L["stops"]
+        zug = [px(*map(float, st[0]["pos"]))]
+        if _vek(L.get("leiter_xz"), 2):
+            zug.append(px(*map(float, L["leiter_xz"])))
+        zug += [px(*map(float, x["pos"])) for x in st[1:]]
+        breit = 3 if L.get("art", "leiter") == "leiter" else 5
+        dr.line(zug, fill=f, width=breit)
+        (ax, ay), (bx, by_) = zug[-2], zug[-1]
+        lg = max(math.hypot(bx - ax, by_ - ay), 1e-9)
+        ux, uy = (bx - ax) / lg, (by_ - ay) / lg
+        sp = 0.3 * s
+        dr.polygon([(bx, by_), (bx - ux * sp - uy * sp * 0.5, by_ - uy * sp + ux * sp * 0.5),
+                    (bx - ux * sp + uy * sp * 0.5, by_ - uy * sp - ux * sp * 0.5)], fill=f)
+        fx, fy = zug[0]
+        dr.ellipse([fx - 4, fy - 4, fx + 4, fy + 4], outline=f, width=2)
+        schrift(fx + 6, fy + 4, _schluessel(L) or f"Leiter {i}", f)
+        for x in st[1:]:
+            hx, hy = px(*map(float, x["pos"]))
+            schrift(hx + 6, hy - 14, f"↑ {float(x['height_m']):.1f} m", f)
+    for i, pe, y in bg["perch"]:                       # Punkt in Standplatzgröße
+        if not hier(y):
+            continue
+        f = farbe("perch", oks.get((None, "perches", i)))
+        x, z = map(float, pe["pos"])
+        r = max(4.0, STAND[0] / 2 * s)
+        cx, cy = px(x, z)
+        dr.ellipse([cx - r, cy - r, cx + r, cy + r], fill=f, outline="white", width=1)
+        schrift(cx + r + 3, cy - 6, _schluessel(pe) or f"Perch {i}", f)
+    for i, m, y in bg["marker"]:                       # Kreuz wie im Overlay (±0,25 m)
+        if not hier(y):
+            continue
+        f = FARBEN_PNG["marker"]                       # wie im Overlay ohne Ampel (Markerprüfung: Prüfliste)
+        x, z = map(float, m["pos"])
+        cx, cy = px(x, z)
+        h = max(5.0, 0.25 * s)
+        dr.line([(cx - h, cy - h), (cx + h, cy + h)], fill=f, width=2)
+        dr.line([(cx - h, cy + h), (cx + h, cy - h)], fill=f, width=2)
+        schrift(cx + h + 3, cy - 6, m["name"], f)
 
 
 __all__ = ["FORMAT", "ARTEN", "DATEI", "lesen", "normalisieren", "marker_namen", "schema_pruefen", "pruefen", "pruefpunkte", "schreiben",

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
@@ -804,6 +804,38 @@ class VorschauPanel(Flaeche):
             self._zeige_bild()
 
 
+class _VorschauScroll(QScrollArea):
+    """PF2: Scrollbereich um das Vorschaupanel. Anders als ``widgetResizable`` (das die *bevorzugte* Höhe der
+    umbrechenden Texte nimmt und so schon scrollt, wenn ein kleineres großes Bild noch passen würde) bekommt das Panel
+    die volle Höhe des Sichtbereichs und erst darunter seine Mindesthöhe – gescrollt wird nur, wenn es wirklich nicht passt."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(False)
+
+    def setWidget(self, w):
+        super().setWidget(w)
+        w.installEventFilter(self)
+        self._anpassen()
+
+    def eventFilter(self, obj, e):
+        if obj is self.widget() and e.type() == QEvent.LayoutRequest:
+            QTimer.singleShot(0, self._anpassen)
+        return super().eventFilter(obj, e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._anpassen()
+
+    def _anpassen(self):
+        w = self.widget()
+        if w is None:
+            return
+        h = max(self.viewport().height(), w.minimumSizeHint().height())
+        if w.height() != h:
+            w.resize(w.width(), h)
+
+
 class AbnahmeAnsicht(QWidget):
     """Seite „Entscheiden“ (Schlüssel bleibt ``abnahme``): feste Kacheln links, große Vorschau rechts; entschieden wird in 3D."""
 
@@ -893,7 +925,19 @@ class AbnahmeAnsicht(QWidget):
         self.vorschau.pruefliste.gewaehlt.connect(self._pruef_oeffnen)
         self.vorschau.pruefliste.abhaken.connect(self._pruef_abhaken)
         self._gezeigt = None                                   # gerade groß gezeigte Version (int) oder "eingabe"
-        mitte.addWidget(self.vorschau, 0)
+        # PF2: Das Panel mit gewählter Karte braucht je nach Inhalt (Versionen, Prüfampel, Prüfliste) bis etwa 980 px
+        # Höhe; auf kleinen Bildschirmen mit Zoom (z. B. 1368 px bei 150 % = 912 logisch) wird es scrollbar, statt das
+        # ganze Fenster höher zu zwingen. Ist genug Platz, wächst es wie bisher mit (großes Bild).
+        self.vorschau_scroll = _VorschauScroll()
+        self.vorschau_scroll.setObjectName("vorschau_scroll")
+        self.vorschau_scroll.setFrameShape(QFrame.NoFrame)
+        self.vorschau_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.vorschau_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.vorschau_scroll.setStyleSheet("QScrollArea#vorschau_scroll, QScrollArea#vorschau_scroll > QWidget > QWidget "
+                                           "{ background: transparent; }")
+        self.vorschau_scroll.setWidget(self.vorschau)
+        self._vorschau_breite(VORSCHAU_BREITE)
+        mitte.addWidget(self.vorschau_scroll, 0)
         self._kacheln: list = []
         self._fertig_kacheln: list = []
         kontext.daten_geaendert.connect(self.neu)
@@ -902,8 +946,13 @@ class AbnahmeAnsicht(QWidget):
 
     def resizeEvent(self, e):
         """Auf großen Fenstern darf die Vorschau mitwachsen (sonst bleibt rechts viel Leere)."""
-        self.vorschau.setFixedWidth(max(VORSCHAU_BREITE, min(660, int(self.width() * 0.38))))
+        self._vorschau_breite(max(VORSCHAU_BREITE, min(660, int(self.width() * 0.38))))
         super().resizeEvent(e)
+
+    def _vorschau_breite(self, b: int):
+        """Breite des Vorschaupanels; der Scrollbereich hält Platz für seinen Balken frei (kein Überdecken)."""
+        self.vorschau.setFixedWidth(b)
+        self.vorschau_scroll.setFixedWidth(b + self.vorschau_scroll.verticalScrollBar().sizeHint().width())
 
     # ---------- Aufbau ----------
     def _projekt_neu(self, _=None):
