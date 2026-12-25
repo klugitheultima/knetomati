@@ -74,9 +74,12 @@ def test_masse_und_budget(lod, budget):
 
 def test_materialplaetze():
     b = gebaut()
-    erlaubt = {"Steel", "SteelDark", "Rust", "GlassDark", "Rubber", "Fabric", "Glass", "Fahrzeug_Lack"}
+    erlaubt = {"Steel", "SteelDark", "Rust", "GlassDark", "Rubber", "Fabric", "Glass", "Fahrzeug_Lack",
+               "Fahrzeug_Scheibe"}
     assert set(b.info["materialien"]) <= erlaubt
-    assert {"Fahrzeug_Lack", "GlassDark", "Rubber", "Fabric"} <= set(b.info["materialien"])
+    assert {"Fahrzeug_Lack", "Fahrzeug_Scheibe", "GlassDark", "Rubber", "Fabric"} <= set(b.info["materialien"])
+    ohne_staub = gebaut({"scheiben": {"staub": 0.0}})
+    assert "GlassDark" in ohne_staub.info["materialien"] and "Fahrzeug_Scheibe" not in ohne_staub.info["materialien"]
 
 
 def test_huelle_querschnitt_gerundet_und_radlauf():
@@ -105,7 +108,7 @@ def test_huelle_einheitlich_ausgerichtet():
     bk._karosserie(bau)
     kanten = Counter()
     for idx, m, _ in bau.netz.F:
-        if m in ("GlassDark", "Glass"):
+        if m in ("GlassDark", "Glass", "Fahrzeug_Scheibe"):
             continue
         for k in range(len(idx)):
             kanten[(idx[k], idx[(k + 1) % len(idx)])] += 1
@@ -125,7 +128,7 @@ def test_oeffnungen_und_scheiben():
     assert all(v > 0 for v in o.values())
     assert b1.info["oeffnungen"] == {}
     mats = [m for _, m, _ in b0.netz.F]
-    assert mats.count("GlassDark") > 20
+    assert mats.count("Fahrzeug_Scheibe") > 20
     # teilweise geöffnete Scheibe: weniger Glasflächen als zu
     zu = gebaut({"fenster": {"offen": {}}})
     offen = gebaut({"fenster": {"offen": {"links_0": 0.5}}})
@@ -223,3 +226,102 @@ def test_keine_privaten_angaben_im_code():
     text = (PROG / "werkzeuge" / "blender" / "bausteine_karosserie.py").read_text(encoding="utf-8")
     for wort in ("/home/", "/media/", "@gmail", "@users"):
         assert wort not in text
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Muster-Rückmeldungen: Dachwölbung, Dachraster, Fugen an Haube/Kofferraum, Sitze unter dem Himmel, Scheibenstaub,
+# Unterboden-Rost
+def test_dach_woelbung_hebt_die_mitte():
+    flach, rund = gebaut().huelle, gebaut({"querschnitt": {"dach_woelbung": 0.03}}).huelle
+    i = flach.station_index(0.0)
+    jm, jk = flach.profil_index("mitte"), flach.profil_index("kabine")
+    assert rund.H[i, jm, 1] - flach.H[i, jm, 1] == pytest.approx(0.03, abs=0.004)
+    assert rund.H[i, jk, 1] == pytest.approx(flach.H[i, jk, 1], abs=1e-9)     # Kabinenansatz bleibt
+    vorn = flach.station_index(-1.6)                                             # ohne Kabine: flach auf der Haube
+    assert np.allclose(rund.H[vorn], flach.H[vorn])
+
+
+def test_dach_toleranz_verfeinert_nur_die_kabine():
+    grob = gebaut().huelle
+    fein = gebaut({"raster": {"dach_toleranz": 0.004}}).huelle
+    neu = sorted(set(np.round(fein.z, 6)) - set(np.round(grob.z, 6)))
+    assert neu and all(fein.dach_von < z < fein.dach_bis for z in neu)
+
+    def oben(hu, z):
+        return hu.f_guertel(z) + hu.kabinen_hoehe(z)
+    for a, b in zip(fein.z[:-1], fein.z[1:]):
+        if b - a > 0.13 and b > fein.dach_von and a < fein.dach_bis:
+            t = np.linspace(0, 1, 11)
+            abw = np.abs(oben(fein, a + t * (b - a)) - (oben(fein, a) + t * (oben(fein, b) - oben(fein, a))))
+            assert abw.max() <= 0.004 + 1e-9
+
+
+def test_fugen_flach_und_deckel():
+    with pytest.raises(bk.PlanFehler):
+        bk.plan_vollstaendig({"fugen": {"art": "rund"}})
+    ohne = gebaut()
+    mit = gebaut({"haube": {"kante": -1.0}, "kofferraum": {"kante": 0.95, "herab": [0.45, 0.5]}})
+    zusatz = mit.netz.dreiecke() - ohne.netz.dreiecke()
+    assert 40 < zusatz < 300                                    # flache Streifen: 2 Dreiecke je Abschnitt
+    leiste = gebaut({"fugen": {"art": "leiste"}})
+    assert leiste.netz.dreiecke() > ohne.netz.dreiecke()       # Kastenprofil kostet mehr
+    # Haubenfuge: Querfuge bei z = −1,0 liegt knapp über der Hülle (Strahl von oben)
+    P = np.asarray(mit.netz.P)
+    hu = mit.huelle
+    streifen = [i for idx, m, _ in mit.netz.F if m == "Rubber" and np.all(np.abs(P[list(idx), 2] + 1.0) < 0.006)
+                for i in idx]
+    Q = P[sorted(set(streifen))]
+    quer = Q[(np.abs(Q[:, 0]) < 0.3) & (Q[:, 1] > 0.6)]
+    assert len(quer) >= 2
+    for q in quer:
+        s = hu.M - 1 - 1e-6
+        oben = hu.punkt(-1.0, s, 1)[0][1]
+        assert 0.0 < q[1] - oben < 0.01
+    v = pruefbilder.verbindungsprobe(netz=_netz_dict(mit.netz), boden_y=0.0)
+    assert v["ok"], v["gemeldet"]
+
+
+def test_sitze_stehen_auf_dem_boden_und_bleiben_unter_dem_himmel():
+    plan = {"seitenriss": {"dach": [[-0.95, 0.885], [-0.42, 1.48], [0.05, 1.50], [0.52, 1.47], [0.92, 0.93]]},
+            "querschnitt": {"einzug": 0.24}, "innenraum": {"rueckbank_z": 0.3}}
+    b = gebaut(plan)
+    assert b.info["innenraum"]["lehne"] < 0.62                  # niedriges Dach: Lehne gekürzt
+    assert b.info["innenraum"]["rueckbank_z"] == 0.3
+    assert b.info["masse"]["hoehe"] == pytest.approx(1.50, abs=0.01)   # nichts ragt durchs Dach
+    v = pruefbilder.verbindungsprobe(netz=_netz_dict(b.netz), boden_y=0.0)
+    assert v["ok"], v["gemeldet"]
+
+
+def test_scheiben_uv_im_atlas_und_textur(tmp_path):
+    b = gebaut()
+    felder = b.scheiben_felder
+    assert [f["name"] for f in felder][:2] == ["Frontscheibe", "Heckscheibe"] and len(felder) == 6
+    sp, ze, n = bk._atlas(b.plan)
+    assert n == 7 and sp * ze >= n
+    uvs = np.array([uv for fi, (_, m, _) in enumerate(b.netz.F) if m == "Fahrzeug_Scheibe" for uv in b.netz.UV[fi]])
+    assert uvs.min() >= 0.0 and uvs.max() <= 1.0
+    # jede Scheibe bleibt in ihrem Feld (kein Übergriff in Nachbarfelder)
+    for fi, (_, m, _) in enumerate(b.netz.F):
+        if m == "Fahrzeug_Scheibe":
+            zellen = {(int(u * sp), int(v * ze)) for u, v in b.netz.UV[fi]}
+            assert len(zellen) == 1
+    farbe, rau = bk.scheiben_backen(b, 64)
+    assert farbe[:8] == b"\x89PNG\r\n\x1a\n" and rau[:8] == b"\x89PNG\r\n\x1a\n"
+    assert 0.2 < b.info["scheiben"]["staub_mittel"] < 0.8
+    erg = bk.liefern({"name": "Probewagen", "textur": {"groesse": 64}, "scheiben": {"groesse": 64}}, tmp_path,
+                     log=lambda *_: None)
+    for datei in ("modell.glb", "modell_lod1.glb"):
+        j = _glb_json(tmp_path / datei)
+        sch = [m for m in j["materials"] if m["name"] == "Probewagen_Scheibe"][0]
+        assert "metallicRoughnessTexture" in sch["pbrMetallicRoughness"]
+        assert "baseColorTexture" in sch["pbrMetallicRoughness"]
+    assert erg["lod1"]["dreiecke"] <= 980
+
+
+def test_unterboden_rost():
+    mit, ohne = gebaut(), gebaut({"patina": {"unterboden": 0.0}})
+    bk.lack_backen(mit, 128)
+    bk.lack_backen(ohne, 128)
+    assert "unterboden_rost" not in ohne.info["textur"]
+    assert 0.2 < mit.info["textur"]["unterboden_rost"] < 0.9
+    assert mit.info["textur"]["rost_anteil"] > ohne.info["textur"]["rost_anteil"]
