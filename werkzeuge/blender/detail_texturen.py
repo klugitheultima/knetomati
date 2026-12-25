@@ -1,4 +1,6 @@
-"""Kachelnde Detailtexturen (nur numpy): Schotter, Rost, Beton – Farbe, Rauheit, Höhe/Normalen.
+"""Kachelnde Detailtexturen (nur numpy): Schotter, Rost, Beton – Farbe, Rauheit, Höhe/Normalen. Dazu zwei
+Atlas-Texturen mit Lagebezug: ``holz_atlas`` (Brettstreifen mit Maserung + Stirnholz-Kacheln) und ``rost_atlas``
+(lackierter Stahl mit organischem Rost je Wandfläche, Lage über eine planare UV).
 
 Gedacht für große, oft wiederholte Flächen, deren Feinheit kein Dreiecksbudget hergibt (Schotterkörnung, Rostnarben,
 Betonporen). Die Texturen kacheln nahtlos (alle Rauschfelder und Zellen sind periodisch) und tragen **nur Feinheit
@@ -330,6 +332,355 @@ def beton(groesse=1024, kachel_m=1.0, seed=1, basis_srgb=(128, 129, 127), poren=
 
 
 ARTEN = {"schotter": schotter, "rost": rost, "beton": beton}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Holz-Atlas: Brettstreifen (Längsholz mit Jahresringen und Fasern) und Stirnholz-Kacheln
+# ----------------------------------------------------------------------------------------------------------------------
+def holz_layout(streifen=6, stirn=(8, 2), laenge_m=1.2):
+    """Aufteilung des Holz-Atlas (ohne numpy, auch für den Netzbau): ``streifen`` waagrechte Brettstreifen über die
+    volle Breite (Länge ``laenge_m``), darunter ``stirn`` = (Spalten, Zeilen) quadratische Stirnholz-Kacheln. Alle
+    Zeilen sind gleich hoch. UV in Blender-Richtung (v = 0 unten, v = 1 oben; Bildzeile 0 = v 1).
+    Rückgabe: {streifen: [(v0, v1)], stirn: [(u0, v0, u1, v1)], laenge_m, breite_m, stirn_m, zeilen, spalten}."""
+    sp, zs = int(stirn[0]), int(stirn[1])
+    zeilen = int(streifen) + zs
+    if streifen < 1 or sp < 1 or zs < 0:
+        raise ValueError("holz_layout: streifen >= 1, stirn = (Spalten >= 1, Zeilen >= 0)")
+    dz = 1.0 / zeilen
+    breite_m = laenge_m * dz                               # Streifenhöhe in Metern bei gleichem Pixelmaß
+    st = [(1.0 - (k + 1) * dz, 1.0 - k * dz) for k in range(int(streifen))]
+    ki = []
+    for r in range(zs):
+        v1 = 1.0 - (int(streifen) + r) * dz
+        for c in range(sp):
+            ki.append((c / sp, v1 - dz, (c + 1) / sp, v1))
+    return {"streifen": st, "stirn": ki, "laenge_m": float(laenge_m), "breite_m": breite_m,
+            "stirn_m": float(laenge_m) / sp, "zeilen": zeilen, "spalten": sp}
+
+
+def _glatt_1d(n, punkte, rng):
+    """Glatte 1D-Kurve (n Werte, 0..1) aus ``punkte`` Zufalls-Stützstellen (kubisch geglättet)."""
+    k = max(2, int(punkte))
+    st = rng.random(k + 3)
+    x = np.linspace(0, k, n)
+    i = np.floor(x).astype(int)
+    t = x - i
+    t = t * t * (3 - 2 * t)
+    return st[i] * (1 - t) + st[i + 1] * t
+
+
+def _holz_farben(art, rng):
+    """(früh, spät) linear für eine Brett-Art: ``grau`` (verwittert), ``frisch`` (hell, frisch gebrochen)."""
+    if art == "frisch":
+        frueh, spaet = (206, 184, 142), (170, 136, 94)
+    else:
+        # verwitterte Fichte: hell graubeige, Spätholz dunkler; je Brett etwas wärmer oder grauer
+        w = rng.uniform(0.0, 1.0)
+        frueh = tuple(np.array([150, 144, 133]) * (1 - w) + np.array([174, 152, 118]) * w)
+        spaet = tuple(np.array([98, 92, 84]) * (1 - w) + np.array([120, 98, 72]) * w)
+    hell = rng.uniform(0.86, 1.03) if art != "frisch" else 1.0
+    return srgb_zu_linear(np.array(frueh) / 255.0) * hell, srgb_zu_linear(np.array(spaet) / 255.0) * hell
+
+
+def holz_streifen(w, h, laenge_m, breite_m, seed=1, art="grau", aeste=None, risse=None):
+    """Ein Brett (Längsholz, Fasern entlang der Bildbreite) als (rgb, rauheit, hoehe), Bildzeile 0 = oben.
+    Fladerschnitt: Jahresringe als Schnitt eines leicht schiefen Stammzylinders mit der Brettfläche (Bögen und
+    lange Streifen), dunkle Spätholzlinien, feine Fasern, wenige Äste mit umlaufenden Ringen, Trockenrisse, Schmutz in
+    den Kanten. ``art``: grau (verwittert) | frisch."""
+    rng = np.random.default_rng(seed)
+    x = (np.arange(w) + 0.5) / w * laenge_m
+    y = (np.arange(h)[::-1] + 0.5) / h * breite_m            # y nach oben, Zeile 0 oben
+    X, Y = np.meshgrid(x, y)
+    # Lage der Markröhre (Stammachse) und Abstand zur Brettfläche, entlang des Bretts wandernd
+    yc = rng.uniform(-0.12, 0.27) + rng.uniform(-0.05, 0.05) * x / laenge_m + 0.03 * (_glatt_1d(w, 3, rng) - 0.5)
+    hc = rng.uniform(0.015, 0.09) + 0.03 * (_glatt_1d(w, 2, rng) - 0.5)
+    hc = np.maximum(0.004, hc)
+    R = np.sqrt((Y - yc[None, :]) ** 2 + hc[None, :] ** 2)
+    R += 0.0016 * (rauschen(h, w, max(1, round(laenge_m / 0.3)), 2, seed + 1, 3) - 0.5)
+    n_aeste = int(rng.integers(0, 3)) if aeste is None else int(aeste)
+    ast = np.zeros_like(X)
+    ast_rand = np.zeros_like(X)
+    for _ in range(n_aeste):
+        ax, ay = rng.uniform(0.08, laenge_m - 0.08), rng.uniform(0.2, 0.8) * breite_m
+        ra = rng.uniform(0.007, 0.016)
+        d = np.sqrt(((X - ax) / rng.uniform(1.2, 1.8)) ** 2 + (Y - ay) ** 2)
+        R += 0.006 * np.exp(-(d / (ra * 2.8)) ** 2)        # Ringe weichen dem Ast aus
+        ast = np.maximum(ast, 1.0 - _glatt(ra * 0.55, ra, d))
+        ast_rand = np.maximum(ast_rand, np.exp(-((d - ra) / (ra * 0.25)) ** 2))
+    abst = rng.uniform(0.0045, 0.0075)                     # Jahrringbreite (schnell gewachsene Palettenfichte)
+    phase = R / (abst * (0.8 + 0.4 * _glatt_1d(w, 4, rng)[None, :]))
+    phase += 0.45 * rauschen(h, w, max(1, round(laenge_m / 0.5)), 2, seed + 9, 2)     # ungleich breite Ringe
+    fr = phase % 1.0
+    spaet = _glatt(0.62, 0.88, fr) * (1.0 - _glatt(0.95, 1.0, fr))
+    spaet *= 0.55 + 0.45 * rauschen(h, w, max(1, round(laenge_m / 0.2)), 3, seed + 10, 2)
+    faser = rauschen(h, w, max(2, round(laenge_m / 0.4)), max(8, round(breite_m / 0.0015)), seed + 2, 2)
+    wolke = rauschen(h, w, max(1, round(laenge_m / 0.35)), 2, seed + 3, 3)
+    frueh_c, spaet_c = _holz_farben(art, rng)
+    t = np.clip(spaet * (0.75 + 0.5 * faser), 0, 1)[..., None]
+    rgb = frueh_c * (1 - t) + spaet_c * t
+    rgb = rgb * (0.93 + 0.12 * faser)[..., None] * (0.94 + 0.10 * wolke)[..., None]
+    if art != "frisch":
+        # Vergrauung in Flecken entlang der Fasern (Regen, Sonne), Gerbstoff-Schlieren etwas brauner
+        grau = srgb_zu_linear(np.array([146, 144, 138]) / 255.0)
+        g_ = rng.uniform(0.05, 0.4)
+        g = (g_ + 0.3 * _glatt(0.35, 0.8, rauschen(h, w, max(1, round(laenge_m / 0.25)), 3, seed + 4, 3)))[..., None]
+        # Wasserränder/Schmutzschlieren: wenige große, weiche, dunklere Bereiche
+        fleck = _glatt(0.62, 0.85, rauschen(h, w, max(1, round(laenge_m / 0.3)), 2, seed + 8, 3))
+        rgb = rgb * (1.0 - 0.18 * fleck)[..., None]
+        rgb = rgb * (1 - g) + grau * g * (0.9 + 0.2 * faser)[..., None]
+        # Schmutz in den Kanten (Brettränder) und in den Spätholzrillen
+        kante = np.minimum(Y, breite_m - Y)
+        k = (1.0 - _glatt(0.0, 0.006, kante + 0.002 * (wolke - 0.5)))[..., None]
+        rgb *= 1.0 - 0.28 * k
+        rgb *= (1.0 - 0.08 * spaet)[..., None]
+    astf = srgb_zu_linear(np.array([92, 70, 50] if art != "frisch" else [150, 104, 60]) / 255.0)
+    rgb = rgb * (1 - 0.35 * ast_rand[..., None])
+    rgb = rgb * (1 - 0.85 * ast[..., None]) + astf * 0.85 * ast[..., None]
+    hoehe = 0.00025 * spaet + 0.00005 * (faser - 0.5) + 0.0001 * ast
+    n_risse = (int(rng.integers(0, 3)) if art != "frisch" else 0) if risse is None else int(risse)
+    for _ in range(n_risse):
+        ry = rng.uniform(0.2, 0.8) * breite_m
+        x0 = rng.uniform(0, laenge_m * 0.6)
+        lg = rng.uniform(0.08, 0.35)
+        pfad = ry + 0.002 * (_glatt_1d(w, 6, rng) - 0.5)
+        breite_px = breite_m / h * 0.9
+        lauf = _glatt(x0, x0 + 0.02, X) * (1 - _glatt(x0 + lg - 0.03, x0 + lg, X))
+        r_ = (1.0 - _glatt(0.0, breite_px, np.abs(Y - pfad[None, :]))) * lauf
+        rgb *= (1.0 - 0.6 * r_)[..., None]
+        hoehe = hoehe - 0.0008 * r_
+    rau = np.clip(0.84 + 0.08 * spaet + 0.04 * (faser - 0.5) - (0.1 if art == "frisch" else 0.0), 0.5, 1.0)
+    return np.clip(rgb, 0, 1), rau, hoehe
+
+
+def holz_stirn(s, groesse_m, seed=1, art="grau"):
+    """Stirnholz-Kachel (s × s Pixel, ``groesse_m`` Meter): Jahresringe um eine Markröhre (meist außerhalb der Kachel,
+    wie am Ende eines Bretts), Spätholzringe, Schwundrisse radial, Sägespuren, dunkler und rauer als Längsholz."""
+    rng = np.random.default_rng(seed)
+    c = (np.arange(s) + 0.5) / s * groesse_m
+    X, Y = np.meshgrid(c, c[::-1])
+    cx = rng.uniform(-0.3, 1.3) * groesse_m
+    cy = rng.uniform(-1.4, -0.15) * groesse_m if rng.random() < 0.75 else rng.uniform(0.2, 0.8) * groesse_m
+    dx, dy = X - cx, Y - cy
+    R = np.sqrt(dx * dx + dy * dy) + 0.0012 * (rauschen(s, s, 3, 3, seed + 1, 3) - 0.5)
+    abst = rng.uniform(0.0045, 0.0075)
+    fr = (R / abst + 0.4 * rauschen(s, s, 2, 2, seed + 4, 2)) % 1.0
+    spaet = _glatt(0.62, 0.88, fr) * (1.0 - _glatt(0.95, 1.0, fr))
+    frueh_c, spaet_c = _holz_farben(art, rng)
+    dunkel = 0.72 if art != "frisch" else 0.9                # Stirnholz saugt Schmutz und Wasser
+    rgb = (frueh_c * (1 - spaet[..., None]) + spaet_c * spaet[..., None]) * dunkel
+    korn = rauschen(s, s, 40, 40, seed + 2, 2)
+    rgb *= (0.9 + 0.2 * korn)[..., None]
+    saege = 0.5 + 0.5 * np.cos((X * 0.8 + Y * 0.6) / 0.0016 + 3 * rauschen(s, s, 2, 2, seed + 3, 2))
+    rgb *= (0.95 + 0.06 * saege)[..., None]
+    hoehe = 0.0002 * spaet + 0.00008 * (saege - 0.5)
+    if art != "frisch":
+        th = np.arctan2(dy, dx)
+        for _ in range(int(rng.integers(1, 3))):
+            t0 = np.arctan2(groesse_m / 2 - cy, groesse_m / 2 - cx) + rng.uniform(-0.35, 0.35)
+            d = np.abs(np.angle(np.exp(1j * (th - t0)))) * R
+            r_mitte = np.sqrt((groesse_m / 2 - cx) ** 2 + (groesse_m / 2 - cy) ** 2) + rng.uniform(-0.03, 0.03)
+            r_lg = rng.uniform(0.015, 0.045)
+            lauf = _glatt(r_mitte - r_lg, r_mitte - r_lg * 0.6, R) * (1 - _glatt(r_mitte + r_lg * 0.6, r_mitte + r_lg, R))
+            riss = (1.0 - _glatt(0.0, groesse_m / s * 1.3, d)) * lauf
+            rgb *= (1.0 - 0.5 * riss)[..., None]
+            hoehe = hoehe - 0.001 * riss
+        schmutz = srgb_zu_linear(np.array([70, 62, 54]) / 255.0)
+        m = (0.15 + 0.2 * rauschen(s, s, 3, 3, seed + 6, 3))[..., None]
+        rgb = rgb * (1 - m) + schmutz * m
+    rau = np.clip(0.92 + 0.05 * korn, 0, 1)
+    return np.clip(rgb, 0, 1), rau, hoehe
+
+
+def holz_atlas(groesse=1024, streifen=6, stirn=(8, 2), laenge_m=1.2, seed=1, frisch=1):
+    """Holz-Atlas (Layout siehe ``holz_layout``): die ersten ``streifen - frisch`` Streifen sind verwitterte Bretter
+    (jedes anders: Ringlage, Farbe, Äste, Risse), die letzten ``frisch`` Streifen helles frisch gebrochenes Holz (für
+    Ausbrüche), dazu Stirnholz-Kacheln. Rückgabe wie die übrigen Texturen plus ``layout``; ``kachel_m`` = Meter je
+    Bildbreite/-höhe (für die Normalen)."""
+    lay = holz_layout(streifen, stirn, laenge_m)
+    W = H = int(groesse)
+    zh = H // lay["zeilen"]
+    if zh * lay["zeilen"] != H or W % lay["spalten"]:
+        raise ValueError("holz_atlas: groesse muss durch Zeilen- und Spaltenzahl teilbar sein")
+    rgb = np.zeros((H, W, 3))
+    rau = np.zeros((H, W))
+    hoehe = np.zeros((H, W))
+    for k in range(int(streifen)):
+        art = "frisch" if k >= int(streifen) - int(frisch) else "grau"
+        c, r, hh = holz_streifen(W, zh, laenge_m, lay["breite_m"], seed=seed * 101 + k * 7, art=art)
+        rgb[k * zh:(k + 1) * zh], rau[k * zh:(k + 1) * zh], hoehe[k * zh:(k + 1) * zh] = c, r, hh
+    tw = W // lay["spalten"]
+    for i, (u0, v0, u1, v1) in enumerate(lay["stirn"]):
+        r0 = int(round((1.0 - v1) * H))
+        c0 = int(round(u0 * W))
+        c, r, hh = holz_stirn(tw, lay["stirn_m"], seed=seed * 211 + i * 13, art="grau")
+        rgb[r0:r0 + zh, c0:c0 + tw], rau[r0:r0 + zh, c0:c0 + tw], hoehe[r0:r0 + zh, c0:c0 + tw] = c, r, hh
+    return {"name": "holz", "rgb": rgb, "rauheit": rau, "metall": np.zeros((H, W)), "hoehe": hoehe,
+            "kachel_m": (laenge_m, laenge_m * H / W), "layout": lay}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Rost-Atlas: lackierter Stahl mit Rost aus Gründen (Schweißpunkte, Kanten, Bodennähe, Laufspuren)
+# ----------------------------------------------------------------------------------------------------------------------
+def _bilinear(feld, py, px):
+    """Feld an Bruchteil-Pixeln (py, px) abtasten (periodisch)."""
+    h, w = feld.shape
+    y0, x0 = np.floor(py).astype(int), np.floor(px).astype(int)
+    ty, tx = py - y0, px - x0
+    y0, x0 = y0 % h, x0 % w
+    y1, x1 = (y0 + 1) % h, (x0 + 1) % w
+    return (feld[y0, x0] * (1 - tx) + feld[y0, x1] * tx) * (1 - ty) + (feld[y1, x0] * (1 - tx) + feld[y1, x1] * tx) * ty
+
+
+def _organisch(h, w, fx, fy, seed, oktaven=5, verzug=0.6):
+    """Verzerrtes Mehrskalen-Rauschen (Domain-Warping): weiche, unregelmäßige Flecken ohne Raster- oder Blockform."""
+    basis = rauschen(h, w, fx, fy, seed, oktaven)
+    wx = (rauschen(h, w, max(1, fx // 2), max(1, fy // 2), seed + 1, 3) - 0.5) * verzug * w / max(fx, 1)
+    wy = (rauschen(h, w, max(1, fx // 2), max(1, fy // 2), seed + 2, 3) - 0.5) * verzug * h / max(fy, 1)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    return _bilinear(basis, yy + wy, xx + wx)
+
+
+def _abwaerts(quelle, laenge_px, seed):
+    """Laufspuren: Quelle nach unten (Bildzeile wächst) verschmieren, mit je Spalte schwankender Lauflänge und
+    feinen Rinnsalen (Spur wird schmaler und lückig)."""
+    h, w = quelle.shape
+    rng = np.random.default_rng(seed)
+    lg = laenge_px * (0.4 + 1.2 * _glatt_1d(w, max(4, w // 12), rng))
+    abfall = np.exp(-1.0 / np.maximum(lg, 1.0))
+    rinne = _glatt(0.35, 0.75, rauschen(h, w, max(2, w // 6), 3, seed + 1, 2))
+    out = np.zeros_like(quelle)
+    lauf = np.zeros(w)
+    for r in range(h):
+        lauf = np.maximum(quelle[r], lauf * abfall)
+        out[r] = lauf
+    return out * (0.35 + 0.65 * rinne)
+
+
+def rost_atlas(regionen, groesse=1024, seed=1, stahl_srgb=(120, 126, 130), dunkel_srgb=(59, 62, 67), staerke=1.0,
+               metall=(0.55, 0.45, 0.15), rauheit=(0.5, 0.7, 0.92)):
+    """Atlas für lackierten/verzinkten Stahl mit Rost (z. B. Gitterboxen, Geländer, Rahmen). Jede Region ist eine
+    planare Projektion einer Wand oder Deckfläche; Pixel kennen dadurch ihre Lage im Modell (Meter).
+
+    regionen: Liste von dicts mit
+      ``uv`` (u0, v0, u1, v1) Blender-UV, ``groesse_m`` (Breite a, Höhe b), ``schwerkraft`` (b ist die Höhe über dem
+      Boden: Rost unten stärker, Laufspuren nach unten), ``dunkel`` [(a0, b0, a1, b1)] dunkel lackierte Bereiche,
+      ``schweiss`` [(a, b)] Schweißpunkte (Rost sammelt sich dort, nicht an jedem), ``kanten`` [(a0, b0, a1, b1)]
+      Kanten/Stöße als Strecken (Rost am Stoß, abschnittsweise), ``scheuer`` [(a0, b0, a1, b1)] Flächen mit
+      Scheuerstellen (Stapeln: blankes Metall mit Rostkern, länglich), ``boden_b`` Höhe des Bodens (Standard 0),
+      ``grundrost`` 0..1 zusätzlicher Flächenrost (z. B. Unterseiten in Bodennähe).
+    Rost entsteht nur aus diesen Gründen plus wenigen weichen Flecken in Bodennähe; Ränder sind verzerrtes Rauschen
+    (organisch, keine Blöcke), Laufspuren laufen weich aus. Rückgabe wie die übrigen Texturen (``metall`` je Pixel)."""
+    W = H = int(groesse)
+    rng = np.random.default_rng(seed)
+    stahl = srgb_zu_linear(np.asarray(stahl_srgb, float) / 255.0)
+    dunkel_c = srgb_zu_linear(np.asarray(dunkel_srgb, float) / 255.0)
+    rost_d = srgb_zu_linear(np.array([62, 36, 24]) / 255.0)
+    rost_o = srgb_zu_linear(np.array([140, 72, 34]) / 255.0)
+    rost_l = srgb_zu_linear(np.array([118, 70, 42]) / 255.0)
+    blank = srgb_zu_linear(np.array([146, 148, 150]) / 255.0)
+    rgb = np.ones((H, W, 3)) * stahl
+    met = np.full((H, W), metall[0])
+    rau = np.full((H, W), rauheit[0])
+    hoehe = np.zeros((H, W))
+    for ri, reg in enumerate(regionen):
+        u0, v0, u1, v1 = reg["uv"]
+        c0, c1 = int(round(u0 * W)), int(round(u1 * W))
+        r0, r1 = int(round((1 - v1) * H)), int(round((1 - v0) * H))
+        w, h = max(1, c1 - c0), max(1, r1 - r0)
+        A, B = float(reg["groesse_m"][0]), float(reg["groesse_m"][1])
+        a = (np.arange(w) + 0.5) / w * A
+        b = (np.arange(h)[::-1] + 0.5) / h * B                 # Zeile 0 = oben
+        AA, BB = np.meshgrid(a, b)
+        sd = seed * 1009 + ri * 31
+        fx, fy = max(2, int(round(A / 0.12))), max(2, int(round(B / 0.12)))
+        org = _organisch(h, w, fx, fy, sd)
+        mittel = _organisch(h, w, fx * 3, fy * 3, sd + 5, 3)
+        fein = rauschen(h, w, max(4, int(A / 0.008)), max(4, int(B / 0.008)), sd + 7, 2)
+        # Lack: Grundton, dunkle Bereiche, leichte Wolken
+        dm = np.zeros((h, w))
+        for (a0, b0, a1, b1) in reg.get("dunkel", []):
+            dm = np.maximum(dm, ((AA >= a0) & (AA <= a1) & (BB >= b0) & (BB <= b1)).astype(float))
+        lack = stahl * (1 - dm[..., None]) + dunkel_c * dm[..., None]
+        lack = lack * (0.93 + 0.1 * mittel)[..., None] * (0.97 + 0.06 * fein)[..., None]
+        m_lack = metall[0] * (1 - dm) + metall[1] * dm
+        r_lack = rauheit[0] * (1 - dm) + rauheit[1] * dm
+        # Schweißpunkte: an jedem Punkt ein kleiner Hof; ob er rostet, entscheidet ein organisches Feld (Gruppen von
+        # Knoten rosten zusammen, unten häufiger) – keine gleichmäßigen Punktraster
+        schw = np.zeros((h, w))
+        px_m = w / A
+        for (sa, sb) in reg.get("schweiss", []):
+            rad = rng.uniform(0.005, 0.012) * (1.0 + 0.8 * rng.random() ** 3)
+            if rng.random() < 0.45:                              # nicht jeder Knoten rostet
+                continue
+            ci, cj = int((sa / A) * w), int((1 - sb / B) * h)
+            k = int(rad * 7 * px_m) + 2
+            ia, ib = max(0, ci - k), min(w, ci + k + 1)
+            ja, jb = max(0, cj - k), min(h, cj + k + 1)
+            if ia >= ib or ja >= jb:
+                continue
+            db = BB[ja:jb, ia:ib] - sb
+            db = np.where(db < 0, db * rng.uniform(0.3, 0.55), db * 1.3)   # Rost zieht am Draht nach unten
+            d = np.sqrt((AA[ja:jb, ia:ib] - sa) ** 2 + db ** 2)
+            d = d * (0.6 + 0.8 * fein[ja:jb, ia:ib])
+            schw[ja:jb, ia:ib] = np.maximum(schw[ja:jb, ia:ib], rng.uniform(0.6, 1.0) * np.exp(-(d / rad) ** 2))
+        gruppe = _glatt(0.42, 0.72, org)
+        quelle = schw * gruppe * 1.1
+        # Kanten/Stöße: abschnittsweise Rost, wo der Lack an der Kante bricht
+        for (a0, b0, a1, b1) in reg.get("kanten", []):
+            la, lb = a1 - a0, b1 - b0
+            ln = max(1e-6, (la * la + lb * lb) ** 0.5)
+            t = np.clip(((AA - a0) * la + (BB - b0) * lb) / (ln * ln), 0, 1)
+            d = np.sqrt((AA - (a0 + t * la)) ** 2 + (BB - (b0 + t * lb)) ** 2)
+            abschnitt = _glatt(0.5, 0.75, mittel) * (0.4 + 0.6 * gruppe)
+            quelle = np.maximum(quelle, np.exp(-(d / 0.008) ** 2) * abschnitt * 0.9)
+        rost = quelle * 0.9
+        if reg.get("schwerkraft"):
+            bb0 = float(reg.get("boden_b", 0.0))
+            unten = 1.0 - _glatt(0.10, 0.40, BB - bb0 + 0.14 * (org - 0.5))
+            rost = rost + 0.5 * unten * _glatt(0.4, 0.7, org) + 0.25 * unten * schw
+        # wenige weiche Flecken mit Grund-Wahrscheinlichkeit (Regen sammelt sich auf waagrechten Teilen)
+        rost = rost + 0.5 * _glatt(0.76, 0.9, org) * _glatt(0.45, 0.75, mittel)
+        rost = rost + float(reg.get("grundrost", 0.0)) * _glatt(0.3, 0.7, org)
+        rost = _glatt(0.34, 0.64, rost + 0.18 * (fein - 0.5) + 0.12 * (mittel - 0.5)) * staerke
+        rost = np.clip(rost, 0, 1)
+        lauf = np.zeros((h, w))
+        if reg.get("schwerkraft"):
+            lauf = _abwaerts(rost * _glatt(0.3, 0.7, rost), 0.2 * h / B, sd + 11)
+            lauf = np.clip(lauf * 0.9 - rost, 0, 1)
+        hof = np.clip(_glatt(0.1, 0.4, rost + 0.15 * (mittel - 0.5)) - rost, 0, 1)   # Lack unterwandert, bräunlich
+        mo = (mittel ** 1.6)[..., None]                       # überwiegend braun, Orange nur in frischen Kernen
+        farbe_rost = rost_d * (1 - mo) + rost_o * mo
+        farbe_rost = farbe_rost * (0.8 + 0.4 * fein)[..., None]
+        c = lack * (1 - 0.35 * hof[..., None]) + rost_l * 0.35 * hof[..., None]
+        c = c * (1 - 0.65 * lauf[..., None]) + rost_l * 0.65 * lauf[..., None]
+        m = m_lack * (1 - 0.5 * lauf) + metall[2] * 0.5 * lauf
+        r = r_lack * (1 - 0.6 * lauf) + rauheit[2] * 0.6 * lauf
+        # Scheuerstellen: blankes Metall, länglich, mit Rostkern
+        for (a0, b0, a1, b1) in reg.get("scheuer", []):
+            for _ in range(int(rng.integers(1, 3))):
+                lang = (a1 - a0) >= (b1 - b0)
+                ma, mb = rng.uniform(a0, a1), rng.uniform(b0, b1)
+                la_ = rng.uniform(0.04, 0.12)
+                q = (((AA - ma) / (la_ if lang else (b1 - b0) * 0.25)) ** 2 +
+                     ((BB - mb) / ((b1 - b0) * 0.25 if lang else la_)) ** 2)
+                q = q * (0.7 + 0.6 * mittel)
+                s_ = np.exp(-q * 2.5)
+                kern = _glatt(0.55, 0.85, s_ * (0.7 + 0.6 * fein))
+                bl = _glatt(0.25, 0.55, s_ * (0.6 + 0.8 * fein)) * 0.8
+                c = c * (1 - bl[..., None]) + blank * (0.85 + 0.3 * fein)[..., None] * bl[..., None]
+                m = m * (1 - bl) + 0.9 * bl
+                r = r * (1 - bl) + 0.35 * bl
+                rost = np.maximum(rost, kern * 0.8)
+        c = c * (1 - rost[..., None]) + farbe_rost * rost[..., None]
+        m = m * (1 - rost) + metall[2] * rost
+        r = r * (1 - rost) + rauheit[2] * rost
+        hz = 0.0003 * rost * (0.5 + fein) - 0.0002 * hof
+        rgb[r0:r0 + h, c0:c0 + w] = c
+        met[r0:r0 + h, c0:c0 + w] = m
+        rau[r0:r0 + h, c0:c0 + w] = r
+        hoehe[r0:r0 + h, c0:c0 + w] = hz
+    return {"name": "rost_atlas", "rgb": np.clip(rgb, 0, 1), "rauheit": np.clip(rau, 0, 1), "metall": np.clip(met, 0, 1),
+            "hoehe": hoehe, "kachel_m": (2.0, 2.0)}
 
 
 # ----------------------------------------------------------------------------------------------------------------------

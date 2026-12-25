@@ -79,7 +79,9 @@ def test_wohnhaus_masse_budget_knoten():
     assert [k.name for k, _ in b1.knoten()] == namen          # gleiche Knoten in beiden Stufen
     for name in ("Tuer_0_L", "Tuer_4_R"):                    # gleiche Drehpunkte in beiden Stufen
         assert knoten(b0, name).t == pytest.approx(knoten(b1, name).t)
-    assert {"Plaster", "Brick", "Concrete", "Wood", "Steel", "GlassDark"} <= set(m0["materialien"])
+    # Standard seit NB6: durchsichtige Scheiben (Platz Glass); die Fernstufe schließt Fenster weiter mit GlassDark
+    assert {"Plaster", "Brick", "Concrete", "Wood", "Steel", "Glass"} <= set(m0["materialien"])
+    assert "GlassDark" in m1["materialien"]
     entry = knoten(b0, "Entry")
     assert entry.t == pytest.approx([0.0, 0.0, -3.3])
 

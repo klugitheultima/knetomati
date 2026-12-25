@@ -229,6 +229,127 @@ def test_sackpalette_huelle_und_drei_plaetze():
     assert fern.dreiecke() <= 260
 
 
+def _holz_flaechen(bau, material="Wood"):
+    return [i for i, f in enumerate(bau.F) if f[1] == material]
+
+
+@pytest.mark.parametrize("fern", [False, True])
+def test_palette_holz_uv_atlas(fern):
+    """holz_uv: jede Holzfläche hat UVs im Atlas; Stirnholz liegt in den Stirn-Kacheln, Ausbrüche auf frischem Holz,
+    Bretter nutzen verschiedene Streifen. Geometrie wie ohne holz_uv (nur die Vertexfarbe ist neutraler)."""
+    import detail_texturen as dt
+    lay = dt.holz_layout()
+    bau, info, h = rechnen("palette", {"holz_uv": True, "fern": fern, "seed": 5})
+    holz = _holz_flaechen(bau)
+    assert holz and all(i in bau.UV and len(bau.UV[i]) == len(bau.F[i][0]) for i in holz)
+    assert all(0.0 <= c <= 1.0 for i in holz for uv in bau.UV[i] for c in uv)
+    stirn_v1 = max(v1 for _, _, _, v1 in lay["stirn"])
+    v_frisch = lay["streifen"][-1]
+
+    def normale(i):
+        return bk._norm(bk._newell([bau.P[k] for k in bau.F[i][0]]))
+    streifen = set()
+    for i in holz:
+        vs = [uv[1] for uv in bau.UV[i]]
+        if all(v <= stirn_v1 + 1e-9 for v in vs):
+            continue
+        assert all(v >= stirn_v1 - 1e-9 for v in vs)            # nie über die Grenze Streifen/Stirnholz
+        if not all(v_frisch[0] - 1e-9 <= v <= v_frisch[1] + 1e-9 for v in vs):
+            streifen.add(min(k for k, (a, b) in enumerate(lay["streifen"]) if a - 1e-9 <= min(vs) <= b + 1e-9))
+    assert len(streifen) >= 3                                     # Bretter verschieden
+    if not fern:
+        # Stirnseiten der Klötze (Normale ±Z) liegen in Stirn-Kacheln
+        klotz_stirn = [i for i in holz if abs(normale(i)[2]) > 0.99 and 0.03 < bau.P[bau.F[i][0][0]][1] < 0.1]
+        assert klotz_stirn and all(max(uv[1] for uv in bau.UV[i]) <= stirn_v1 + 1e-9 for i in klotz_stirn)
+        frisch = [i for i in holz if abs(normale(i)[0]) > 0.3 and abs(normale(i)[2]) > 0.3]
+        assert frisch and all(v_frisch[0] - 1e-9 <= uv[1] <= v_frisch[1] + 1e-9 for i in frisch for uv in bau.UV[i])
+    ohne = rechnen("palette", {"fern": fern, "seed": 5})[0]
+    if not fern:
+        assert ohne.P == bau.P and not ohne.UV
+    n = bs.bauen("palette", {"holz_uv": True, "fern": fern})[0]
+    assert n.dreiecke() <= (120 if fern else 480)
+    assert [round(v, 5) for v in grenzen(n)[1]] == [0.6, 0.144, 0.4]
+
+
+def test_gitterbox_rost_atlas_und_holzboden():
+    par = {"uv_atlas": True, "holzboden": True, "material_stahl": "S", "material_dunkel": "S", "material_rost": "S",
+           "material_holz": "H"}
+    bau, info, h = rechnen("gitterbox", par)
+    assert {f[1] for f in bau.F} == {"S", "H"}
+    assert all(i in bau.UV for i in range(len(bau.F)))
+    assert all(0.0 <= c <= 1.0 for uvs in bau.UV.values() for uv in uvs for c in uv)
+    regs = {r["name"]: r for r in info["atlas"]["regionen"]}
+    assert set(regs) == {"vorn", "hinten", "links", "rechts", "oben", "unten"}
+    # Regionen überlappen nicht
+    rs = list(regs.values())
+    for a in range(len(rs)):
+        for b in range(a + 1, len(rs)):
+            u0, v0, u1, v1 = rs[a]["uv"]
+            U0, V0, U1, V1 = rs[b]["uv"]
+            assert u1 <= U0 + 1e-9 or U1 <= u0 + 1e-9 or v1 <= V0 + 1e-9 or V1 <= v0 + 1e-9
+    # Drähte vorn liegen in der Region „vorn“, Schweißpunkte an den Kreuzungen vorhanden
+    u0, v0, u1, v1 = regs["vorn"]["uv"]
+    draht_vorn = [i for i, t in enumerate(bau.tags) if t == "draht" and bk._mitte([bau.P[k] for k in bau.F[i][0]])[2] < -0.35]
+    assert draht_vorn and all(u0 - 1e-9 <= uv[0] <= u1 + 1e-9 and v0 - 1e-9 <= uv[1] <= v1 + 1e-9
+                              for i in draht_vorn for uv in bau.UV[i])
+    assert len(regs["vorn"]["schweiss"]) > 200 and regs["vorn"]["schwerkraft"]
+    # keine eckigen Rostflächen mehr als Geometrie; Holzboden aus Brettern, frei vor den Drähten
+    assert "rost" not in bau.tags
+    boden = [i for i, t in enumerate(bau.tags) if t == "holzboden"]
+    pts = [bau.P[k] for i in boden for k in bau.F[i][0]]
+    assert len(boden) == 6 * 5
+    assert min(q[2] for q in pts) > -0.4 + 0.02 + 0.0055 / 2 and max(q[0] for q in pts) < 0.6 - 0.02 - 0.0055 / 2
+    netz = bs.bauen("gitterbox", par)[0]
+    assert netz.dreiecke() <= 1450 and [round(v, 5) for v in grenzen(netz)[1]] == [0.6, 0.98, 0.4]
+    fern = bs.bauen("gitterbox", dict(par, fern=True))[0]
+    assert fern.dreiecke() <= 220
+
+
+def test_sackpalette_luecken_oberer_sack_ueberbrueckt():
+    """luecken: der obere Sack ist geschlossen, liegt auf den Kuppen (Kontakt) und lässt über der Fuge einen Zwickel."""
+    p = bs.parameter_mit_standard("sackpalette", {"luecken": True, "holz_uv": True})
+    p["_oben"] = "+Y"
+    bau, info, h = bk.baue_sackpalette(p)
+    oben = [i for i, f in enumerate(bau.F) if f[1] == "Fabric" and bau.tags[i] == "sack"]
+    hp = p["palette"]["hoehe"]
+    # Kanten des oberen Sacks: geschlossen bis auf die doppelte Nahtspalte (Positionen gleich)
+    rnd = random.Random(0)
+    unten = [bk._Sack(s["x"], s["z"], s["laenge"], s["breite"], s["hoehe"], s["drehung"], "M", lambda x, z: hp, rnd)
+             for s in [{"x": -0.30, "z": -0.25, "laenge": 0.62, "breite": 0.50, "hoehe": 0.245, "drehung": 1.5},
+                       {"x": 0.31, "z": -0.245, "laenge": 0.62, "breite": 0.50, "hoehe": 0.24, "drehung": -1.0},
+                       {"x": -0.30, "z": 0.26, "laenge": 0.62, "breite": 0.50, "hoehe": 0.24, "drehung": -1.5},
+                       {"x": 0.30, "z": 0.255, "laenge": 0.62, "breite": 0.50, "hoehe": 0.245, "drehung": 2.0}]]
+    s_ = bk._Sack(0.02, 0.03, 0.62, 0.48, 0.25, 84.0, "M", None, random.Random(1))
+
+    def auflage(x, z):
+        return max([hp] + [o for o in (u.oben(x, z) for u in unten) if o is not None])
+    s_.unter = auflage
+    s_.brueckt = True
+    # Kontakt: irgendwo liegt die Unterseite auf (höchstens presse eingedrückt) …
+    abst = []
+    luecke = 0.0
+    for i in range(-9, 10):
+        for j in range(-9, 10):
+            u, v = i / 9 * 0.3, j / 9 * 0.23
+            x, z = s_.welt(u, v)
+            d = s_.unterseite(u, v) - auflage(x, z)
+            abst.append(d)
+            luecke = max(luecke, d)
+    assert min(abst) >= -s_.presse - 1e-6 and min(abst) < 0.002
+    # … und über der Fuge bleibt ein Zwickel zum Durchschauen
+    assert luecke > 0.05
+    # Rand und Unterseite treffen sich (Naht), Oberseite darüber
+    for s, t in ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.4)):
+        q = s_.punkt(s, t)
+        assert q[1] == pytest.approx(s_.unterseite(*s_.lokal(q[0], q[2])), abs=0.02)
+    assert s_.punkt(0.0, 0.0)[1] > s_.punkt_unten(0.0, 0.0)[1] + 0.1
+    n = bs.bauen("sackpalette", {"luecken": True, "holz_uv": True, "huelle": [-0.6033, 0.613, -0.482, 0.5201, 0.64],
+                                 "material_nagel": "Wood", "seed": 6})[0]
+    assert n.dreiecke() <= 1100
+    f = bs.bauen("sackpalette", {"luecken": True, "fern": True, "material_nagel": "Wood"})[0]
+    assert f.dreiecke() <= 260
+
+
 # ---------- GLB (Blender) ----------
 @mit_blender
 def test_kiste_glb_farben_normalen_materialien(tmp_path):

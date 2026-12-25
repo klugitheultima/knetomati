@@ -26,8 +26,24 @@ Plan (Meter, Grad; Dateiachsen: X quer, Y oben, Front −Z; Grundriss-Punkte sin
   rostiger Bleche)}. Knoten ``Roof``, unten geschlossen (Untersicht), Ortgang, Firstblech, Dachrinne.
 - ``decke`` (lichte Raumhöhe, geschlossene Decke; None = Dachunterseite), ``boden`` (Material), ``abnutzung``
   neu | gebraucht | alt, ``seed``, ``materialien`` {Platz: neuer Name}, ``eingang`` (Index der Tür für ``Entry``).
+- ``scheiben``: klar (Standard) | dunkel. klar = durchsichtige Scheiben: je Fenster ein Knoten ``Window_<nn>``
+  (Rahmen, Sprossen) mit Kind ``Glass`` (EINE dünne Scheibenfläche je Feld, Platz ``Glass``: alphaMode BLEND,
+  doubleSided, Alpha in der Mitte ≈ 0,27, Schmutz über COLOR_0 vorwiegend am Rand). Die Scheibe ist getrennt
+  schaltbar, der Rahmen bleibt stehen. ``gesprungen`` = durchsichtig mit hellen Sprunglinien. dunkel = alte Form
+  (GlassDark, zwei Flächen, alles in ``Body``). ``glas_bruch``: true = zusätzlich ``Window_<nn>/Glass_Broken``
+  (Randreste, versteckt über KHR_node_visibility visible=false) – Sicht und Beschuss regelt das Spiel.
+- ``innenwaende``: [{x: Wert} | {z: Wert} | {von, nach}, dicke?, name?, oberflaeche?, innen?] – Innenwände ohne eigene
+  Wandliste: {x: 0.5} ist eine Wand quer über den lichten Umriss bei x = 0,5 (Achse), {z: …} entsprechend. Türöffnungen
+  darin wie bei Außenwänden über ``oeffnungen`` (wand = Name, Standard ``Innen_<n>``; art tuer | durchgang).
+  Ohne ``raeume`` teilt der Baukasten den lichten Umriss an durchgehenden Innenwänden selbst in Räume.
+  Richtwert (mit der Spiel-Seite abgestimmt): ab etwa 60 m² begehbarer Fläche je Geschoss oder bei getrennten
+  Funktionen (z. B. Laden und Lager) Innenwände mit Türöffnungen vorsehen; darunter darf ein Haus ein Raum bleiben
+  (ohne Innenwand meldet ``bauen`` über 60 m² einen Hinweis).
+- ``einrichtung``: [{art: ofen, wand (Name/Index), abstand (Mitte ab ``von``), breite?}] – schlichter Küchenherd an
+  der Innenseite einer Wand, Ofenrohr hoch und in die Wand (Steel/SteelDark, im Body, ~150 Dreiecke, nur LOD0).
 
-Knoten: ``Body`` (Wände, Boden, Decke, Fenster, Läden, Zargen, Sockel, Fallrohre) mit Kindern ``Tuer_<n>`` /
+Knoten: ``Body`` (Wände, Boden, Decke, Fensterbänke, Läden, Zargen, Sockel, Fallrohre) mit Kindern
+``Window_<nn>`` (Rahmen) / ``Window_<nn>/Glass`` (Scheibe, bei ``scheiben: klar``), ``Tuer_<n>`` /
 ``Tor_<n>`` (Türblätter als eigene Knoten mit Drehpunkt am Scharnier und ``extras.knetomati.beweglich``),
 ``Rolltor_<n>`` (Panzer, Schiene), ``Roof`` und ``Entry`` (Marker an der Schwelle der Eingangstür).
 LOD1 entsteht aus demselben Plan: ohne Laibungen, Sprossen, Faschen und Dachprofil, Fenster als dunkle Fläche;
@@ -63,7 +79,7 @@ MATERIALIEN = {
     "SteelDark": ("#3b3e43", 0.7, 0.55),
     "Rust": ("#7a4127", 0.3, 0.85),
     "GlassDark": ("#1b2328", 0.1, 0.08),
-    "Glass": ("#9fc4d6", 0.1, 0.05),
+    "Glass": ("#a9bec4", 0.1, 0.05),   # leicht kühl getönt; Alpha über DURCHSICHTIG × COLOR_0
     "Fabric": ("#7d6a4a", 0.0, 0.95),
     "Rubber": ("#2a2a2a", 0.0, 0.9),
     "RoofTile": ("#8a3f2c", 0.0, 0.85),
@@ -84,6 +100,13 @@ ARTEN = ("fenster", "tuer", "tor", "rolltor", "schaufenster", "durchgang")
 GRUNDRISS_ART = {"fenster": "fenster", "schaufenster": "fenster", "tuer": "tuer", "tor": "tor", "rolltor": "tor",
                  "durchgang": "durchgang"}
 EGO_DURCHGANG = (1.4, 2.2)
+INNENWAND_AB_M2 = 60.0            # Richtwert: ab dieser begehbaren Fläche je Geschoss Innenwände vorsehen
+# Durchsichtige Plätze: Alpha-Faktor des Materials (alphaMode BLEND, doubleSided). Die Scheibe trägt dazu COLOR_0 mit
+# Alpha: Mitte GLAS_ALPHA["klar"] (× Faktor ≈ 0,27), Rand bis GLAS_ALPHA["rand_unten"] (Schmutz sammelt sich unten).
+DURCHSICHTIG = {"Glass": 0.65}
+GLAS_ALPHA = {"klar": 0.42, "rand_oben": 0.72, "rand_unten": 0.95, "sprung": 1.0}
+GLAS_RAND = 0.08                  # Breite des Schmutzrands je Scheibenfeld (m)
+GLAS_SCHMUTZ = (0.5, 0.45, 0.36)  # Farbe des Randschmutzes (COLOR_0, wirkt multiplikativ)
 
 STANDARD_PLAN = {
     "name": "Gebaeude",
@@ -108,6 +131,10 @@ STANDARD_PLAN = {
     "materialien": {},
     "schalter": True,               # Lichtschalter neben der Eingangstür (Augenhöhe-Detail)
     "fassade": None,                # Putz-Textur (fassade.py): None | True | {groesse, material, innen, decke, …}
+    "scheiben": "klar",             # klar (durchsichtig, Window_<nn>/Glass) | dunkel (GlassDark wie früher)
+    "glas_bruch": False,            # Window_<nn>/Glass_Broken (Randreste, versteckt) zusätzlich anlegen
+    "innenwaende": [],              # [{x|z|von+nach, dicke?, name?}] Innenwände ohne eigene Wandliste
+    "einrichtung": [],              # [{art: ofen, wand, abstand, breite?}] schlichte feste Einrichtung (Body)
 }
 STANDARD_FASSADE = {"groesse": 1024, "material": None, "innen": True, "decke": True, "boden": True,
                     "dichte_innen": 0.45,
@@ -157,6 +184,13 @@ def plan_vollstaendig(plan: dict | None) -> dict:
         namen = ["vorn", "rechts", "hinten", "links"]
         p["waende"] = [{"von": list(ecken[i]), "nach": list(ecken[(i + 1) % 4]), "dicke": d, "name": namen[i]}
                        for i in range(4)]
+    if p["scheiben"] not in ("klar", "dunkel"):
+        raise ValueError(f"scheiben muss klar|dunkel sein (ist {p['scheiben']!r})")
+    if p["innenwaende"]:
+        p["waende"] = list(p["waende"]) + _innenwaende_aus_kurzform(p)
+    for i, e in enumerate(p["einrichtung"]):
+        if set(e) - {"art", "wand", "abstand", "breite"} or e.get("art") not in ("ofen",) or "wand" not in e:
+            raise ValueError(f"einrichtung {i}: {{art: ofen, wand, abstand, breite?}} erwartet (ist {e!r})")
     waende = []
     for i, w in enumerate(p["waende"]):
         unbekannt = set(w) - WAND_SCHLUESSEL
@@ -189,6 +223,8 @@ def plan_vollstaendig(plan: dict | None) -> dict:
             raise ValueError(f"Öffnung {i}: art muss {'|'.join(ARTEN)} sein (ist {o.get('art')!r})")
         q = copy.deepcopy(STANDARD_OEFFNUNG[o["art"]])
         q.update(o)
+        if isinstance(q["wand"], str) and q["wand"] not in namen:
+            raise ValueError(f"Öffnung {i}: Wand {q['wand']!r} gibt es nicht ({', '.join(namen)})")
         q["wand"] = namen[q["wand"]] if isinstance(q["wand"], str) else int(q["wand"])
         if not 0 <= q["wand"] < len(waende):
             raise ValueError(f"Öffnung {i}: Wand {q['wand']} gibt es nicht")
@@ -199,6 +235,11 @@ def plan_vollstaendig(plan: dict | None) -> dict:
         q["index"] = i
         oe.append(q)
     p["oeffnungen"] = oe
+    for e in p["einrichtung"]:
+        if isinstance(e["wand"], str) and e["wand"] not in namen:
+            raise ValueError(f"einrichtung: Wand {e['wand']!r} gibt es nicht ({', '.join(namen)})")
+    p["einrichtung"] = [dict(e, wand=namen[e["wand"]] if isinstance(e["wand"], str) else int(e["wand"]))
+                        for e in p["einrichtung"]]
     if p["dach"] is not None:
         d = copy.deepcopy(STANDARD_DACH)
         d.update(p["dach"])
@@ -227,6 +268,98 @@ def plan_vollstaendig(plan: dict | None) -> dict:
         p["fassade"] = None
     p["_voll"] = True
     return p
+
+
+INNENWAND_SCHLUESSEL = {"x", "z", "von", "nach", "dicke", "name", "oberflaeche", "innen"}
+
+
+def _innenwaende_aus_kurzform(p) -> list[dict]:
+    """``innenwaende`` ({x: …} | {z: …} | {von, nach}) in Wandeinträge mit ``innenwand: true`` umsetzen. Eine Kurzform
+    {x: a} läuft über den ganzen Umriss: von der ersten bis zur letzten Außenwand-Achse, die die Linie x = a schneidet
+    (die Enden ragen dann wie jede Innenwand 2 cm in die Außenwand)."""
+    aussen = [w for w in p["waende"] if not w.get("innenwand")]
+    out = []
+    for i, iw in enumerate(p["innenwaende"]):
+        unbekannt = set(iw) - INNENWAND_SCHLUESSEL
+        if unbekannt:
+            raise ValueError(f"Innenwand {i}: unbekannter Parameter: {', '.join(sorted(unbekannt))}")
+        w = {k: v for k, v in iw.items() if k not in ("x", "z")}
+        w["innenwand"] = True
+        w.setdefault("name", f"Innen_{i + 1}")
+        w.setdefault("dicke", 0.12)
+        if "von" in iw or "nach" in iw:
+            if not ("von" in iw and "nach" in iw):
+                raise ValueError(f"Innenwand {i}: von und nach gehören zusammen")
+        elif ("x" in iw) == ("z" in iw):
+            raise ValueError(f"Innenwand {i}: genau eines von x, z oder von/nach angeben")
+        else:
+            k = 0 if "x" in iw else 1          # feste Koordinate (Index in [x, z])
+            wert = float(iw["x" if k == 0 else "z"])
+            treffer = []
+            for a in aussen:
+                A, B = np.asarray(a["von"], float), np.asarray(a["nach"], float)
+                if abs(B[k] - A[k]) < 1e-9:
+                    continue
+                f = (wert - A[k]) / (B[k] - A[k])
+                if -1e-9 <= f <= 1 + 1e-9:
+                    treffer.append(float(A[1 - k] + f * (B[1 - k] - A[1 - k])))
+            if len(treffer) < 2:
+                raise ValueError(f"Innenwand {i}: Linie {'xz'[k]} = {wert} schneidet den Umriss nicht")
+            lo, hi = min(treffer), max(treffer)
+            w["von"] = [wert, lo] if k == 0 else [lo, wert]
+            w["nach"] = [wert, hi] if k == 0 else [hi, wert]
+        out.append(w)
+    return out
+
+
+def _raeume_auto(p, R) -> tuple[list[dict], list[str]]:
+    """Räume aus dem lichten Umriss, an jeder durchgehenden Innenwand (beide Wandflächen) geteilt.
+    Rückgabe (raeume, hinweise). Innenwände, die einen Raum nicht ganz durchqueren, teilen ihn nicht (Hinweis)."""
+    um = _innenumriss(R)
+    if um is None:
+        return [], []
+    polys = [[(float(q[0]), float(q[1])) for q in um]]
+    hinweise = []
+    for r in R:
+        if not r.w["innenwand"]:
+            continue
+        neu = []
+        geteilt = False
+        for poly in polys:
+            P = np.asarray(poly)
+            rel = P - r.a
+            s_pts = rel @ r.u
+            t_pts = rel @ r.n
+            # Sehne der Wandlinie durch das Vieleck: s-Bereich der Schnittpunkte
+            ss = []
+            for i in range(len(P)):
+                ta, tb = t_pts[i], t_pts[(i + 1) % len(P)]
+                if (ta >= 0) != (tb >= 0) and abs(tb - ta) > 1e-12:
+                    f = ta / (ta - tb)
+                    ss.append(s_pts[i] + f * (s_pts[(i + 1) % len(P)] - s_pts[i]))
+            if len(ss) < 2:
+                neu.append(poly)
+                continue
+            if min(ss) < -r.d - 0.05 or max(ss) > r.L + r.d + 0.05:
+                neu.append(poly)            # Wand endet im Raum: nicht teilen
+                hinweise.append(f"Innenwand {r.w['name']}: teilt den Raum nicht ganz (Räume bitte angeben)")
+                continue
+            a, n, h = r.a, r.n, r.d / 2
+            links = _clip_halbebene(poly, lambda q: (q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1] - h)
+            rechts = _clip_halbebene(poly, lambda q: -((q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1]) - h)
+            for teil in (links, rechts):
+                if len(teil) >= 3 and abs(_flaeche2(teil)) > 0.25:
+                    neu.append(teil)
+            geteilt = True
+        polys = neu if geteilt or neu else polys
+    raeume = [{"name": f"Raum_{i + 1}", "polygon": [[round(x, 4), round(z, 4)] for x, z in poly], "begehbar": True}
+              for i, poly in enumerate(polys)]
+    return raeume, hinweise
+
+
+def _flaeche2(poly) -> float:
+    P = np.asarray(poly, float)
+    return 0.5 * float(np.dot(P[:, 0], np.roll(P[:, 1], -1)) - np.dot(P[:, 1], np.roll(P[:, 0], -1)))
 
 
 def _stufe(p) -> float:
@@ -268,12 +401,13 @@ class Netz:
 
     def _teil(self, mat):
         if mat not in self.teile:
-            self.teile[mat] = {"P": [], "N": [], "UV": [], "C": [], "I": [], "n": 0, "INSEL": []}
+            self.teile[mat] = {"P": [], "N": [], "UV": [], "C": [], "A": [], "I": [], "n": 0, "INSEL": []}
         return self.teile[mat]
 
-    def flaeche(self, pts, mat, hint=None, ton=None, uv=None, insel=None):
+    def flaeche(self, pts, mat, hint=None, ton=None, uv=None, insel=None, alpha=None, toene=None):
         """Ebenes, konvexes Vieleck (Fächer). ``hint``: gewünschte Normalenrichtung (dreht die Reihenfolge um).
-        ``uv``/``insel``: eigene Koordinaten je Punkt und Atlas-Insel (Putz-Textur, wird später umgerechnet)."""
+        ``uv``/``insel``: eigene Koordinaten je Punkt und Atlas-Insel (Putz-Textur, wird später umgerechnet).
+        ``alpha`` (Zahl oder je Punkt) und ``toene`` (Farbe je Punkt): COLOR_0 je Punkt (durchsichtige Scheiben)."""
         pts = np.asarray(pts, float)
         if len(pts) < 3:
             return
@@ -284,9 +418,14 @@ class Netz:
         n = n / ln
         if uv is not None:
             uv = np.asarray(uv, float)
+        al = np.broadcast_to(np.asarray(1.0 if alpha is None else alpha, float), (len(pts),)).copy()
+        tn = None if toene is None else np.asarray(toene, float).reshape(len(pts), 3)
         if hint is not None and np.dot(n, hint) < 0:
             pts = pts[::-1]
             n = -n
+            al = al[::-1]
+            if tn is not None:
+                tn = tn[::-1]
             if uv is not None:
                 uv = uv[::-1]
         t = self._teil(mat)
@@ -295,7 +434,9 @@ class Netz:
         t["N"].append(np.tile(n, (len(pts), 1)))
         t["UV"].append(_uv(pts, n) if uv is None else uv)
         t["INSEL"].append(insel)
-        t["C"].append(np.tile(np.asarray(ton if ton is not None else (1, 1, 1), float), (len(pts), 1)))
+        t["C"].append(tn if tn is not None else
+                      np.tile(np.asarray(ton if ton is not None else (1, 1, 1), float), (len(pts), 1)))
+        t["A"].append(al)
         t["I"].extend([(k, k + i, k + i + 1) for i in range(1, len(pts) - 1)])
         t["n"] = k + len(pts)
 
@@ -339,6 +480,7 @@ class Netz:
             z["N"] += t["N"]
             z["UV"] += t["UV"]
             z["C"] += t["C"]
+            z["A"] += t.get("A") or [np.ones(len(q)) for q in t["P"]]
             z["INSEL"] += t.get("INSEL", [None] * len(t["P"]))
             z["I"] += [(a + k, b + k, c + k) for a, b, c in t["I"]]
             z["n"] = k + t["n"]
@@ -350,8 +492,15 @@ class Netz:
             if not t["I"]:
                 continue
             out[mat] = {"P": np.concatenate(t["P"]), "N": np.concatenate(t["N"]), "UV": np.concatenate(t["UV"]),
-                        "C": np.concatenate(t["C"]), "I": np.asarray(t["I"], np.int64)}
+                        "C": np.concatenate(t["C"]), "A": np.concatenate(t["A"]),
+                        "I": np.asarray(t["I"], np.int64)}
         return out
+
+    def verschieben(self, d):
+        """Alle Punkte um −d verschieben (Netz in die Lage eines Kindknotens bei ``d`` bringen)."""
+        d = np.asarray(d, float)
+        for t in self.teile.values():
+            t["P"] = [q - d for q in t["P"]]
 
     def dreiecke(self):
         return sum(len(t["I"]) for t in self.teile.values())
@@ -577,8 +726,9 @@ class DachForm:
 # Bau: Knoten mit Netzen
 # ----------------------------------------------------------------------------------------------------------------------
 class Knoten:
-    def __init__(self, name, netz=None, t=(0, 0, 0), r=(0, 0, 0, 1), extras=None, kinder=None):
+    def __init__(self, name, netz=None, t=(0, 0, 0), r=(0, 0, 0, 1), extras=None, kinder=None, sichtbar=True):
         self.name, self.netz, self.t, self.r = name, netz, list(map(float, t)), list(map(float, r))
+        self.sichtbar = sichtbar          # False: KHR_node_visibility visible=false (getrennt schaltbar)
         self.extras = extras or {}
         self.kinder = kinder or []
 
@@ -644,6 +794,8 @@ class Bau:
         self.fallrohr_fuesse: list = []  # (x, z) Auslauf der Fallrohre
         self.fassade = None              # Putz-Textur: Inseln und Wanddaten (nur mit Plan-Schlüssel ``fassade``)
         self.texturen: dict = {}         # Materialname -> PNG (eingebettet beim Schreiben)
+        self.durchsichtig: dict = {}     # Materialname -> Alpha-Faktor (alphaMode BLEND, doubleSided)
+        self.scheiben: list = []         # durchsichtige Scheiben: {oeffnung, felder [(s0, s1, y0, y1)], t, wand}
 
     def knoten(self):
         for w in self.wurzeln:
@@ -1169,37 +1321,45 @@ def _ziegelfeld(netz, p, r, t, s0, s1, y0, y1, zufall, lod):
 # ----------------------------------------------------------------------------------------------------------------------
 # Fenster, Läden, Fensterbänke, Schaufenster, Markise
 # ----------------------------------------------------------------------------------------------------------------------
-def _fenster(bau, netz, p, r, l, lod, zufall):
+def _fenster(bau, netz, p, r, l, lod, zufall, fn=None, gn=None):
+    """Fenster in der Maueröffnung. ``fn``/``gn``: eigene Netze für Rahmen/Sprossen und Scheibe (``scheiben: klar``,
+    Knoten ``Window_<nn>`` und ``Window_<nn>/Glass``); ohne sie landet alles in ``netz`` (Body, alte Form)."""
     o = l["o"]
+    klar = gn is not None
+    rn = fn if fn is not None else netz
     s0, s1, y0, y1 = l["s0"], l["s1"], l["y0"], l["y1"]
     t_out, t_in = r.d / 2 + l["fasche"], -r.d / 2
     A = np.array([r.dir3(), [0, 1.0, 0], r.nrm(1)])
-    glas_mat = _mat(p, "GlassDark")
+    glas_mat = _mat(p, "Glass" if (klar and lod == 0) else "GlassDark")
+    if klar and lod == 0:
+        bau.durchsichtig[glas_mat] = DURCHSICHTIG["Glass"]
     schau = o["art"] == "schaufenster"
     rahmen_mat = _mat(p, o.get("rahmen") or "Wood")
     if lod == 1:
+        # Fernstufe: Öffnung beidseitig mit dunkler Fläche geschlossen (ohne Laibung); bei klar im Glass-Knoten
+        ziel = gn if (klar and o.get("glas") != "fehlt") else rn
         for t, sg in ((r.d / 2 + 0.006, 1), (-r.d / 2 - 0.006, -1)):
-            netz.flaeche([r.p(s0, y0, t), r.p(s1, y0, t), r.p(s1, y1, t), r.p(s0, y1, t)], glas_mat, r.nrm(sg))
+            ziel.flaeche([r.p(s0, y0, t), r.p(s1, y0, t), r.p(s1, y1, t), r.p(s0, y1, t)], glas_mat, r.nrm(sg))
     else:
         tf = r.d / 2 - (0.10 if not schau else 0.06)     # Rahmenebene (außen bündig mit tf)
         rt = 0.07
         rb = 0.06 if not schau else 0.05
         tm = tf - rt / 2
 
-        def kasten(a, b, c, d, t0, t1, mat, ohne=(), ton=None):
+        def kasten(a, b, c, d, t0, t1, mat, ohne=(), ton=None, ziel=None):
             m = r.p((a + b) / 2, (c + d) / 2, (t0 + t1) / 2)
-            netz.quader(m, A, [(b - a) / 2, (d - c) / 2, (t1 - t0) / 2], mat, ohne=ohne, ton=ton)
+            (ziel or netz).quader(m, A, [(b - a) / 2, (d - c) / 2, (t1 - t0) / 2], mat, ohne=ohne, ton=ton)
         # Blendrahmen
-        kasten(s0, s0 + rb, y0, y1, tf - rt, tf, rahmen_mat, ("-u",))
-        kasten(s1 - rb, s1, y0, y1, tf - rt, tf, rahmen_mat, ("+u",))
-        kasten(s0 + rb, s1 - rb, y1 - rb, y1, tf - rt, tf, rahmen_mat, ("+v",))
-        kasten(s0 + rb, s1 - rb, y0, y0 + rb, tf - rt, tf, rahmen_mat, ("-v",))
+        kasten(s0, s0 + rb, y0, y1, tf - rt, tf, rahmen_mat, ("-u",), ziel=rn)
+        kasten(s1 - rb, s1, y0, y1, tf - rt, tf, rahmen_mat, ("+u",), ziel=rn)
+        kasten(s0 + rb, s1 - rb, y1 - rb, y1, tf - rt, tf, rahmen_mat, ("+v",), ziel=rn)
+        kasten(s0 + rb, s1 - rb, y0, y0 + rb, tf - rt, tf, rahmen_mat, ("-v",), ziel=rn)
         # Sprossen
         nv, nh = (o.get("sprossen") or [0, 0]) + [0, 0][:max(0, 2 - len(o.get("sprossen") or []))]
         sb = 0.035
         for k in range(int(nv)):
             sx = s0 + rb + (s1 - s0 - 2 * rb) * (k + 1) / (nv + 1)
-            kasten(sx - sb / 2, sx + sb / 2, y0 + rb, y1 - rb, tm - 0.02, tm + 0.02, rahmen_mat, ("-v", "+v"))
+            kasten(sx - sb / 2, sx + sb / 2, y0 + rb, y1 - rb, tm - 0.02, tm + 0.02, rahmen_mat, ("-v", "+v"), ziel=rn)
         for k in range(int(nh)):
             sy = y0 + rb + (y1 - y0 - 2 * rb) * (k + 1) / (nh + 1)
             # zwischen den senkrechten Sprossen teilen (keine Durchdringung)
@@ -1207,9 +1367,20 @@ def _fenster(bau, netz, p, r, l, lod, zufall):
             for j in range(len(xs) - 1):
                 a = xs[j] + (sb / 2 if j > 0 else 0)
                 b = xs[j + 1] - (sb / 2 if j < len(xs) - 2 else 0)
-                kasten(a, b, sy - sb / 2, sy + sb / 2, tm - 0.02, tm + 0.02, rahmen_mat, ("-u", "+u"))
-        # Glas (zwei Seiten)
-        if o.get("glas") != "fehlt":
+                kasten(a, b, sy - sb / 2, sy + sb / 2, tm - 0.02, tm + 0.02, rahmen_mat, ("-u", "+u"), ziel=rn)
+        if o.get("glas") != "fehlt" and klar:
+            # EINE Scheibenfläche je Feld zwischen den Sprossen, durchsichtig mit Randschmutz
+            xs = [s0 + rb] + [s0 + rb + (s1 - s0 - 2 * rb) * (j + 1) / (nv + 1) for j in range(int(nv))] + [s1 - rb]
+            ys = [y0 + rb] + [y0 + rb + (y1 - y0 - 2 * rb) * (j + 1) / (nh + 1) for j in range(int(nh))] + [y1 - rb]
+            felder = [(xs[i] + (sb / 2 if i > 0 else 0), xs[i + 1] - (sb / 2 if i < len(xs) - 2 else 0),
+                       ys[j] + (sb / 2 if j > 0 else 0), ys[j + 1] - (sb / 2 if j < len(ys) - 2 else 0))
+                      for j in range(len(ys) - 1) for i in range(len(xs) - 1)]
+            sprung = int(zufall.u(0, len(felder))) if o.get("glas") == "gesprungen" else -1
+            for k, (a, b, c, d) in enumerate(felder):
+                _scheibe_klar(gn, r, a, b, c, d, tm, glas_mat, zufall, gesprungen=(k == sprung))
+            bau.scheiben.append({"oeffnung": o["index"], "felder": felder, "t": tm, "wand": r})
+        elif o.get("glas") != "fehlt":
+            # Glas (zwei Seiten, alte Form)
             _glas(netz, r, s0 + rb, s1 - rb, y0 + rb, y1 - rb, tm, glas_mat, o.get("glas") == "gesprungen", zufall)
         # Fensterbank außen (Beton bzw. Blech beim Schaufenster), innen (Holz)
         if o.get("fensterbank", True) and y0 > p["boden_y"] + 0.05:
@@ -1274,6 +1445,146 @@ def _glas(netz, r, s0, s1, y0, y1, t, mat, gesprungen, zufall):
         for k in range(3):        # Bruchkanten: Scherbe ist ein dünner geschlossener Körper
             q = [vorn[k], vorn[(k + 1) % 3], hinten[(k + 1) % 3], hinten[k]]
             netz.flaeche(q, mat, np.mean(q, 0) - mitte)
+
+
+def _glas_ton(f_rand, unten, zufall):
+    """COLOR_0 (Farbe, Alpha) einer Scheibenecke: f_rand 0 = Feldmitte, 1 = am Rahmen; unten sammelt sich mehr Schmutz."""
+    a_rand = GLAS_ALPHA["rand_unten"] if unten else GLAS_ALPHA["rand_oben"]
+    a_rand = min(1.0, a_rand * zufall.u(0.88, 1.05))
+    a = GLAS_ALPHA["klar"] + (a_rand - GLAS_ALPHA["klar"]) * f_rand
+    c = np.ones(3) + (np.asarray(GLAS_SCHMUTZ) - 1.0) * f_rand * (1.0 if unten else 0.7)
+    return c, a
+
+
+def _scheibe_klar(netz, r, s0, s1, y0, y1, t, mat, zufall, gesprungen=False):
+    """EINE dünne Scheibenfläche (Ebene t, Normale nach außen; Material doubleSided + BLEND). Rand als Ring mit
+    COLOR_0-Schmutz (unten stärker), Mitte klar. Gesprungen: Scherbenfächer um einen Bruchpunkt, jede Scherbe
+    durchsichtig, darüber helle Sprunglinien (2 mm vor der Scheibe)."""
+    hint = r.nrm(1)
+    rand = min(GLAS_RAND, 0.3 * (s1 - s0), 0.3 * (y1 - y0))
+    if not gesprungen:
+        aussen = [(s0, y0), (s1, y0), (s1, y1), (s0, y1)]
+        innen = [(s0 + rand, y0 + rand), (s1 - rand, y0 + rand), (s1 - rand, y1 - rand), (s0 + rand, y1 - rand)]
+        ta = [_glas_ton(1.0, q[1] < (y0 + y1) / 2, zufall) for q in aussen]
+        ti = [_glas_ton(0.0, False, zufall) for _ in innen]
+        for i in range(4):
+            j = (i + 1) % 4
+            pts = [aussen[i], aussen[j], innen[j], innen[i]]
+            tt = [ta[i], ta[j], ti[j], ti[i]]
+            netz.flaeche([r.p(q[0], q[1], t) for q in pts], mat, hint, toene=[x[0] for x in tt],
+                         alpha=[x[1] for x in tt])
+        netz.flaeche([r.p(q[0], q[1], t) for q in innen], mat, hint, toene=[x[0] for x in ti],
+                     alpha=[x[1] for x in ti])
+        return
+    cs, cy = s0 + (s1 - s0) * zufall.u(0.3, 0.7), y0 + (y1 - y0) * zufall.u(0.35, 0.7)
+    eck = [(s0, y0), (s1, y0), (s1, y1), (s0, y1)]
+    pkte = []
+    for i in range(4):
+        a, b = eck[i], eck[(i + 1) % 4]
+        for k in range(2):
+            f = (k + zufall.u(0.15, 0.85)) / 2 if k else 0.0
+            pkte.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+
+    def ton(q):
+        d = min(q[0] - s0, s1 - q[0], q[1] - y0, y1 - q[1])
+        return _glas_ton(float(np.clip(1.0 - d / max(rand, 1e-6), 0, 1)), q[1] < (y0 + y1) / 2, zufall)
+    tc = _glas_ton(0.0, False, zufall)
+    for i in range(len(pkte)):
+        a, b = pkte[i], pkte[(i + 1) % len(pkte)]
+        tq = [tc, ton(a), ton(b)]
+        netz.flaeche([r.p(cs, cy, t), r.p(a[0], a[1], t), r.p(b[0], b[1], t)], mat, hint,
+                     toene=[x[0] for x in tq], alpha=[x[1] for x in tq])
+    # Sprunglinien: schmale helle Streifen vom Bruchpunkt zu den Scherbenecken, dazu ein kurzer Ring
+    w, dt = 0.004, 0.002
+    hell = (0.95, 0.97, 0.98)
+    for a in pkte:
+        v = np.array([a[0] - cs, a[1] - cy])
+        lg = float(np.linalg.norm(v))
+        if lg < 1e-6:
+            continue
+        q = np.array([-v[1], v[0]]) / lg * w / 2
+        pts = [(cs + q[0], cy + q[1]), (a[0] + q[0], a[1] + q[1]), (a[0] - q[0], a[1] - q[1]), (cs - q[0], cy - q[1])]
+        netz.flaeche([r.p(x, y, t + dt) for x, y in pts], mat, hint, ton=hell, alpha=GLAS_ALPHA["sprung"])
+    rad = 0.35 * min(s1 - s0, y1 - y0)
+    for i in range(len(pkte)):
+        if i % 2:
+            continue
+        w0 = math.atan2(pkte[i][1] - cy, pkte[i][0] - cs)
+        w1 = math.atan2(pkte[(i + 1) % len(pkte)][1] - cy, pkte[(i + 1) % len(pkte)][0] - cs)
+        if w1 < w0:
+            w1 += 2 * math.pi
+        if w1 - w0 > math.pi:
+            continue
+        r0, r1 = rad * zufall.u(0.8, 1.1), rad * zufall.u(0.8, 1.1)
+        p0 = (cs + r0 * math.cos(w0), cy + r0 * math.sin(w0))
+        p1 = (cs + r1 * math.cos(w1), cy + r1 * math.sin(w1))
+        v = np.array([p1[0] - p0[0], p1[1] - p0[1]])
+        lg = float(np.linalg.norm(v))
+        if lg < 1e-6:
+            continue
+        q = np.array([-v[1], v[0]]) / lg * w / 2
+        pts = [(p0[0] + q[0], p0[1] + q[1]), (p1[0] + q[0], p1[1] + q[1]), (p1[0] - q[0], p1[1] - q[1]),
+               (p0[0] - q[0], p0[1] - q[1])]
+        netz.flaeche([r.p(x, y, t + dt) for x, y in pts], mat, hint, ton=hell, alpha=GLAS_ALPHA["sprung"])
+
+
+def _glas_bruch(netz, r, felder, t, mat, zufall):
+    """Randreste einer zerbrochenen Scheibe (für ``Glass_Broken``): je Feld an jeder Kante 2–3 spitze Scherben,
+    die im Rahmen stecken. Eine Fläche je Scherbe (doubleSided)."""
+    hint = r.nrm(1)
+    for (s0, s1, y0, y1) in felder:
+        eck = [(s0, y0), (s1, y0), (s1, y1), (s0, y1)]
+        for i in range(4):
+            a, b = np.array(eck[i]), np.array(eck[(i + 1) % 4])
+            lg = float(np.linalg.norm(b - a))
+            innen = np.array([(s0 + s1) / 2, (y0 + y1) / 2]) - (a + b) / 2
+            innen = innen / max(float(np.linalg.norm(innen)), 1e-9)
+            n = 2 if lg < 0.5 else 3
+            for k in range(n):
+                f0, f1 = k / n, (k + 1) / n
+                q0, q1 = a + (b - a) * f0, a + (b - a) * f1
+                spitze = a + (b - a) * zufall.u(f0 + 0.2 / n, f1 - 0.2 / n) + innen * zufall.u(0.04, 0.16) * min(
+                    1.0, lg)
+                pts = [q0, q1, spitze]
+                tq = [_glas_ton(1.0, q[1] < (y0 + y1) / 2, zufall) for q in pts[:2]] + [_glas_ton(0.4, False, zufall)]
+                netz.flaeche([r.p(x, y, t) for x, y in pts], mat, hint, toene=[x[0] for x in tq],
+                             alpha=[x[1] for x in tq])
+
+
+def _fenster_knoten(bau, body, p, r, l, lod, kinder, nr):
+    """Fenster als eigener Knoten ``Window_<nn>`` (Ursprung: Öffnungsmitte auf der Wandachse; Rahmen und Sprossen)
+    mit Kind ``Glass`` (Scheibe, getrennt schaltbar) und auf Wunsch ``Glass_Broken`` (Randreste, versteckt).
+    Fensterbänke und Läden bleiben im Body. Gibt die Knotenpfade zurück."""
+    o = l["o"]
+    fn, gn = Netz(), Netz()
+    n_vorher = len(bau.scheiben)
+    _fenster(bau, body, p, r, l, lod, _Zufall(p["seed"] * 101 + o["index"]), fn=fn, gn=gn)
+    mitte = r.p(float(o["abstand"]), (l["y0"] + l["y1"]) / 2, 0.0)
+    fn.verschieben(mitte)
+    gn.verschieben(mitte)
+    name = f"Window_{nr:02d}"
+    ex = {"baustein": "gebaeude", "teil": "fenster", "oeffnung": o["index"], "glas": o.get("glas", "heil"),
+          "breite": float(o["breite"]), "hoehe": float(o["hoehe"]), "bruestung": float(o["bruestung"])}
+    win = Knoten(name, fn if fn.dreiecke() else None, t=mitte.tolist(), extras={"knetomati": ex})
+    pfade = {"fenster": f"Body/{name}"}
+    if o.get("glas") != "fehlt":
+        bruch = bool(p["glas_bruch"])
+        win.kinder.append(Knoten("Glass", gn, extras={"knetomati": {
+            "baustein": "gebaeude", "teil": "scheibe", "schaltbar": True, "oeffnung": o["index"],
+            "bruch_knoten": "Glass_Broken" if bruch else None}}))
+        pfade["glas"] = f"Body/{name}/Glass"
+        if bruch:
+            bn = Netz()
+            if lod == 0 and len(bau.scheiben) > n_vorher:
+                sc = bau.scheiben[-1]
+                _glas_bruch(bn, r, sc["felder"], sc["t"], _mat(p, "Glass"), _Zufall(p["seed"] * 211 + o["index"]))
+                bn.verschieben(mitte)
+            win.kinder.append(Knoten("Glass_Broken", bn if bn.dreiecke() else None, sichtbar=False, extras={
+                "knetomati": {"baustein": "gebaeude", "teil": "scheibe_bruch", "oeffnung": o["index"],
+                              "ersetzt": "Glass"}}))
+            pfade["bruch"] = f"Body/{name}/Glass_Broken"
+    kinder.append(win)
+    return pfade
 
 
 def _laeden(netz, p, r, l, lod, zufall):
@@ -1516,6 +1827,33 @@ def _rolltor(bau, netz, p, r, l, lod, body_kinder, idx):
                                                "grenzen": [round(-h * offen, 3), round(h * (1 - offen), 3)]}
     body_kinder.append(gruppe)
     return f"Body/{gruppe.name}"
+
+
+def _ofen(netz, p, r, e):
+    """Schlichter Küchenherd an der Innenseite der Wand ``r`` (Mitte bei s = abstand), Front zum Raum. Korpus,
+    Herdplatte, Feuer- und Backofentür mit Griffleiste, Ofenrohr senkrecht hoch und waagerecht in die Wand."""
+    by = p["boden_y"]
+    b = float(e.get("breite", 0.75))
+    tief, h = 0.55, 0.78
+    s = float(e.get("abstand", r.L / 2))
+    t_hinten = -r.d / 2 - 0.05               # 5 cm Luft zur Wand
+    t_vorn = t_hinten - tief
+    A = np.array([r.dir3(), [0, 1.0, 0], r.nrm(1)])
+    dunkel, hell = _mat(p, "SteelDark"), _mat(p, "Steel")
+
+    def kasten(s0, s1, y0, y1, t0, t1, mat, ohne=()):
+        m = r.p((s0 + s1) / 2, (y0 + y1) / 2, (t0 + t1) / 2)
+        netz.quader(m, A, [(s1 - s0) / 2, (y1 - y0) / 2, abs(t1 - t0) / 2], mat, ohne=ohne)
+    kasten(s - b / 2, s + b / 2, by, by + h, t_vorn, t_hinten, dunkel, ("-v",))
+    kasten(s - b / 2 - 0.02, s + b / 2 + 0.02, by + h, by + h + 0.04, t_vorn - 0.02, t_hinten + 0.01, hell)
+    f = t_vorn - 0.012                       # Türen 12 mm vor der Front
+    kasten(s - b / 2 + 0.05, s - 0.02, by + 0.45, by + h - 0.06, f, t_vorn, dunkel, ("+w",))       # Feuertür
+    kasten(s + 0.02, s + b / 2 - 0.05, by + 0.1, by + h - 0.06, f, t_vorn, dunkel, ("+w",))        # Backofen
+    kasten(s - b / 2 + 0.03, s + b / 2 - 0.03, by + h - 0.045, by + h - 0.025, f - 0.02, t_vorn, hell, ("+w",))
+    # Ofenrohr: hinten aus der Platte hoch, auf 2,1 m waagerecht in die Wand (Kaminzug)
+    tr = t_hinten - 0.12
+    y_rohr = by + min(2.1, (float(p["decke"]) - 0.3) if p["decke"] is not None else 2.1)
+    _rohrzug(netz, [r.p(s, by + h + 0.04, tr), r.p(s, y_rohr, tr), r.p(s, y_rohr, -r.d / 2 + 0.08)], 0.065, 8, dunkel)
 
 
 def _schalter(netz, p, r, l):
@@ -2210,6 +2548,9 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
     body = Netz()
     kinder: list[Knoten] = []
     knoten_pfade = {}
+    fenster_pfade = {}
+    fenster_nr = {o["index"]: i + 1 for i, o in
+                  enumerate(o for o in p["oeffnungen"] if o["art"] in ("fenster", "schaufenster"))}
     alle_loecher = []
     for ri in range(len(R)):
         alle_loecher.append(_wand(bau, body, p, ri, R, dach, lod, _Zufall(p["seed"] * 31 + ri)))
@@ -2222,7 +2563,9 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
         r = R[ri]
         for l in loecher:
             o = l["o"]
-            if o["art"] in ("fenster", "schaufenster"):
+            if o["art"] in ("fenster", "schaufenster") and p["scheiben"] == "klar":
+                fenster_pfade[o["index"]] = _fenster_knoten(bau, body, p, r, l, lod, kinder, fenster_nr[o["index"]])
+            elif o["art"] in ("fenster", "schaufenster"):
                 _fenster(bau, body, p, r, l, lod, _Zufall(p["seed"] * 101 + o["index"]))
             elif o["art"] in ("tuer", "tor"):
                 knoten_pfade[o["index"]] = _tuer(bau, body, p, r, l, lod, kinder, o["index"])
@@ -2239,6 +2582,9 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
                     bau.schalter_lagen = [(float(q[0]), float(q[1]), float(q[2]), ri)]
             elif o["art"] == "durchgang" and o.get("markise"):
                 _markise(body, p, r, l, lod, zufall)
+    if lod == 0:
+        for e in p["einrichtung"]:
+            _ofen(body, p, R[e["wand"]], e)
     # Boden und Decke
     um = _innenumriss(R)
     if um is not None:
@@ -2296,7 +2642,13 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
     if bau.fassade is not None:
         _fassade_backen(bau, p, R, dach, body)
     _patina(bau, p["abnutzung"], p["seed"], hoehe=None)
-    bau.info = {"knoten_pfade": knoten_pfade, "dach_neigung_grad": round(math.degrees(dach.alpha), 2) if dach else None,
+    # Richtwert Innenwände: große Grundfläche ohne Innenwand melden
+    if um is not None and not any(w["innenwand"] for w in p["waende"]):
+        flaeche = abs(_flaeche2(um))
+        if flaeche > INNENWAND_AB_M2:
+            bau.hinweise.append(f"begehbare Fläche {flaeche:.0f} m² über {INNENWAND_AB_M2:.0f} m² ohne Innenwand "
+                                f"(Richtwert: Innenwände mit Türöffnungen vorsehen)")
+    bau.info = {"knoten_pfade": knoten_pfade, "fenster_pfade": fenster_pfade, "dach_neigung_grad": round(math.degrees(dach.alpha), 2) if dach else None,
                 "eingang": eingang, "abnutzung": p["abnutzung"], "lod": lod}
     bau.plan = p
     return bau
@@ -2305,8 +2657,11 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
 # ----------------------------------------------------------------------------------------------------------------------
 # Grundriss-Beilage aus demselben Plan
 # ----------------------------------------------------------------------------------------------------------------------
-def grundriss(plan: dict | None = None, knoten_pfade: dict | None = None) -> dict:
-    """``beilagen/grundriss.json`` (Format 1) aus dem Plan – über core.dienste.grundriss."""
+def grundriss(plan: dict | None = None, knoten_pfade: dict | None = None, fenster_pfade: dict | None = None) -> dict:
+    """``beilagen/grundriss.json`` (Format 1) aus dem Plan – über core.dienste.grundriss.
+    Fenster mit eigenem Knoten (``scheiben: klar``) bekommen Zusatzfelder ``knoten_fenster``, ``knoten_glas`` und ggf.
+    ``knoten_bruch`` (Knotenpfade relativ zur Wurzel; Brüstung, Breite, Höhe stehen im selben Eintrag). Bewusst nicht
+    ``knoten``: der steht im Format für bewegliche Öffnungen (mit Clip oder Gelenk)."""
     prog = os.path.abspath(os.path.join(HIER, "..", ".."))
     if prog not in sys.path:
         sys.path.insert(0, prog)
@@ -2314,6 +2669,8 @@ def grundriss(plan: dict | None = None, knoten_pfade: dict | None = None) -> dic
     p = plan_vollstaendig(plan)
     if knoten_pfade is None:
         knoten_pfade = bauen_knoten_pfade(p)
+    if fenster_pfade is None:
+        fenster_pfade = bauen_fenster_pfade(p)
     waende = [{"von": list(map(float, w["von"])), "nach": list(map(float, w["nach"])), "dicke": float(w["dicke"]),
                "name": w["name"]} for w in p["waende"]]
     oe = []
@@ -2326,14 +2683,34 @@ def grundriss(plan: dict | None = None, knoten_pfade: dict | None = None) -> dic
     hoehe = float(p["decke"]) if p["decke"] is not None else float(p["wand_hoehe"])
     raeume = p["raeume"]
     if raeume is None and any(w["innenwand"] for w in p["waende"]):
-        raeume = []
+        raeume, _ = _raeume_auto(p, _rahmen(p))
     if raeume is None:
         # lichter Umriss nur aus den Außenwänden (Gehrung wie im Modell)
         um = _innenumriss(_rahmen(p))
         raeume = [{"name": "Raum_1", "polygon": [[round(float(x), 4) for x in q] for q in um], "begehbar": True}] \
             if um else []
     g = gr.geschoss_aus_waenden(waende, oe, raeume, name="EG", boden_y=float(p["boden_y"]), hoehe=hoehe)
+    for o, e in zip(p["oeffnungen"], g["oeffnungen"]):
+        for k, v in (fenster_pfade.get(o["index"]) or {}).items():
+            e[f"knoten_{k}"] = v
     return gr.grundriss_aus_waenden(None, geschosse=[g], dach_knoten="Roof")
+
+
+def bauen_fenster_pfade(p):
+    """Knotenpfade der Fenster (wie ``_fenster_knoten``) ohne zu bauen."""
+    if p["scheiben"] != "klar":
+        return {}
+    out = {}
+    fenster = [o for o in p["oeffnungen"] if o["art"] in ("fenster", "schaufenster")]
+    for i, o in enumerate(fenster):
+        name = f"Body/Window_{i + 1:02d}"
+        e = {"fenster": name}
+        if o.get("glas") != "fehlt":
+            e["glas"] = f"{name}/Glass"
+            if p["glas_bruch"]:
+                e["bruch"] = f"{name}/Glass_Broken"
+        out[o["index"]] = e
+    return out
 
 
 def bauen_knoten_pfade(p):
@@ -2392,6 +2769,8 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
     werte = dict(MATERIALIEN, **(material_werte or {}))
     images, textures, samplers = [], [], []
     pt = getattr(bau, "patina", None)
+    durchsichtig = dict(getattr(bau, "durchsichtig", {}) or {})
+    benutzt = []
 
     def material(name):
         if name not in mat_index:
@@ -2412,6 +2791,12 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
                 m["extras"]["knetomati"]["patina"] = pt.beschreibung(name)
             if name in ("Fabric",):
                 m["doubleSided"] = True
+            if name in durchsichtig:
+                # EINE dünne Scheibenfläche: BLEND + doubleSided, Alpha = Faktor × COLOR_0.a (kein MASK, kein Shader)
+                m["alphaMode"] = "BLEND"
+                m["doubleSided"] = True
+                m["pbrMetallicRoughness"]["baseColorFactor"][3] = float(durchsichtig[name])
+                m["extras"]["knetomati"]["durchsichtig"] = True
             mat_index[name] = len(materialien)
             materialien.append(m)
         return mat_index[name]
@@ -2428,6 +2813,10 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
             n["rotation"] = [float(x) for x in k.r]
         if k.extras:
             n["extras"] = k.extras
+        if not getattr(k, "sichtbar", True):
+            n["extensions"] = {"KHR_node_visibility": {"visible": False}}
+            if "KHR_node_visibility" not in benutzt:
+                benutzt.append("KHR_node_visibility")
         if pt is not None and k.netz is not None and k.netz.dreiecke():
             # Patina nur einmal: patina.glb verweigert einen zweiten Lauf auf diese Knoten
             n.setdefault("extras", {}).setdefault("knetomati", {})["patina"] = pt.beschreibung()
@@ -2436,7 +2825,7 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
             for mat, d in sorted(k.netz.daten().items()):
                 attr = {"POSITION": acc(d["P"], "VEC3", minmax=True), "NORMAL": acc(d["N"], "VEC3"),
                         "TEXCOORD_0": acc(d["UV"], "VEC2"),
-                        "COLOR_0": acc(np.c_[np.clip(d["C"], 0, 1), np.ones(len(d["C"]))], "VEC4")}
+                        "COLOR_0": acc(np.c_[np.clip(d["C"], 0, 1), np.clip(d["A"], 0, 1)], "VEC4")}
                 prims.append({"attributes": attr, "indices": acc(d["I"].reshape(-1), "SCALAR", ziel=34963),
                               "material": material(mat), "mode": 4})
             meshes.append({"name": k.name, "primitives": prims})
@@ -2450,6 +2839,8 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
             "scene": 0, "scenes": [{"nodes": wurzeln}], "nodes": nodes, "meshes": meshes, "materials": materialien}
     if images:
         gltf["images"], gltf["textures"], gltf["samplers"] = images, textures, samplers
+    if benutzt:
+        gltf["extensionsUsed"] = benutzt
     if asset_extras:
         gltf["asset"]["extras"] = asset_extras
     gltf["bufferViews"] = views
@@ -2473,28 +2864,50 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
 def messen(bau: Bau) -> dict:
     """Hülle, Dreiecke je Knoten, Materialplätze (ohne Blender)."""
     pts, je_knoten, mats = [], {}, set()
+    verborgen = 0
+    unsichtbar = _verborgene(bau)
     for k, M in bau.knoten():
         if k.netz is None:
             continue
         n = k.netz.dreiecke()
         if not n:
             continue
-        je_knoten[k.name] = n
+        if id(k) in unsichtbar:          # Budget gilt je sichtbarem Zustand
+            verborgen += n
+            continue
+        je_knoten[k.name] = je_knoten.get(k.name, 0) + n
         for mat, d in k.netz.daten().items():
             mats.add(mat)
             pts.append(d["P"] @ M[:3, :3].T + M[:3, 3])
     P = np.concatenate(pts)
     mn, mx = P.min(0), P.max(0)
     return {"dreiecke": int(sum(je_knoten.values())), "dreiecke_je_knoten": je_knoten,
+            "dreiecke_verborgen": int(verborgen),
             "masse_m": [round(float(x), 4) for x in mx - mn], "bbox_min": [round(float(x), 4) for x in mn],
             "bbox_max": [round(float(x), 4) for x in mx], "materialien": sorted(mats)}
 
 
+def _verborgene(bau: Bau) -> set:
+    """ids der Knoten, die im Grundzustand nicht zu sehen sind (``sichtbar=False`` samt Unterbaum)."""
+    out = set()
+
+    def gehe(k, aus):
+        aus = aus or not getattr(k, "sichtbar", True)
+        if aus:
+            out.add(id(k))
+        for c in k.kinder:
+            gehe(c, aus)
+    for w in bau.wurzeln:
+        gehe(w, False)
+    return out
+
+
 def _dreiecke_welt(bau: Bau):
-    """Alle Dreiecke in Weltlage mit Material und Knotenname (für Proben)."""
+    """Alle sichtbaren Dreiecke in Weltlage mit Material und Knotenname (für Proben)."""
     tris, mats, knoten = [], [], []
+    unsichtbar = _verborgene(bau)
     for k, M in bau.knoten():
-        if k.netz is None:
+        if k.netz is None or id(k) in unsichtbar:
             continue
         for mat, d in k.netz.daten().items():
             W = d["P"] @ M[:3, :3].T + M[:3, 3]
@@ -2530,10 +2943,12 @@ def _erster_treffer(orig, richt, tris, block=256):
     return idx, dist
 
 
-def rueckseiten_probe(bau: Bau, augen, strahlen_je_auge: int = 4000, seed: int = 0, zweiseitig=("Fabric",)) -> dict:
+def rueckseiten_probe(bau: Bau, augen, strahlen_je_auge: int = 4000, seed: int = 0, zweiseitig=None) -> dict:
     """Rückseiten-Probe ohne Blender: von jedem Augpunkt Strahlen in alle Richtungen; trifft ein Strahl zuerst die
     Rückseite eines Dreiecks (Normale zeigt vom Auge weg), ist dort eine offene Rückseite sichtbar.
     Rückgabe {strahlen, treffer, rueckseiten, stellen: [{auge, punkt, material, knoten}]}."""
+    if zweiseitig is None:            # doubleSided-Plätze: Fabric und die durchsichtigen Scheiben
+        zweiseitig = ("Fabric",) + tuple(getattr(bau, "durchsichtig", {}) or {})
     tris, mats, knoten = _dreiecke_welt(bau)
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
@@ -2563,7 +2978,7 @@ def liefern(plan: dict | None, ordner, name: str | None = None, budget=None, log
     p = plan_vollstaendig(plan)
     os.makedirs(ordner, exist_ok=True)
     info = {"name": name or p["name"], "stufen": {}, "hinweise": []}
-    pfade = None
+    pfade = fpfade = None
     for lod, datei in ((0, "modell.glb"), (1, "modell_lod1.glb")):
         bau = bauen(p, lod)
         m = messen(bau)
@@ -2576,6 +2991,7 @@ def liefern(plan: dict | None, ordner, name: str | None = None, budget=None, log
         info["stufen"][lod] = m
         info["hinweise"] += [h for h in bau.hinweise if h not in info["hinweise"]]
         pfade = pfade or bau.info["knoten_pfade"]
+        fpfade = bau.info["fenster_pfade"] if lod == 0 else fpfade
         info["dach_neigung_grad"] = bau.info["dach_neigung_grad"]
         if bau.fassade is not None and lod == 0:
             fa = bau.fassade
@@ -2583,7 +2999,7 @@ def liefern(plan: dict | None, ordner, name: str | None = None, budget=None, log
                                "texel_m": round(fa["texel_m"], 5), "inseln": len(fa["inseln"]),
                                "ziegelfelder": sum(1 for k in fa["inseln"] if k[0] == "feld")}
         log(f"LOD{lod}: {m['dreiecke']} Dreiecke, Maße {m['masse_m']}")
-    gr = grundriss(p, pfade)
+    gr = grundriss(p, pfade, fpfade)
     os.makedirs(os.path.join(ordner, "beilagen"), exist_ok=True)
     with open(os.path.join(ordner, "beilagen", "grundriss.json"), "w", encoding="utf-8") as f:
         json.dump(gr, f, ensure_ascii=False, indent=1)

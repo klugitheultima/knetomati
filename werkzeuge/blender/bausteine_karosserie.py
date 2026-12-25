@@ -29,6 +29,15 @@ geschlossenes Netz mit gerundeter Front- und Heckfläche (Gitter, leicht gewölb
 - **Dach:** ``querschnitt.dach_woelbung`` wölbt Dach und Scheiben quer; ``raster.dach_toleranz`` setzt in der Kabine
   zusätzliche Stationen, bis die Dachlinie (A-/C-Säule) ohne sichtbaren Knick verläuft.
 
+**Kabine mit Säulen** (``kabine.art`` = "saeulen", für neue Wracks empfohlen): Die Hülle endet zwischen den
+Scheibenunterkanten an der Gürtellinie; darauf sitzen Rahmen (A-Säule → Dachrahmen → Heckscheibenrahmen), B- und
+C-Säule und das Dach, gebaut auf der stetigen ``Kabinenflaeche``. Dazwischen je Scheibe **eine** dünne Fläche
+(``scheiben.transparent``: alphaMode BLEND, doppelseitig, Alpha in der Textur, Schmutz am Rand), dahinter eine
+geschlossene Innenschale (Türverkleidung, Fensterdichtung, Boden, Stirn-/Rückwand, Himmel, Hutablage).
+**Scheinwerfer mit Reflektor** (``scheinwerfer.art`` = "reflektor"): Chromschale (Platz ``<name>_Leuchten``),
+gewölbte Streuscheibe mit Riffelung (``<name>_Streuscheibe``, BLEND), leere Fassung mit Resten und Scherben,
+Rückleuchten und Blinker mit Struktur. Der gemeinsame Platz ``Glass`` ist BLEND (Alpha 0,65).
+
 **Fahrwerk:** ``rad`` (mit Nabenträger) und ``achse`` aus ``bausteine_fahrzeug.py``; die Lagerleisten der Achse
 sitzen an der Radhaus-Innenwand und auf einem Längsträger (Rahmen) – Nabe → Achse → Rahmen sichtbar verbunden. Ein
 platter Reifen entsteht mit ``schaden.stauchen`` (Rechenkern ``_schaden_rechnen.stauchen``) im Band unter der Felge;
@@ -74,7 +83,7 @@ MATERIALIEN = {
     "SteelDark": ("#3b3e43", 0.7, 0.55),
     "Rust": ("#7a4127", 0.3, 0.85),
     "GlassDark": ("#1b2328", 0.1, 0.08),
-    "Glass": ("#9fc4d6", 0.1, 0.05),
+    "Glass": ("#a9bec4", 0.1, 0.05),     # gemeinsamer Platz, gleich wie im Gebäude-Baukasten (BLEND, Alpha 0,65)
     "Rubber": ("#2a2a2a", 0.0, 0.9),
     "Fabric": ("#7d6a4a", 0.0, 0.95),
 }
@@ -125,7 +134,10 @@ STANDARD_PLAN = {
     "haube": {"kante": None, "seite": 0.35, "stirn": 0.05},
     "kofferraum": {"kante": None, "seite": 0.35, "stirn": 0.05, "herab": None},
     "fugen": {"art": "flach", "breite": 0.007},   # flach = Streifen auf der Hülle (2 Dreiecke je Abschnitt) | leiste
-    "scheinwerfer": {"spalten": [0.52, 0.90], "fehlt": "links", "tiefe": 0.09},
+    # art „einfach“ = Topf mit flacher Streuscheibe (Glass); „reflektor“ = verchromte Reflektorschale (eigener Platz
+    # ``<name>_Leuchten`` mit Atlas), gewölbte Streuscheibe mit Riffelung (``<name>_Streuscheibe``, alphaMode BLEND),
+    # Blinker (Glass) und strukturierte Rückleuchten; die fehlende Lampe bleibt eine leere Fassung mit Reflektorresten
+    "scheinwerfer": {"spalten": [0.52, 0.90], "fehlt": "links", "tiefe": 0.09, "art": "einfach", "textur": 256},
     "ruecklichter": {"breite": 0.24, "hoehe": 0.09, "x": 0.62, "y": None},
     "stossstangen": {"hoehe": 0.075, "tiefe": 0.04, "seitlich": 0.16, "y": None},   # None/False = keine
     "grill": True,
@@ -150,7 +162,16 @@ STANDARD_PLAN = {
     "patina": {"stufe": "alt", "lack": "#6d8791", "ausbleichen": 0.55, "seed": 3, "rost": 1.0, "unterboden": 1.0},
     "textur": {"groesse": 1024, "material": None},   # None = "<name>_Lack"
     # Staub auf den Scheiben: eigene Scheibentextur (Atlas, je Scheibe ein Feld); staub 0 = GlassDark ohne Textur
-    "scheiben": {"staub": 0.6, "groesse": 512, "material": None, "farbe": "#8c8270"},   # None = "<name>_Scheibe"
+    # transparent: Scheibentextur mit Alpha (alphaMode BLEND, doppelseitig, eine Fläche je Scheibe); alpha = [klar,
+    # verschmutzt] – durch saubere Stellen sieht man klar, Staub sitzt vor allem am Rand und unten
+    "scheiben": {"staub": 0.6, "groesse": 512, "material": None, "farbe": "#8c8270",   # None = "<name>_Scheibe"
+                 "transparent": False, "alpha": [0.26, 0.88], "ton": "#33403f"},
+    # Kabine: „huelle“ = Fenster als Öffnungen in der Hülle (alt); „saeulen“ = Dachrahmen auf freistehenden A-, B- und
+    # C-Säulen, dazwischen gewölbte Einzelscheiben mit Dichtung (Gummi), Innenraum mit Türverkleidung, Himmel,
+    # Stirn- und Rückwand. Säulen: [z am Fuß (Gürtellinie), z am Kopf (Dachrahmen)]; a_saeule/b_saeule = Mitte,
+    # c_saeule = Vorderkante (Hinterkante = Heckscheibe). None = aus fenster/tueren. breite = [A, B] in m.
+    "kabine": {"art": "huelle", "a_saeule": None, "b_saeule": None, "c_saeule": None, "breite": [0.075, 0.085],
+               "tiefe": 0.045, "dichtung": 0.014, "glas_einzug": 0.01, "ueberlapp": 0.025, "holm": 0.86},
     "seed": 3,
 }
 
@@ -161,6 +182,7 @@ PROFIL_LOD1 = ["boden", "innen_u", "innen_o", "lippe", "schulter_u", "kabine", "
 KABINE = {"kabine": (1.0, 0.0), "fenster_u": (None, 0.08), "fenster_m": (None, 0.5), "fenster_o": (None, 0.86),
           "holm": (0.93, 0.965), "dach": (0.5, 0.996), "mitte": (0.0, 1.0)}
 GLAS_STAERKE = (0.28, 0.46)
+GLASS_ALPHA = 0.65                   # gemeinsamer Platz Glass: alphaMode BLEND, Faktor-Alpha (wie bausteine_gebaeude)
 STOSS_EINGESTECKT = 0.015            # so tief steckt die Stoßstange in der Hülle
 STIRN_WOELBUNG = 0.035               # so weit wölben sich Front- und Heckfläche vor (LOD0)          # Lage der Scheibenflächen zwischen Hülle (0) und Verkleidung (1)
 
@@ -205,6 +227,20 @@ def plan_vollstaendig(plan=None) -> dict:
         raise PlanFehler("fugen.art: flach | leiste")
     if not 16 <= int(p["scheiben"]["groesse"]) <= 1024:
         raise PlanFehler("scheiben.groesse: 16 … 1024")
+    kb = p["kabine"]
+    if kb["art"] not in ("huelle", "saeulen"):
+        raise PlanFehler("kabine.art: huelle | saeulen")
+    if kb["art"] == "saeulen" and (len(p["fenster"]["seiten"]) != 2 or len(p["tueren"]["kanten"]) != 2):
+        raise PlanFehler("kabine.art saeulen: genau zwei Seitenscheiben und zwei Türen je Seite")
+    if not 0.5 <= float(kb["holm"]) <= 0.94:
+        raise PlanFehler("kabine.holm: 0,5 … 0,94")
+    sw = p["scheinwerfer"]
+    if sw["art"] not in ("einfach", "reflektor"):
+        raise PlanFehler("scheinwerfer.art: einfach | reflektor")
+    if not 16 <= int(sw["textur"]) <= 1024:
+        raise PlanFehler("scheinwerfer.textur: 16 … 1024")
+    if p["scheiben"]["transparent"] and float(p["scheiben"]["staub"]) <= 0:
+        raise PlanFehler("scheiben.transparent braucht scheiben.staub > 0 (Textur mit Alpha)")
     return p
 
 
@@ -512,14 +548,13 @@ class Huelle:
                 y = max(y, yc + b * math.sqrt(max(1 - (d / a) ** 2, 0.0)))
         return y
 
-    def halbprofil(self, z):
-        """Halber Querschnitt (M × 2: x, y) von der Bodenmitte bis zur Dachmitte."""
+    def _basis(self, z):
+        """Grundgrößen des Querschnitts bei z (für ``halbprofil`` und ``kabinen_xy``)."""
         q = self.q
         yu, yg = float(self.f_unten(z)), float(self.f_guertel(z))
         b = float(self.f_breite(z))
         h = float(self.kabinen_hoehe(z))
         yn = self.radlauf_y(z)
-        xi = min(self.x_innen, 0.8 * b)
         ru = min(float(q["unten_radius"]), 0.35 * (yg - yu))
         rt = min(float(q["schulter_hoehe"]), 0.42 * (yg - yu))
         ysh = yg - rt
@@ -539,6 +574,24 @@ class Huelle:
             return ysh + rt * max(1 - (min(abs(x) / bt, 1.0)) ** n_o, 0.0) ** (1 / n_o)
 
         bk = min(b - self.schulter, bt - 0.02)
+        return {"yu": yu, "yg": yg, "b": b, "h": h, "yn": yn, "ysh": ysh, "x_seite": x_seite, "bt": bt, "deck": deck,
+                "bk": bk}
+
+    def kabinen_xy(self, z, xf, yf):
+        """Punkt (x, y) der Kabinenfläche bei z: ``xf`` = Anteil der Kabinenbreite, ``yf`` = Anteil der Kabinenhöhe
+        (wie die Tabelle ``KABINE``, mit Dachwölbung)."""
+        B = self._basis(z)
+        x = B["bk"] * xf
+        h = B["h"]
+        return x, B["deck"](x) + h * yf + self.woelbung_dach * (1 - xf * xf) * min(h / self.h_max, 1.0)
+
+    def halbprofil(self, z):
+        """Halber Querschnitt (M × 2: x, y) von der Bodenmitte bis zur Dachmitte."""
+        q = self.q
+        B = self._basis(z)
+        yu, b, h, yn, ysh = B["yu"], B["b"], B["h"], B["yn"], B["ysh"]
+        x_seite, bt, deck, bk = B["x_seite"], B["bt"], B["deck"], B["bk"]
+        xi = min(self.x_innen, 0.8 * b)
         e = float(q["einzug"])
         pts = {"boden": (0.0, yu), "innen_u": (xi, yu), "innen_o": (xi, yn)}
         xl = x_seite(yn)
@@ -589,7 +642,11 @@ class Huelle:
                 merk.append(za + self.radlauf_a * math.sin(t))
         fe = self.p["fenster"]
         merk += [self.dach_von, self.dach_bis]
-        if self.lod == 0:
+        saeulen = self.lod == 0 and self.p["kabine"]["art"] == "saeulen"
+        if saeulen:
+            # Säulen-Kabine: die Hülle endet oben an der Gürtellinie; Stationen nur an den Scheibenunterkanten
+            merk += [fe["frontscheibe"][0], fe["heckscheibe"][1]]
+        elif self.lod == 0:
             merk += list(fe["frontscheibe"]) + list(fe["heckscheibe"])
             for a, b in fe["seiten"]:
                 merk += [a, b]
@@ -610,7 +667,7 @@ class Huelle:
                 out.append(out[-1] + (z - out[-1]) / (n - k + 1))
             out.append(z)
         tol = rs.get("dach_toleranz")
-        if self.lod == 0 and tol:
+        if self.lod == 0 and tol and not saeulen:
             out = self._dach_verfeinern(out, float(tol))
         return out
 
@@ -695,6 +752,9 @@ class Bau:
         self.scheiben_felder = []   # je Scheibe ein Atlasfeld {name, breite, hoehe, schraeg}
         self.scheiben_textur = None  # (Farbe-PNG, Rauheit-PNG) nach ``scheiben_backen``
         self.patina = None
+        self.kabine = None          # Kabinenflaeche (kabine.art „saeulen“)
+        self.kabine_stirn = None    # (z Stirnwand, z Rückwand) der Innenschale
+        self.leuchten_textur = None  # {platz: (Farbe-PNG, MR-PNG)} nach ``leuchten_backen``
 
 
 def _uv_huelle(hu, i, r, u_max=0.82):
@@ -718,7 +778,15 @@ def _karosserie(bau: Bau):
 
     # --- Öffnungen (Quads (i, r)) ---
     oeffnungen = []        # [{name, quads: set, art}]
-    if lod == 0:
+    saeulen = lod == 0 and p["kabine"]["art"] == "saeulen"
+    if saeulen:
+        # Kabine oberhalb der Gürtellinie offen (Unterkante Front- bis Unterkante Heckscheibe), dort setzt
+        # ``_kabine_saeulen`` Dachrahmen, Säulen und Scheiben auf
+        jk = hu.profil_index("kabine")
+        i_a, i_b = hu.station_index(fe["frontscheibe"][0]), hu.station_index(fe["heckscheibe"][1])
+        oeffnungen.append({"name": "Kabine", "quads": {(i, r) for i in range(i_a, i_b) for r in range(jk, R - jk)},
+                           "art": "kabine"})
+    elif lod == 0:
         jh = hu.profil_index("holm")
         quads = {(i, r) for i in stationen_in(*fe["frontscheibe"]) for r in range(jh, R - jh)}
         oeffnungen.append({"name": "Frontscheibe", "quads": quads, "art": "front"})
@@ -783,9 +851,12 @@ def _karosserie(bau: Bau):
     for i in (0, N - 1):
         for r in range(R):
             bau.kanten.append((hu.G[i, r], hu.G[i, (r + 1) % R]))
-    if lod == 0:
-        _innenverkleidung(bau, hu, idx, oeffnungen, kanon)
-    bau.info["oeffnungen"] = {o["name"]: len(o["quads"]) for o in oeffnungen}
+    if saeulen:
+        _kabine_saeulen(bau, hu, idx, kanon)
+    else:
+        if lod == 0:
+            _innenverkleidung(bau, hu, idx, oeffnungen, kanon)
+        bau.info["oeffnungen"] = {o["name"]: len(o["quads"]) for o in oeffnungen}
     bau.info["stationen"] = int(N)
     bau.info["ringpunkte"] = int(R)
     return hu
@@ -848,7 +919,11 @@ def _stirn(bau, hu, idx, vorn=True):
             rand = [V[(jl, ka)], V[(jl, kb)], V[(jl + 1, kb)], V[(jl + 2, kb)], V[(jl + 2, ka)], V[(jl + 1, ka)]]
             if seite < 0:
                 rand = rand[::-1]
-            _scheinwerfer_topf(bau, rand, seite, fehlt=(sw["fehlt"] == ("rechts" if seite > 0 else "links")))
+            fehlt = sw["fehlt"] == ("rechts" if seite > 0 else "links")
+            if sw["art"] == "reflektor":
+                _scheinwerfer_reflektor(bau, rand, seite, fehlt)
+            else:
+                _scheinwerfer_topf(bau, rand, seite, fehlt=fehlt)
     flaechen = []
     for j, j2 in zip(zeilen[:-1], zeilen[1:]):
         if j == j_io:
@@ -1055,6 +1130,669 @@ def _scheibe(bau, hu, idx, L, o, kanon):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# Kabine mit Säulen (kabine.art = "saeulen")
+# ----------------------------------------------------------------------------------------------------------------------
+class Kabinenflaeche:
+    """Kabinenfläche als stetige Funktion ``S(z, t, seite)``: t = 0 Gürtellinie (Kabinenansatz), t = ``t_holm``
+    Dachrahmen (Oberkante der Seitenscheiben), t = 1 Dachmitte. t ist die Bogenlänge des Querschnitts an der höchsten
+    Station (0…1), ``laenge`` ihre Länge in m. Die Fläche stimmt an den Ringpunkten mit der Hülle überein."""
+
+    def __init__(self, hu, holm=0.86):
+        self.hu = hu
+        e = float(hu.q["einzug"])
+        seite = [(1 - e * yf, yf) for yf in (0.0, 0.08, 0.3, 0.5, 0.7) if yf < holm - 1e-6] + [(1 - e * holm, holm)]
+        self.k_holm = len(seite) - 1
+        xh = (1 - e) * 0.93
+        pfad = seite + [(xh, 0.965)] + [(xh * f, 0.965 + 0.035 * math.sqrt(1 - f * f)) for f in (0.8, 0.6, 0.4, 0.2, 0.0)]
+        self.pfad = np.array(pfad)
+        zz = np.linspace(hu.dach_von, hu.dach_bis, 41)
+        self.z_ref = float(zz[int(np.argmax(hu.kabinen_hoehe(zz)))])
+        xy = np.array([hu.kabinen_xy(self.z_ref, a, b) for a, b in self.pfad])
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+        self.laenge = float(s[-1])
+        self.t = s / s[-1]
+        self.t_holm = float(self.t[self.k_holm])
+        # v der Hüllen-UV an den Ringpunkten (gleiche Lacktextur-Belegung wie die Hülle)
+        tk, vk = [], []
+        for name in ("kabine", "fenster_u", "fenster_m", "fenster_o", "holm", "dach", "mitte"):
+            xf, yf = KABINE[name]
+            if xf is None:
+                xf = 1.0 - e * yf
+            elif name in ("holm", "dach"):
+                xf = (1.0 - e) * xf
+            if yf <= holm:
+                t = float(np.interp(yf, self.pfad[:self.k_holm + 1, 1], self.t[:self.k_holm + 1]))
+            else:
+                t = float(np.interp(xf, self.pfad[self.k_holm:, 0][::-1], self.t[self.k_holm:][::-1]))
+            tk.append(t)
+            vk.append(float(hu.v_profil[PROFIL_LOD0.index(name)]) if hu.lod == 0 else 0.0)
+        o = np.argsort(tk)
+        self.t_knoten, self.v_knoten = np.array(tk)[o], np.array(vk)[o]
+        self._cache = {}
+
+    def m_zu_t(self, m):
+        return float(m) / self.laenge
+
+    def S(self, z, t, seite=1):
+        key = (round(float(z), 7), round(float(t), 7))
+        if key not in self._cache:
+            tt = min(max(float(t), 0.0), 1.0)
+            xf = float(np.interp(tt, self.t, self.pfad[:, 0]))
+            yf = float(np.interp(tt, self.t, self.pfad[:, 1]))
+            self._cache[key] = self.hu.kabinen_xy(float(z), xf, yf)
+        x, y = self._cache[key]
+        return np.array([seite * x, y, float(z)])
+
+    def N(self, z, t, seite=1):
+        e = 1e-3
+        t0, t1 = max(t - e, 0.0), min(t + e, 1.0)
+        n = np.cross(self.S(z, t1, seite) - self.S(z, t0, seite), self.S(z + e, t, seite) - self.S(z - e, t, seite))
+        n = n / max(np.linalg.norm(n), 1e-12)
+        if np.dot(n, [seite * 1.0, 1.0, 0.0]) < 0:
+            n = -n
+        return n
+
+    def P(self, z, t, seite=1, ab=0.0):
+        return self.S(z, t, seite) + self.N(z, t, seite) * ab
+
+    def uv(self, z, t, seite):
+        hu = self.hu
+        v = float(np.interp(t, self.t_knoten, self.v_knoten))
+        return (0.82 * (z - hu.z0) / (hu.z1 - hu.z0), v if seite > 0 else 1.0 - v)
+
+    def dz_fuer_breite(self, z, t, richtung, breite):
+        """Versatz in z (bei festem t), der quer zur Linie ``richtung`` (3D) die Breite ``breite`` ergibt."""
+        e = 1e-3
+        sz = (self.S(z + e, t) - self.S(z - e, t)) / (2 * e)
+        d = np.asarray(richtung, float)
+        d = d / max(np.linalg.norm(d), 1e-12)
+        quer = sz - d * np.dot(sz, d)
+        return float(breite / max(np.linalg.norm(quer), 1e-6))
+
+
+def _linie(fuss, kopf, t, t_holm, begrenzt=True):
+    f = t / t_holm
+    if begrenzt:
+        f = min(max(f, 0.0), 1.0)
+    return fuss + (kopf - fuss) * f
+
+
+def _t_von_linie(fuss, kopf, z, t_holm):
+    """t, bei dem die Linie (fuss → kopf) die Stelle z erreicht (begrenzt auf 0 … t_holm)."""
+    if abs(kopf - fuss) < 1e-9:
+        return 0.0 if (z - fuss) * 1.0 >= 0 else t_holm
+    return float(min(max((z - fuss) / (kopf - fuss), 0.0), 1.0)) * t_holm
+
+
+def kabine_plan(bau, kf: Kabinenflaeche) -> dict:
+    """Aufteilung der Kabinenfläche in (z, t): Rahmen (A-Säule, Dachrahmen und Heckscheibenrahmen längs t = t_holm),
+    B-Säule (Mitte z(t)), C-Säule (von der Vorderkante z(t) bis zur Unterkante der Heckscheibe), Dach dazwischen."""
+    p, hu = bau.plan, bau.huelle
+    kb, fe = p["kabine"], p["fenster"]
+    z_front = float(hu.z[hu.station_index(fe["frontscheibe"][0])])      # Unterkante Frontscheibe (Station)
+    z_heck = float(hu.z[hu.station_index(fe["heckscheibe"][1])])        # Unterkante Heckscheibe (Station)
+    a = kb["a_saeule"] or [z_front, float(fe["frontscheibe"][1])]
+    tk = p["tueren"]["kanten"]
+    zb = 0.5 * (float(tk[0][1]) + float(tk[1][0]))
+    b = kb["b_saeule"] or [zb, zb + 0.02]
+    c = kb["c_saeule"] or [float(fe["seiten"][1][1]), float(fe["seiten"][1][1]) - 0.08]
+    return {"z_front": z_front, "z_heck": z_heck, "z_dach_v": float(a[1]), "z_dach_h": float(fe["heckscheibe"][0]),
+            "b": [float(b[0]), float(b[1])], "c": [float(c[0]), float(c[1])], "t_holm": kf.t_holm,
+            "breite": [float(w) for w in kb["breite"]]}
+
+
+def _gitter(bau, kf, zeilen, ab, mat, hint_innen=False, uv_fn=None, mat_fn=None, glatt=True):
+    """Flächengitter auf der Kabinenfläche: ``zeilen`` = Liste von Zeilen [(z, t, seite), …] gleicher Länge.
+    ``ab`` = Abstand längs der Normale (Zahl oder fn(z, t)). Gibt (Punktindizes, Normalen) je Zeile zurück."""
+    netz = bau.netz
+    G, NN = [], []
+    for zeile in zeilen:
+        gi, gn = [], []
+        for z, t, s in zeile:
+            a = ab(z, t) if callable(ab) else ab
+            n = kf.N(z, t, s)
+            gi.append(netz.punkt(kf.S(z, t, s) + n * a))
+            gn.append(n)
+        G.append(gi)
+        NN.append(gn)
+    for k in range(len(G) - 1):
+        for m in range(len(G[k]) - 1):
+            q = [G[k][m], G[k][m + 1], G[k + 1][m + 1], G[k + 1][m]]
+            par = [zeilen[k][m], zeilen[k][m + 1], zeilen[k + 1][m + 1], zeilen[k + 1][m]]
+            hint = NN[k][m] + NN[k][m + 1] + NN[k + 1][m + 1] + NN[k + 1][m]
+            if hint_innen:
+                hint = -hint
+            m_ = mat_fn(k, m) if mat_fn else mat
+            uv = uv_fn(q, par, m_) if uv_fn else None
+            netz.flaeche(q, m_, glatt, uv=uv, hint=hint)
+    return G, NN
+
+
+def _quer_zeile(z, t_rand, n):
+    """Zeile quer über die Kabine bei z: von links (t_rand) über die Dachmitte (t = 1) nach rechts."""
+    ts = [t_rand + (1.0 - t_rand) * f for f in np.linspace(0, 1, n + 1)]
+    return [(z, t, -1) for t in ts[:-1]] + [(z, t, 1) for t in ts[::-1]]
+
+
+def _kasten(bau, kf, zeilen_o, zeilen_i, s, lack, tiefe, rand_innen=True, enden=False):
+    """Profil auf der Kabinenfläche (Säule, Rahmen): ``zeilen_o`` = Zeilen [(z, t, ab), …] der Außenhaut (erste und
+    letzte Zelle Gummi = Dichtung, dazwischen Lack mit Hüllen-UV), ``zeilen_i`` = Zeilen [(z, t), …] der Innenseite
+    (Stoff, Abstand −tiefe). Seitenwände Gummi; ``enden`` schließt Anfang und Ende."""
+    netz = bau.netz
+    io = [[netz.punkt(kf.P(z, t, s, a)) for (z, t, a) in zeile] for zeile in zeilen_o]
+    ii = [[netz.punkt(kf.P(z, t, s, -tiefe)) for (z, t) in zeile] for zeile in zeilen_i]
+    for k in range(len(io) - 1):
+        za = 0.5 * (zeilen_o[k][0][0] + zeilen_o[k][-1][0])
+        ta = 0.5 * (zeilen_o[k][0][1] + zeilen_o[k][-1][1])
+        nk = kf.N(za, ta, s)
+        mitte = 0.5 * (np.array(netz.P[io[k][0]]) + np.array(netz.P[io[k][-1]]))
+        for m in range(len(io[k]) - 1):
+            q = [io[k][m], io[k][m + 1], io[k + 1][m + 1], io[k + 1][m]]
+            rand = m == 0 or (m == len(io[k]) - 2 and rand_innen)
+            uv = None if rand else [kf.uv(zeilen_o[kk][mm][0], zeilen_o[kk][mm][1], s)
+                                    for kk, mm in ((k, m), (k, m + 1), (k + 1, m + 1), (k + 1, m))]
+            netz.flaeche(q, "Rubber" if rand else lack, True, uv=uv, hint=nk)
+        for m in range(len(ii[k]) - 1):
+            netz.flaeche([ii[k][m], ii[k][m + 1], ii[k + 1][m + 1], ii[k + 1][m]], "Fabric", True, hint=-nk)
+        for o_ in (0, -1):
+            q = [io[k][o_], io[k + 1][o_], ii[k + 1][o_], ii[k][o_]]
+            pm = np.mean([netz.P[t_] for t_ in q], axis=0)
+            netz.flaeche(q, "Rubber", False, hint=pm - mitte)
+            bau.kanten.append((np.array(netz.P[io[k][o_]]), np.array(netz.P[io[k + 1][o_]])))
+    if enden:
+        for k, rich in ((0, -1), (len(io) - 1, 1)):
+            ring = io[k] + ii[k][::-1]
+            c = np.mean([netz.P[t_] for t_ in ring], axis=0)
+            nb = io[k + rich] if 0 <= k + rich < len(io) else io[k - rich]
+            weg = c - np.mean([netz.P[t_] for t_ in nb], axis=0)
+            ci = netz.punkt(c)
+            for e in range(len(ring)):
+                netz.flaeche([ring[e], ring[(e + 1) % len(ring)], ci], "Rubber", False, hint=weg)
+    return io, ii
+
+
+def _kabine_saeulen(bau, hu, idx, kanon):
+    """Kabine aus Rahmen (A-Säule → Dachrahmen → Heckscheibenrahmen), B- und C-Säule, Dach und Einzelscheiben (je
+    Scheibe eine dünne Fläche, Material doppelseitig), dazu Türverkleidung, Fensterdichtung an der Gürtellinie, Boden,
+    Stirn- und Rückwand. Die Hülle ist zwischen Unterkante Front- und Unterkante Heckscheibe oberhalb der Gürtellinie
+    offen."""
+    p, netz = bau.plan, bau.netz
+    kb = p["kabine"]
+    kf = Kabinenflaeche(hu, float(kb["holm"]))
+    kp = kabine_plan(bau, kf)
+    bau.kabine = kf
+    th = kf.t_holm
+    g = float(kb["dichtung"])
+    ov = float(kb["ueberlapp"])
+    tiefe = float(kb["tiefe"])
+    t_in = tiefe - 0.006                    # Säulen innen etwas flacher als das Dach (kein Flimmern am Himmel)
+    einzug = float(kb["glas_einzug"])
+    lack = p["textur"]["material"]
+    schm = p["scheiben"]["material"]
+    mit_uv = schm != "GlassDark"
+    zf, zh = kp["z_front"], kp["z_heck"]
+    zdv, zdh = kp["z_dach_v"], kp["z_dach_h"]
+    wa, wb = kp["breite"]
+    glasflaechen = {}
+
+    def t_breite(z, w):
+        """Breite w (m) quer zum Rahmen als t-Spanne bei z."""
+        e = 2e-3
+        st = np.linalg.norm(kf.S(z, th + e) - kf.S(z, th - e)) / (2 * e)
+        return min(w / max(st, 1e-6), 1.8 * th)
+
+    def glas(name, zeilen, k_h, schraeg):
+        """Scheibe als eine Fläche je Gitterzelle (Material doppelseitig), Feld im Scheiben-Atlas."""
+        pts = np.array([kf.P(z, t, s, -einzug) for zeile in zeilen for (z, t, s) in zeile])
+        h0, h1 = float(pts[:, k_h].min()), float(pts[:, k_h].max())
+        y0, y1 = float(pts[:, 1].min()), float(pts[:, 1].max())
+        zelle = len(bau.scheiben_felder)
+        bau.scheiben_felder.append({"name": name, "breite": h1 - h0, "hoehe": y1 - y0, "schraeg": schraeg})
+
+        def uvf(q, par, m):
+            if not mit_uv:
+                return None
+            return [scheiben_uv(p, zelle, (netz.P[i][k_h] - h0) / max(h1 - h0, 1e-6),
+                                (netz.P[i][1] - y0) / max(y1 - y0, 1e-6)) for i in q]
+        n0 = len(netz.F)
+        _gitter(bau, kf, zeilen, -einzug, schm, uv_fn=uvf)
+        glasflaechen[name] = len(netz.F) - n0
+
+    # z-Stationen des Rahmens: dicht an der geneigten Front- und Heckscheibe, locker über den Türen
+    z_rahmen = sorted(set([round(z, 5) for z in list(np.linspace(zf, zdv, 6)) +
+                           list(np.linspace(zdv, zdh, max(2, int(math.ceil((zdh - zdv) / 0.4)) + 1))) +
+                           list(np.linspace(zdh, zh, 4))]))
+
+    # --- Frontscheibe: von der Unterkante bis unter den Dachrahmen, seitlich unter die A-Säule ---
+    zs = list(np.linspace(zf, zdv, 6)) + [zdv + ov]
+    glas("Frontscheibe", [_quer_zeile(z, max(th - 0.5 * t_breite(z, wa) + kf.m_zu_t(ov), 0.0), 4) for z in zs], 0,
+         True)
+    # --- Heckscheibe ---
+    zs = [zdh - ov] + list(np.linspace(zdh, zh, 5))
+    glas("Heckscheibe", [_quer_zeile(z, max(th - 0.5 * t_breite(z, wa) + kf.m_zu_t(ov), 0.0), 4) for z in zs], 0,
+         True)
+    # --- Seitenscheiben (vorn: Rahmenfuß–B, hinten: B–C), oben unter den Rahmen ---
+    fe = p["fenster"]
+    bm, cv = kp["b"], kp["c"]
+    for k in range(2):
+        for s, sname in ((1, "rechts"), (-1, "links")):
+            offen = float(fe["offen"].get(f"{sname}_{k}", 0.0))
+            zeilen = []
+            for f in np.linspace(0.0, 1.0, 4):
+                t_o = th + 0.5 * t_breite(zdv, wa) - kf.m_zu_t(ov)
+                t = f * (t_o if offen <= 0 else th * (1.0 - offen))
+                if k == 0:
+                    z0, z1 = zf, _linie(bm[0], bm[1], t, th)
+                else:
+                    z0, z1 = _linie(bm[0], bm[1], t, th), _linie(cv[0], cv[1], t, th) + ov
+                zeilen.append([(z, t, s) for z in np.linspace(z0, z1, 5)])
+            glas(f"Seite_{sname}_{k}", zeilen, 2, False)
+
+    for s in (1, -1):
+        # --- Rahmen: A-Säule vom Windlauf die Frontscheibe hinauf, Dachrahmen über den Türen, hinunter bis zur
+        # Heckablage; außen Lack mit Dichtungsstreifen, Seiten Gummi, innen Stoff ---
+        zo, zi = [], []
+        zz = [zf - 0.03] + z_rahmen + [zh + 0.03]
+        for z in zz:
+            w = t_breite(z, wa)
+            t0, t1 = max(th - 0.5 * w, 0.0), th + 0.5 * w
+            fg = min(0.3, kf.m_zu_t(g) / max(t1 - t0, 1e-6))
+            zo.append([(z, t0 + f * (t1 - t0), 0.002) for f in (0.0, fg, 1 - fg, 1.0)])
+            zi.append([(z, t0), (z, t1)])
+        _kasten(bau, kf, zo, zi, s, lack, t_in, enden=True)
+        # --- B-Säule: von der Gürtellinie bis in den Rahmen ---
+        zo, zi = [], []
+        for t in np.linspace(0.0, th, 3):
+            zm = _linie(bm[0], bm[1], t, th)
+            d = 0.5 * kf.dz_fuer_breite(zm, t, [0, 1, 0], wb)
+            fg = min(0.3, g / wb)
+            zo.append([(zm - d + f * 2 * d, t, 0.002) for f in (0.0, fg, 1 - fg, 1.0)])
+            zi.append([(zm - d, t), (zm + d, t)])
+        _kasten(bau, kf, zo, zi, s, lack, t_in)
+        # --- C-Säule: von der Vorderkante (Seitenscheibe) bis zur Heckablage, unter dem Rahmen ---
+        zo, zi = [], []
+        for t in np.linspace(0.0, th, 4):
+            z0 = _linie(cv[0], cv[1], t, th)
+            fg = min(0.3, g / max(zh + 0.002 - z0, 1e-6))
+            zo.append([(z0 + f * (zh + 0.002 - z0), t, 0.002) for f in (0.0, fg, 0.4, 0.75, 1.0)])
+            zi.append([(z0 + f * (zh - z0), t) for f in (0.0, 0.5, 1.0)])
+        _kasten(bau, kf, zo, zi, s, lack, t_in, rand_innen=False)
+
+    # --- Dach: Haut (Lack, Dichtungsstreifen vorn/hinten), Himmel (Stoff), Kanten (Gummi); seitlich bis an den Rahmen
+    gt = kf.m_zu_t(g)
+    zr = [zdv, zdv + g] + list(np.linspace(zdv + g, zdh - g, max(2, int(math.ceil((zdh - zdv) / 0.3)) + 1)))[1:-1] + \
+        [zdh - g, zdh]
+
+    def dach_zeile(z):
+        t0 = th + 0.5 * t_breite(z, wa) - kf.m_zu_t(0.004)
+        tr = [t0] + [t0 + (1 - t0) * f for f in (0.4, 0.75, 1.0)]
+        return [(z, t, -1) for t in tr[:-1]] + [(z, t, 1) for t in tr[::-1]]
+
+    zeilen = [dach_zeile(z) for z in zr]
+    nz = len(zr) - 1
+    del gt
+
+    def dach_mat(k, m):
+        return "Rubber" if k in (0, nz - 1) else lack
+
+    def dach_uv(q, par, m_):
+        return [kf.uv(z, t, s) for (z, t, s) in par] if m_ == lack else None
+
+    Go, _ = _gitter(bau, kf, zeilen, 0.0, lack, uv_fn=dach_uv, mat_fn=dach_mat)
+    Gi, _ = _gitter(bau, kf, zeilen, -tiefe, "Fabric", hint_innen=True)
+    nm = len(zeilen[0]) - 1
+    umlauf = [(0, m) for m in range(nm + 1)] + [(k, nm) for k in range(1, nz + 1)] + \
+             [(nz, m) for m in range(nm - 1, -1, -1)] + [(k, 0) for k in range(nz - 1, 0, -1)]
+    c_dach = np.mean([netz.P[i] for zeile in Go for i in zeile], axis=0)
+    for e_ in range(len(umlauf)):
+        (k1, m1), (k2, m2) = umlauf[e_], umlauf[(e_ + 1) % len(umlauf)]
+        q = [Go[k1][m1], Go[k2][m2], Gi[k2][m2], Gi[k1][m1]]
+        pm = np.mean([netz.P[i] for i in q], axis=0)
+        netz.flaeche(q, "Rubber", False, hint=pm - c_dach)
+        if k1 == k2:
+            bau.kanten.append((np.array(netz.P[Go[k1][m1]]), np.array(netz.P[Go[k2][m2]])))
+
+    # --- Dichtung unter Front- und Heckscheibe (auf Windlauf bzw. Heckablage) ---
+    for z0, z1 in ((zf - g, zf + 0.002), (zh - 0.002, zh + g)):
+        _gitter(bau, kf, [_quer_zeile(z, 0.0, 5) for z in (z0, z1)], 0.004, "Rubber")
+
+    _kabine_innen(bau, hu, idx, hu.station_index(zf), hu.station_index(zh))
+    bau.info["oeffnungen"] = glasflaechen
+    bau.info["kabine"] = {"art": "saeulen", "z_front": round(zf, 4), "z_heck": round(zh, 4),
+                          "z_dach": [round(zdv, 4), round(zdh, 4)], "t_holm": round(th, 4),
+                          "b_saeule": [round(x, 3) for x in bm], "c_saeule": [round(x, 3) for x in cv],
+                          "breite": [wa, wb]}
+    return kp
+
+
+def _kabine_innen(bau, hu, idx, i_a, i_b):
+    """Innenschale unter der Gürtellinie: Türverkleidung, Fensterdichtung (Deckel zwischen Hülle und Verkleidung),
+    Boden, Stirnwand (unter der Frontscheibe) und Rückwand (unter der Heckscheibe)."""
+    p, netz = bau.plan, bau.netz
+    d = float(p["fenster"]["dicke"])
+    M, R = hu.M, hu.R
+    jf, jk = hu.profil_index("seite_u"), hu.profil_index("kabine")
+    rechts = list(range(jf, jk + 1))
+    links = list(range(R - jk, R - jf + 1))
+    L = {}
+    for i in range(i_a, i_b + 1):
+        H = hu.H[i]
+        for r in rechts + links:
+            j = hu.j_von(r)
+            s = 1.0 if r <= M - 1 else -1.0
+            t = H[min(j + 1, M - 1)] - H[max(j - 1, 0)]
+            n = np.array([t[1], -t[0]])
+            n /= max(np.linalg.norm(n), 1e-9)
+            x, y = H[j] - d * n
+            L[(i, r)] = netz.punkt((s * x, y, hu.z[i]))
+    for i in range(i_a, i_b):
+        for rs, s in ((rechts, 1), (links, -1)):
+            for r in rs[:-1]:
+                netz.flaeche([L[(i, r)], L[(i, r + 1)], L[(i + 1, r + 1)], L[(i + 1, r)]], "SteelDark", True,
+                             hint=(-s, 0.15, 0.0))
+        # Fensterdichtung: Deckel von der Hülle zur Verkleidung (oben auf der Tür)
+        for r, rl in ((jk, jk), (R - jk, R - jk)):
+            netz.flaeche([idx[i, r], idx[i + 1, r], L[(i + 1, rl)], L[(i, rl)]], "Rubber", False, hint=(0, 1, 0))
+            a_, b_ = hu.G[i, r], hu.G[i + 1, r]
+            bau.kanten.append((a_, b_))
+            bau.tropfkanten.append((a_, b_))
+        netz.flaeche([L[(i, jf)], L[(i + 1, jf)], L[(i + 1, R - jf)], L[(i, R - jf)]], "Rubber", False, hint=(0, 1, 0))
+    bau.info["boden_y"] = round(float(netz.P[L[(i_a, jf)]][1]), 4)
+    bau.boden_linie = ([float(hu.z[i]) for i in range(i_a, i_b + 1)],
+                       [float(netz.P[L[(i, jf)]][1]) for i in range(i_a, i_b + 1)])
+    for i, h in ((i_a, (0, 0, 1)), (i_b, (0, 0, -1))):
+        ring = [L[(i, r)] for r in rechts] + [idx[i, r] for r in range(jk + 1, R - jk)] + [L[(i, r)] for r in links]
+        c = np.mean([netz.P[t] for t in ring], axis=0)
+        ci = netz.punkt(c)
+        for k in range(len(ring)):
+            netz.flaeche([ring[k], ring[(k + 1) % len(ring)], ci], "SteelDark", False, hint=h)
+    bau.kabine_stirn = (float(hu.z[i_a]), float(hu.z[i_b]))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Leuchten mit Reflektor (scheinwerfer.art = "reflektor")
+# ----------------------------------------------------------------------------------------------------------------------
+LEUCHTEN_FELD = {"reflektor": 0, "reflektor_rest": 1, "ruecklicht": 2, "kunststoff": 3}    # 2 × 2 Atlas
+
+
+def leuchten_namen(p):
+    """(Platz der Leuchten-Teile mit Atlas, Platz der Streuscheibe) – eigene Plätze mit Objekt-ID."""
+    return f"{p['name']}_Leuchten", f"{p['name']}_Streuscheibe"
+
+
+def leuchten_uv(feld, h, v):
+    """UV im Leuchten-Atlas (2 × 2): ``feld`` Name aus LEUCHTEN_FELD, h/v 0…1 (v = 0 unten). Rand 3 %."""
+    k = LEUCHTEN_FELD[feld]
+    cx, cy = k % 2, k // 2
+    h = min(max(float(h), 0.0), 1.0)
+    v = min(max(float(v), 0.0), 1.0)
+    return ((cx + 0.03 + 0.94 * h) / 2, (cy + 0.03 + 0.94 * (1.0 - v)) / 2)
+
+
+def streuscheibe_uv(blinker, h, v):
+    """UV der Streuscheibe: linke Hälfte Scheinwerferglas, rechte Hälfte Blinkerglas; h/v 0…1 (v = 0 unten)."""
+    h = min(max(float(h), 0.0), 1.0)
+    v = min(max(float(v), 0.0), 1.0)
+    return ((1.0 if blinker else 0.0) * 0.5 + (0.01 + 0.98 * h) * 0.5, 0.01 + 0.98 * (1.0 - v))
+
+
+def _zipper(netz, A, B, mitte, mat, hint, uv_fn=None):
+    """Zwei geschlossene Punktringe (Indizes) verschiedener Länge mit Dreiecken verbinden (nach Winkel um ``mitte``)."""
+    def winkel(ids):
+        w = [math.atan2(netz.P[i][1] - mitte[1], netz.P[i][0] - mitte[0]) for i in ids]
+        o = np.argsort(w)
+        return [ids[k] for k in o], [w[k] for k in o]
+    A, wa = winkel(list(A))
+    B, wb = winkel(list(B))
+    wa, wb = wa + [wa[0] + 2 * math.pi], wb + [wb[0] + 2 * math.pi]
+    i = j = 0
+    while i < len(A) or j < len(B):
+        a0, b0 = A[i % len(A)], B[j % len(B)]
+        if j >= len(B) or (i < len(A) and wa[i + 1] < wb[j + 1]):
+            q = [a0, A[(i + 1) % len(A)], b0]
+            i += 1
+        else:
+            q = [a0, B[(j + 1) % len(B)], b0]
+            j += 1
+        netz.flaeche(q, mat, False, uv=uv_fn(q) if uv_fn else None, hint=hint)
+
+
+def _scheinwerfer_reflektor(bau, rand, seite, fehlt):
+    """Scheinwerfer hinter dem Loch der Frontfläche: Blende (SteelDark) → verchromte Reflektorschale (Atlas, leicht
+    verschmutzt) mit Lampenfassung, davor eine gewölbte Streuscheibe mit Riffelung (eigener Platz, durchscheinend).
+    ``fehlt``: leere Fassung – Reflektorreste (angelaufen, Rost am Grund), Scherben im Rahmen, keine Scheibe."""
+    netz, p = bau.netz, bau.plan
+    tiefe = float(p["scheinwerfer"]["tiefe"])
+    leu, sglas = leuchten_namen(p)
+    P = np.array([netz.P[e] for e in rand])
+    c = P.mean(0)
+    ax, ay = 0.5 * np.ptp(P[:, 0]), 0.5 * np.ptp(P[:, 1])
+    kz = np.polyfit(P[:, 0], P[:, 2], 1) if np.ptp(P[:, 0]) > 1e-6 else np.array([0.0, c[2]])
+
+    def z_flaeche(x):
+        return float(np.polyval(kz, x))
+
+    n = 12
+
+    def ring(skal, dz, ex=4.0):
+        out = []
+        for k in range(n):
+            w = 2 * math.pi * (k + 0.5) / n
+            cw, sw = math.cos(w), math.sin(w)
+            x = c[0] + ax * skal * math.copysign(abs(cw) ** (2 / ex), cw)
+            y = c[1] + ay * skal * math.copysign(abs(sw) ** (2 / ex), sw)
+            out.append(netz.punkt((x, y, z_flaeche(x) + dz)))
+        return out
+
+    def uv_feld(feld):
+        def fn(q):
+            return [leuchten_uv(feld, (netz.P[i][0] - c[0] + ax) / (2 * ax), (netz.P[i][1] - c[1] + ay) / (2 * ay))
+                    for i in q]
+        return fn
+
+    feld = "reflektor_rest" if fehlt else "reflektor"
+    vorn = (0.0, 0.0, -1.0)
+    r0 = ring(0.94, 0.004)
+    _zipper(netz, rand, r0, c, "SteelDark", vorn)                       # Blende zwischen Lochrand und Schale
+    for e in range(len(rand)):
+        bau.kanten.append((P[e], P[(e + 1) % len(rand)]))
+    ringe = [r0, ring(0.78, 0.34 * tiefe), ring(0.5, 0.68 * tiefe), ring(0.2, 0.9 * tiefe, 2.6)]
+    for k in range(len(ringe) - 1):
+        mat = "Rust" if (fehlt and k == len(ringe) - 2) else leu
+        for e in range(n):
+            q = [ringe[k][e], ringe[k][(e + 1) % n], ringe[k + 1][(e + 1) % n], ringe[k + 1][e]]
+            netz.flaeche(q, mat, True, uv=uv_feld(feld)(q) if mat == leu else None, hint=vorn)
+    grund = netz.punkt((c[0], c[1], z_flaeche(c[0]) + tiefe))
+    for e in range(n):
+        q = [ringe[-1][e], ringe[-1][(e + 1) % n], grund]
+        netz.flaeche(q, "Rust" if fehlt else leu, True, uv=None if fehlt else uv_feld(feld)(q), hint=vorn)
+    hc = np.array(netz.P[grund])
+    f = baustein("rohr", {"punkte": [[hc[0], hc[1], hc[2] + 0.002], [hc[0], hc[1], hc[2] - 0.04]],
+                          "durchmesser": 0.45 * ay, "seiten": 6, "flansche": "keine",
+                          "material": "SteelDark" if fehlt else "Steel"})
+    netz.anhaengen(f)
+    if not fehlt:       # Glühlampe (klares Glas) vor der Fassung
+        netz.anhaengen(baustein("rohr", {"punkte": [[hc[0], hc[1], hc[2] - 0.036], [hc[0], hc[1], hc[2] - 0.07]],
+                                         "durchmesser": 0.3 * ay, "seiten": 6, "flansche": "keine",
+                                         "material": "Glass"}))
+    vs = netz.punkte
+
+    def uv_glas(q):
+        return [streuscheibe_uv(False, (netz.P[i][0] - c[0] + ax) / (2 * ax), (netz.P[i][1] - c[1] + ay) / (2 * ay))
+                for i in q]
+
+    if not fehlt:
+        l0, l1 = ring(0.955, -0.003), ring(0.6, -0.011)
+        mitte = netz.punkt((c[0], c[1], z_flaeche(c[0]) - 0.015))
+        for e in range(n):
+            q = [l0[e], l0[(e + 1) % n], l1[(e + 1) % n], l1[e]]
+            netz.flaeche(q, sglas, True, uv=uv_glas(q), hint=vorn)
+            q = [l1[e], l1[(e + 1) % n], mitte]
+            netz.flaeche(q, sglas, True, uv=uv_glas(q), hint=vorn)
+    else:
+        # Scherben im Rahmen (unten links, oben, rechts): Reste der zerschlagenen Streuscheibe
+        l0 = ring(0.985, -0.002)
+        for e, tief in ((1, 0.32), (4, 0.18), (8, 0.26)):
+            a_, b_ = np.array(netz.P[l0[e]]), np.array(netz.P[l0[(e + 1) % n]])
+            spitze = 0.5 * (a_ + b_) + tief * (np.array([c[0], c[1], a_[2]]) - 0.5 * (a_ + b_))
+            q = [l0[e], l0[(e + 1) % n], netz.punkt(spitze)]
+            netz.flaeche(q, sglas, False, uv=uv_glas(q), hint=vorn)
+    del vs
+
+
+def _rueckleuchte(bau, x, y, breite, hoehe, seite):
+    """Rückleuchte: Streuscheibe (Leuchten-Atlas: rot mit Riffelung und Kissenoptik, oben Blinker orange) 12 mm vor
+    der Heckfläche, Gehäuse SteelDark, folgt der Wölbung."""
+    netz, p = bau.netz, bau.plan
+    leu, _ = leuchten_namen(p)
+    xs = [x - breite / 2, x + breite / 2]
+    ys = [y - hoehe / 2, y + hoehe / 2]
+    ecken = [(xs[0], ys[0]), (xs[1], ys[0]), (xs[1], ys[1]), (xs[0], ys[1])]
+    vorn, hinten = [], []
+    for ex, ey in ecken:
+        zf = _stirn_z(bau, "hinten", ex, ey)
+        vorn.append(netz.punkt((ex, ey, zf + 0.012)))
+        hinten.append(netz.punkt((ex, ey, zf - 0.01)))
+
+    def uv(q):
+        out = []
+        for i in q:
+            h = (netz.P[i][0] - xs[0]) / breite
+            out.append(leuchten_uv("ruecklicht", h if seite > 0 else 1 - h, (netz.P[i][1] - ys[0]) / hoehe))
+        return out
+    netz.flaeche(vorn, leu, False, uv=uv(vorn), hint=(0, 0, 1))
+    for k in range(4):
+        q = [vorn[k], vorn[(k + 1) % 4], hinten[(k + 1) % 4], hinten[k]]
+        pm = np.mean([netz.P[i] for i in q], axis=0)
+        netz.flaeche(q, "SteelDark", False, hint=pm - np.array([x, y, pm[2]]))
+        bau.kanten.append((np.array(netz.P[vorn[k]]), np.array(netz.P[vorn[(k + 1) % 4]])))
+
+
+def _blinker(bau, x, y, breite, hoehe):
+    """Blinker vorn: Grundplatte mit Reflektor (Atlas) knapp vor der Frontfläche, Rahmen SteelDark, orange
+    Streuscheibe (rechte Hälfte der Streuscheiben-Textur, durchscheinend)."""
+    netz, p = bau.netz, bau.plan
+    leu, sglas = leuchten_namen(p)
+    xs = [x - breite / 2, x + breite / 2]
+    ys = [y - hoehe / 2, y + hoehe / 2]
+    ecken = [(xs[0], ys[0]), (xs[1], ys[0]), (xs[1], ys[1]), (xs[0], ys[1])]
+    zf = [_stirn_z(bau, "vorn", ex, ey) for ex, ey in ecken]
+    platte = [netz.punkt((ex, ey, z - 0.0015)) for (ex, ey), z in zip(ecken, zf)]
+    glas = [netz.punkt((ex, ey, z - 0.008)) for (ex, ey), z in zip(ecken, zf)]
+    netz.flaeche(platte, leu, False, uv=[leuchten_uv("reflektor", (ex - xs[0]) / breite, (ey - ys[0]) / hoehe)
+                                         for ex, ey in ecken], hint=(0, 0, -1))
+    netz.flaeche(glas, sglas, False, uv=[streuscheibe_uv(True, (ex - xs[0]) / breite, (ey - ys[0]) / hoehe)
+                                         for ex, ey in ecken], hint=(0, 0, -1))
+    for k in range(4):
+        q = [glas[k], glas[(k + 1) % 4], platte[(k + 1) % 4], platte[k]]
+        pm = np.mean([netz.P[i] for i in q], axis=0)
+        netz.flaeche(q, "SteelDark", False, hint=pm - np.array([x, y, pm[2]]))
+
+
+def leuchten_backen(bau: Bau, groesse=None):
+    """Texturen der Leuchten (nur numpy): Atlas ``<name>_Leuchten`` (Farbe + Metall/Rauheit) mit verchromtem
+    Reflektor (Facettenringe, Staub unten, angelaufene Flecken), Reflektorresten (Rost, Chromreste), Rückleuchte (rot,
+    oben Blinker orange, waagrechte Riffeln, Kissenoptik, Schmutz am Rand) und Kunststoff; Streuscheibe
+    ``<name>_Streuscheibe`` (RGBA) leicht vergilbt mit Längsriffeln, Prismenbändern, Kratzern und Staub am Rand.
+    Ergebnis ``bau.leuchten_textur`` = {platz: (Farbe-PNG, MR-PNG)}."""
+    import io
+    import abnutzung as A
+    from PIL import Image
+    p = bau.plan
+    n = int(groesse or p["scheinwerfer"]["textur"])
+    seed = int(p["patina"]["seed"])
+    m = max(8, n // 2)
+    yy, xx = np.mgrid[0:m, 0:m]
+    u, v = (xx + 0.5) / m, 1.0 - (yy + 0.5) / m          # v = 0 unten
+    rgb = np.zeros((n, n, 3))
+    rau = np.zeros((n, n))
+    met = np.zeros((n, n))
+
+    def rausch(f, s, okt=3, streck=None, z=0.0):
+        pts = np.c_[u.ravel(), v.ravel(), np.full(u.size, z)]
+        if streck is None:
+            return A.rauschen(pts, f, seed + s, okt).reshape(m, m)
+        return A.rauschen(pts, f, seed + s, okt, streckung=streck).reshape(m, m)
+
+    rand = np.minimum.reduce([u, 1 - u, v, 1 - v])
+    r = np.hypot(u - 0.5, v - 0.5)
+    # Feld 0: Reflektor (Chrom), Staub unten, angelaufene Flecken
+    staub = np.clip(0.55 * _schwelle(0.45 - v, 0.0, 0.45) + 0.4 * _schwelle(rausch(9, 51), 0.55, 0.8)
+                    + 0.3 * np.exp(-rand / 0.06), 0, 1)
+    chrom = (0.62 + 0.08 * np.cos(r * 70.0))[..., None] * np.array([1.0, 0.98, 0.95])
+    dreck = np.array([0.22, 0.19, 0.15])
+    f0 = chrom * (1 - staub[..., None]) + dreck * staub[..., None]
+    # Feld 1: Reflektorreste – Rost mit Chromresten, dunkle Brandspuren
+    chromrest = _schwelle(rausch(7, 52, 4), 0.58, 0.66)
+    rost = _srgb_lin("#6b3a22") * (0.7 + 0.5 * rausch(30, 53))[..., None]
+    f1 = rost * (1 - chromrest[..., None]) + (chrom * 0.85) * chromrest[..., None]
+    # Feld 2: Rückleuchte – oben Blinker (orange), darunter rot; Riffeln, Kissenoptik, Trennsteg, Schmutz am Rand
+    oben = v > 0.66
+    basis = np.where(oben[..., None], _srgb_lin("#c46a12"), _srgb_lin("#8e140c"))
+    riffel = 0.8 + 0.2 * np.cos(2 * math.pi * v * 14)
+    kissen = 0.85 + 0.3 * np.exp(-(((u * 9) % 1 - 0.5) ** 2 + ((v * 5) % 1 - 0.5) ** 2) / 0.05)
+    steg = 1.0 - 0.75 * np.exp(-((v - 0.66) / 0.012) ** 2)
+    schmutz2 = np.clip(0.75 * np.exp(-rand / 0.05) + 0.3 * _schwelle(0.3 - v, 0, 0.3) + 0.2 * (rausch(12, 54) - 0.5),
+                       0, 1)
+    f2 = basis * (riffel * kissen * steg)[..., None]
+    f2 = f2 * (1 - 0.7 * schmutz2[..., None]) + dreck * 0.7 * schmutz2[..., None]
+    f3 = np.full((m, m, 3), _srgb_lin("#1c1c1c")) * (0.8 + 0.3 * rausch(20, 55))[..., None]
+    for k, (fa, ra, me) in enumerate(((f0, 0.12 + 0.6 * staub, 1.0 - 0.75 * staub),
+                                      (f1, 0.88 - 0.55 * chromrest, 0.15 + 0.75 * chromrest),
+                                      (f2, 0.22 + 0.6 * schmutz2, np.zeros((m, m))),
+                                      (f3, np.full((m, m), 0.7), np.zeros((m, m))))):
+        cx, cy = k % 2, k // 2
+        rgb[cy * m:(cy + 1) * m, cx * m:(cx + 1) * m] = fa
+        rau[cy * m:(cy + 1) * m, cx * m:(cx + 1) * m] = ra
+        met[cy * m:(cy + 1) * m, cx * m:(cx + 1) * m] = me
+
+    def mr_png(ra, me):
+        b = io.BytesIO()
+        arr = np.zeros(ra.shape + (3,), np.uint8)
+        arr[..., 1] = np.round(np.clip(ra, 0, 1) * 255)
+        arr[..., 2] = np.round(np.clip(me, 0, 1) * 255)
+        Image.fromarray(arr, "RGB").save(b, "PNG", optimize=True)
+        return b.getvalue()
+
+    leu, sglas = leuchten_namen(p)
+    out = {leu: (_png(rgb), mr_png(rau, met))}
+    # Streuscheibe: links Scheinwerferglas, rechts Blinkerglas (orange); je Hälfte u/v 0…1, v = 0 unten
+    yy, xx = np.mgrid[0:n, 0:2 * n]
+    uu, v = (xx + 0.5) / n, 1.0 - (yy + 0.5) / n
+    blink = uu >= 1.0
+    u = np.where(blink, uu - 1.0, uu)
+    m = n
+
+    def rausch2(f, s_, okt=3, streck=None):
+        pts = np.c_[uu.ravel(), v.ravel(), np.zeros(uu.size)]
+        r_ = A.rauschen(pts, f, seed + s_, okt) if streck is None else A.rauschen(pts, f, seed + s_, okt,
+                                                                                streckung=streck)
+        return r_.reshape(uu.shape)
+
+    rand = np.minimum.reduce([u, 1 - u, v, 1 - v])
+    laengs = (0.5 + 0.5 * np.cos(2 * math.pi * u * 18)) ** 4                 # senkrechte Streuriffeln
+    baender = np.exp(-(((v * 5) % 1 - 0.5) / 0.06) ** 2)                      # waagrechte Prismenbänder
+    riffel = np.clip(0.7 * laengs + 0.5 * baender, 0, 1)
+    kratzer = np.clip(_schwelle(rausch2(40, 56, 2, (1.0, 0.04, 1.0)), 0.76, 0.81)
+                      + _schwelle(rausch2(55, 57, 2, (0.05, 1.0, 1.0)), 0.79, 0.84), 0, 1)
+    staub = np.clip(0.6 * np.exp(-rand / 0.045) + 0.45 * _schwelle(0.3 - v, 0.0, 0.3) ** 1.5
+                    + 0.18 * (rausch2(8, 58) - 0.5) + 0.15 * _schwelle(rausch2(25, 59), 0.65, 0.8), 0, 1)
+    vergilbt = np.array([0.84, 0.76, 0.48]) - (0.06 * v)[..., None] * np.array([0.0, 0.3, 1.0])
+    orange = np.array([0.85, 0.33, 0.04])
+    grund = np.where(blink[..., None], orange, vergilbt)
+    farbe = grund * (0.88 + 0.24 * riffel)[..., None]
+    farbe = farbe * (1 - 0.3 * kratzer[..., None]) + 0.85 * 0.3 * kratzer[..., None]
+    farbe = farbe * (1 - staub[..., None]) + np.array([0.30, 0.26, 0.2]) * staub[..., None]
+    alpha = np.clip(np.where(blink, 0.45, 0.13) + 0.08 * riffel + 0.18 * kratzer + 0.6 * staub, 0, 0.92)
+    rau_g = 0.05 + 0.2 * kratzer + 0.65 * staub
+    out[sglas] = (_png(farbe, alpha), mr_png(rau_g, np.zeros_like(rau_g)))
+    bau.leuchten_textur = out
+    bau.info["leuchten"] = {"groesse": n, "plaetze": [leu, sglas],
+                            "streuscheibe_alpha_median": round(float(np.median(alpha[:, :n])), 3)}
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Fahrwerk
 # ----------------------------------------------------------------------------------------------------------------------
 def _fahrwerk(bau: Bau):
@@ -1255,7 +1993,25 @@ def _anbauteile(bau: Bau):
     i = hu.N - 1
     H = hu.H[i]
     y = rl["y"] if rl["y"] is not None else float(H[hu.profil_index("seite_o"), 1]) + 0.06
-    for s in (1, -1):
+    reflektor = p["scheinwerfer"]["art"] == "reflektor"
+    if reflektor:
+        for s in (1, -1):
+            _rueckleuchte(bau, s * float(rl["x"]), y, float(rl["breite"]), float(rl["hoehe"]), s)
+        # Blinker unter den Scheinwerfern (zwischen Lampe und Stoßstange)
+        H0 = hu.H[0]
+        jl = _lampen_zeile(hu, 0)
+        y_lampe = float(H0[jl, 1])
+        st_y = (st.get("y") if st and st.get("y") is not None else float(H0[hu.profil_index("seite_u"), 1]) + 0.01)
+        y_st = st_y + (float(st["hoehe"]) / 2 if st else 0.0)
+        luecke = y_lampe - y_st
+        if luecke > 0.035:
+            sp = p["scheinwerfer"]["spalten"]
+            yb = 0.5 * (y_lampe + y_st)
+            xw = float(np.interp(yb, H0[1:hu.profil_index("schulter_u") + 1, 1],
+                                 H0[1:hu.profil_index("schulter_u") + 1, 0]))
+            for s in (1, -1):
+                _blinker(bau, s * 0.5 * (sp[0] + sp[1]) * xw, yb, 0.55 * (sp[1] - sp[0]) * xw, min(0.042, 0.6 * luecke))
+    for s in ((1, -1) if not reflektor else ()):
         x = s * float(rl["x"])
         z = _stirn_z(bau, "hinten", x, y)
         f = baustein("leuchte", {"art": "ruecklicht", "form": "rechteck", "breite": rl["breite"], "hoehe": rl["hoehe"],
@@ -1556,7 +2312,10 @@ def _innenraum(bau: Bau):
     lehne = 0.62
     for _ in range(3):
         z_k = z_v + 0.23 + lehne * math.sin(w) + 0.02
-        y_dach = min(_dach_innen_y(hu, z_k, x * x_s, float(p["fenster"]["dicke"])) for x in (0.6, 1.0, 1.35))
+        d_dach = float(p["fenster"]["dicke"])
+        if bau.kabine is not None:
+            d_dach = max(d_dach, float(p["kabine"]["tiefe"]))
+        y_dach = min(_dach_innen_y(hu, z_k, x * x_s, d_dach) for x in (0.6, 1.0, 1.35))
         lehne = max(0.3, min(0.62, (y_dach - 0.06 - by - 0.42) / math.cos(w)))
     for s in (1, -1):
         sitz(netz, (s * x_s, by + 0.30, z_v), lehne=lehne, neigung=neig, riss=bool(ir["riss"]) and s == lenk,
@@ -1570,8 +2329,22 @@ def _innenraum(bau: Bau):
     lehne = max(0.25, min(0.5, float(hu.f_guertel(z_h)) - by - 0.22))
     polster(netz, (0.0, by + 0.25 + lehne / 2, z_h + 0.25), (0.66, lehne / 2, 0.06), neigung=18, runde=0.42,
             nu=6, nv=4)
+    # Hutablage (Kabine mit Säulen): zwischen Rückbanklehne und Rückwand, in Höhe der Gürtellinie
+    if bau.kabine_stirn is not None:
+        z_r = bau.kabine_stirn[1]
+        z_l = z_h + 0.25 + 0.07
+        if z_r - z_l > 0.08:
+            i_r = hu.station_index(z_r)
+            y_a = float(hu.f_guertel(z_r)) - 0.03
+            xb = _innen_breite(hu, i_r, y_a, float(p["fenster"]["dicke"])) + 0.003
+            ab = [netz.punkt(q) for q in ((-xb, y_a, z_l), (xb, y_a, z_l), (xb, y_a, z_r), (-xb, y_a, z_r))]
+            unten = [netz.punkt(q) for q in ((-xb, y_a - 0.012, z_l), (xb, y_a - 0.012, z_l), (xb, y_a - 0.012, z_r),
+                                             (-xb, y_a - 0.012, z_r))]
+            netz.flaeche(ab, "SteelDark", False, hint=(0, 1, 0))
+            netz.flaeche(unten, "SteelDark", False, hint=(0, -1, 0))
+            netz.flaeche([ab[0], ab[1], unten[1], unten[0]], "SteelDark", False, hint=(0, 0, -1))
     # Armaturenbrett an der Stirnwand
-    i0 = hu.station_index(zv0)
+    i0 = hu.station_index(zv0 if bau.kabine_stirn is None else bau.kabine_stirn[0])
     za = hu.z[i0]
     yb = float(hu.f_guertel(za)) - 0.05
     breite = _innen_breite(hu, i0, yb + 0.03, float(p["fenster"]["dicke"])) + 0.004
@@ -1581,6 +2354,13 @@ def _innenraum(bau: Bau):
         zr = za + dp + 0.12
         mitte = np.array([lenk * x_s, yb + 0.12, zr])
         _lenkrad(netz, mitte, (za + dp - 0.02, yb - 0.08))
+        if bau.kabine is not None:
+            # Abdeckglas des Kombiinstruments (dunkles Glas) auf der Fahrerseite des Armaturenbretts
+            x0, x1 = lenk * x_s - 0.13, lenk * x_s + 0.13
+            z0, z1 = za - 0.01 + dp + 0.003, za - 0.01 + 0.9 * dp + 0.003
+            q = [netz.punkt(v) for v in ((x0, yb - 0.065, z0), (x1, yb - 0.065, z0), (x1, yb - 0.15, z1),
+                                         (x0, yb - 0.15, z1))]
+            netz.flaeche(q, "GlassDark", False, hint=(0, 0.4, 1))
     bau.info["innenraum"] = {"boden_y": round(by_v, 4), "boden_y_fond": round(by, 4), "vordersitze_z": round(z_v, 3),
                              "rueckbank_z": round(z_h, 3), "lehne": round(lehne_v, 3)}
 
@@ -1890,6 +2670,7 @@ def scheiben_backen(bau: Bau, groesse=None):
     staub = float(sc["staub"])
     if staub <= 0:
         return None
+    transparent = bool(sc.get("transparent"))
     n = int(groesse or sc["groesse"])
     sp, ze, nf = _atlas(p)
     felder = list(bau.scheiben_felder) + [None] * (nf - len(bau.scheiben_felder))
@@ -1915,32 +2696,59 @@ def scheiben_backen(bau: Bau, groesse=None):
         r2 = A.rauschen(pts, 14.0, seed + 42, 3)
         bahn = A.rauschen(pts, 10.0, seed + 43, 3, streckung=(1.0, 0.07, 1.0))
         gewaschen = _schwelle(bahn, 0.56, 0.72) * (0.35 + 0.4 * vv[m])     # Bahnen von oben, unten verlaufen sie
-        wert = (0.42 + (0.18 if feld["schraeg"] else 0.0) + 0.3 * unten + 0.35 * np.exp(-rand / 0.035)
-                + 0.45 * (r1 - 0.5) + 0.15 * (r2 - 0.5) - 0.25 * gewaschen)
-        d[m] = np.clip(wert * staub * 1.5, 0.0, 0.95)
-    glas = _srgb_lin(MATERIALIEN["GlassDark"][0])
+        if transparent:
+            # durchsichtig: Staub sitzt am Rand (Gummi, Wischerkante) und unten, die Mitte bleibt klar; Wasserbahnen
+            # waschen von oben senkrechte Streifen aus, feine Flecken (Regentropfen) liegen verstreut
+            tropfen = _schwelle(A.rauschen(pts, 60.0, seed + 44, 2), 0.66, 0.8)
+            unten_t = _schwelle(0.3 - vv[m], 0.0, 0.3)
+            wert = ((0.04 if feld["schraeg"] else 0.0) + 0.45 * unten_t ** 1.5 + 0.9 * np.exp(-rand / 0.04)
+                    + 0.2 * (r1 - 0.5) + 0.08 * (r2 - 0.5) + 0.12 * tropfen - 0.25 * gewaschen)
+            d[m] = np.clip(wert * staub * 1.4, 0.0, 1.0)
+        else:
+            wert = (0.42 + (0.18 if feld["schraeg"] else 0.0) + 0.3 * unten + 0.35 * np.exp(-rand / 0.035)
+                    + 0.45 * (r1 - 0.5) + 0.15 * (r2 - 0.5) - 0.25 * gewaschen)
+            d[m] = np.clip(wert * staub * 1.5, 0.0, 0.95)
+    if transparent:
+        d[k == nf - 1] = 0.85          # LOD1-Feld: ohne Innenraum fast undurchsichtig (dunkel, staubig)
+    glas = _srgb_lin(sc["ton"] if transparent else MATERIALIEN["GlassDark"][0])
     farbe = _srgb_lin(sc["farbe"])
     rgb = glas[None, None, :] * (1 - d[..., None]) + farbe[None, None, :] * d[..., None]
     rau = 0.08 + 0.82 * d
+    alpha = None
+    if transparent:
+        a0, a1 = (float(x) for x in sc["alpha"])
+        alpha = a0 + (a1 - a0) * np.clip(d, 0, 1)
+        alpha[k == nf - 1] = 0.94
+        rau = 0.05 + 0.8 * d
     import io
     from PIL import Image
     b = io.BytesIO()
     mr = np.zeros((n, n, 3), np.uint8)
     mr[..., 1] = np.round(np.clip(rau, 0, 1) * 255).astype(np.uint8)       # glTF: G = Rauheit, B = Metall (0)
     Image.fromarray(mr, "RGB").save(b, "PNG", optimize=True)
-    bau.scheiben_textur = (_png(rgb), b.getvalue())
+    bau.scheiben_textur = (_png(rgb, alpha), b.getvalue())
     bau.info["scheiben"] = {"groesse": n, "felder": nf, "staub_mittel": round(float(d.mean()), 3),
-                            "material": sc["material"]}
+                            "material": sc["material"], "transparent": transparent}
+    if transparent:
+        felder_a = alpha[k < len(bau.scheiben_felder)]
+        bau.info["scheiben"]["alpha"] = {"min": round(float(felder_a.min()), 3),
+                                         "median": round(float(np.median(felder_a)), 3),
+                                         "anteil_klar": round(float((felder_a <= 0.35).mean()), 3)}
     return bau.scheiben_textur
 
 
-def _png(rgb_linear):
+def _png(rgb_linear, alpha=None):
+    """PNG aus linearer Farbe (sRGB-kodiert); ``alpha`` (linear 0…1) ergibt ein RGBA-Bild."""
     import io
     from PIL import Image
     c = np.clip(np.asarray(rgb_linear, dtype=np.float64), 0, 1)
     srgb = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
     b = io.BytesIO()
-    Image.fromarray(np.round(srgb * 255).astype(np.uint8), "RGB").save(b, "PNG", optimize=True)
+    if alpha is None:
+        Image.fromarray(np.round(srgb * 255).astype(np.uint8), "RGB").save(b, "PNG", optimize=True)
+    else:
+        a = np.round(np.clip(np.asarray(alpha, float), 0, 1) * 255).astype(np.uint8)
+        Image.fromarray(np.dstack([np.round(srgb * 255).astype(np.uint8), a]), "RGBA").save(b, "PNG", optimize=True)
     return b.getvalue()
 
 
@@ -2013,14 +2821,32 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None):
 
     lack = bau.plan["textur"]["material"]
     schm = bau.plan["scheiben"]["material"]
+    transparent = bool(bau.plan["scheiben"].get("transparent"))
+    leu, sglas = leuchten_namen(bau.plan)
+    lt = bau.leuchten_textur or {}
     mats, mat_index = [], {}
     images, textures, samplers = [], [], []
     pt = bau.patina
 
+    def tex(daten, name):
+        samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
+        images.append({"bufferView": view(daten), "mimeType": "image/png", "name": name})
+        textures.append({"sampler": len(samplers) - 1, "source": len(images) - 1, "name": name})
+        return len(textures) - 1
+
     def material(name):
         if name not in mat_index:
             m = {"name": name, "extras": {"knetomati": {"platz": name}}}
-            if name == schm and bau.scheiben_textur is not None:
+            if name in lt:
+                farbe, mr = lt[name]
+                m["pbrMetallicRoughness"] = {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 1.0,
+                                             "roughnessFactor": 1.0, "baseColorTexture": {"index": tex(farbe, name)},
+                                             "metallicRoughnessTexture": {"index": tex(mr, name + "_MR")}}
+                m["extras"]["knetomati"] = {"textur": "leuchten" if name == leu else "streuscheibe", "eigen": True}
+                if name == sglas:
+                    m["alphaMode"] = "BLEND"
+                    m["doubleSided"] = True
+            elif name == schm and bau.scheiben_textur is not None:
                 ids = []
                 for k, daten in enumerate(bau.scheiben_textur):
                     samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
@@ -2032,6 +2858,9 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None):
                                              "roughnessFactor": 1.0, "baseColorTexture": {"index": ids[0]},
                                              "metallicRoughnessTexture": {"index": ids[1]}}
                 m["extras"]["knetomati"] = {"textur": "scheibe", "eigen": True}
+                if transparent:
+                    m["alphaMode"] = "BLEND"
+                    m["doubleSided"] = True
             elif name == lack and bau.textur is not None:
                 samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071})
                 images.append({"bufferView": view(bau.textur), "mimeType": "image/png", "name": name})
@@ -2044,8 +2873,12 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None):
                                                   MATERIALIEN["GlassDark"] if name == schm else ("#808080", 0, 0.8))
                 if name == lack:
                     farbe = bau.plan["patina"]["lack"]
-                m["pbrMetallicRoughness"] = {"baseColorFactor": [float(c) for c in _srgb_lin(farbe)] + [1.0],
+                alpha = GLASS_ALPHA if name == "Glass" else 1.0
+                m["pbrMetallicRoughness"] = {"baseColorFactor": [float(c) for c in _srgb_lin(farbe)] + [alpha],
                                              "metallicFactor": met, "roughnessFactor": rau}
+                if name == "Glass":            # gemeinsamer Platz: klares Glas, durchscheinend, beidseitig
+                    m["alphaMode"] = "BLEND"
+                    m["doubleSided"] = True
             if pt is not None:
                 m["extras"]["knetomati"]["patina"] = pt.beschreibung(name)
             mat_index[name] = len(mats)
@@ -2072,7 +2905,7 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None):
                 if f in netz.C:
                     col[k, c] = netz.C[f][pos_i]
         uv = uv.reshape(-1, 2)
-        if name not in (lack, schm):
+        if name not in (lack, schm) and name not in lt:
             uv = _uv_box(pos, nrm)
         col = col.reshape(-1, 3)
         schl = np.round(np.c_[pos, nrm, uv, col] * 1e5).astype(np.int64)
@@ -2135,15 +2968,18 @@ def liefern(plan, ordner, budget=None, patina_anwenden=True, log=print) -> dict:
     import patina as PT
     os.makedirs(ordner, exist_ok=True)
     erg = {}
-    textur, pat, scheiben = None, None, None
+    textur, pat, scheiben, leuchten = None, None, None, None
     for lod, datei in ((0, "modell.glb"), (1, "modell_lod1.glb")):
         bau = bauen(plan, lod)
         if lod == 0:
             textur = lack_backen(bau)
             pat = bau.patina
             scheiben = scheiben_backen(bau)
+            if bau.plan["scheinwerfer"]["art"] == "reflektor":
+                leuchten = leuchten_backen(bau)
         else:
             bau.textur, bau.patina, bau.scheiben_textur = textur, pat, scheiben
+            bau.leuchten_textur = leuchten
         pfad = os.path.join(ordner, datei)
         glb_schreiben(pfad, bau)
         if patina_anwenden:
@@ -2151,6 +2987,8 @@ def liefern(plan, ordner, budget=None, patina_anwenden=True, log=print) -> dict:
             regeln = dict(PATINA_REGELN, **{lack: {"art": "textur"}})
             if bau.plan["scheiben"]["material"] != "GlassDark":
                 regeln[bau.plan["scheiben"]["material"]] = {"art": "textur"}
+            for name in leuchten_namen(bau.plan):
+                regeln[name] = {"art": "textur"}
             pv = PT.patina(bau.plan["patina"]["stufe"], regeln,
                            parameter={"boden_y": 0.0, "griffstellen": bau.griffstellen}, seed=bau.plan["patina"]["seed"])
             g = PT._glb_skin().Glb.lesen(pfad)

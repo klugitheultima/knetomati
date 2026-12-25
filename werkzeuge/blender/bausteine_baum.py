@@ -66,6 +66,22 @@ _GEMEINSAM = {
     "fall_richtung": None,               # Grad (0 = +X, 90 = vorn −Z); None = so, dass das Oberteil flach liegt
     "blattmaske_im_glb": True,
     "material": "Vegetation",
+    # Hängeform (Trauerwuchs, z. B. Hängebirke); aus = bisheriges Verhalten
+    "haengezweige": False,               # Zweige wachsen kurz bogenförmig nach außen und hängen dann senkrecht herab
+    "haenge_bogen": [0.2, 0.5],          # Bogenlänge (m) bis der Zweig senkrecht hängt
+    "haenge_tief": 0.27,                 # Zweigspitzen nicht tiefer als dieser Anteil der Höhe
+    "wipfel_zweige": 0,                  # Hängezweige am Leittrieb
+    "zweig_laub_ab": 0.25,               # Laub an Zweigen ab diesem Anteil der Zweiglänge
+    "karten_haengen": 0.0,               # Kartenachse 0 = längs des Zweigs … 1 = senkrecht nach unten (Nahstufe)
+    "karten_haengen_mittel": None,       # dasselbe für die Mittelstufe (None = wie Nahstufe)
+    "karte_mittel": None,                # Kartengröße [Länge, Breite] der Mittelstufe (None = aus karte abgeleitet)
+    "karten_mittel_je_bueschel": 2,      # Karten je Büschel in der Mittelstufe (1 = Vorhangkarte nach außen)
+    "mittel_vorhang": False,             # Mittelstufe: je Hängezweig eine lange Vorhangkarte (Hängeform)
+    "mittel_ohne_aeste": False,          # Mittelstufe: Äste nicht als Röhre (Budget ganz für die Vorhangkarten)
+    "zweig_roehre_anteil": 1.0,          # Anteil der Laubzweige mit Röhrenansatz (Rest zeigen nur die Karten)
+    "karten_normal_oben": 0.7,           # Aufwärtsanteil der Kartennormalen (Kronenschattierung)
+    "fern_volumen": False,               # Fernstufe als geschlossenes Kronenvolumen statt Kreuzkarten
+    "volumen_seiten": 8,
 }
 
 ARTEN = {
@@ -75,20 +91,23 @@ ARTEN = {
         "stamm_radius": 0.17, "stamm_spitze": 0.012, "stamm_neigung": 2.0, "stamm_schwung": 0.012,
         "wurzelanlauf": 0.35, "stamm_bis": 1.0,
         "rinde": "birke",
-        "kronenansatz": 0.38, "kronenform": "oval", "kronen_bauch": 0.42,
-        "aeste": 20, "quirl": 1, "ast_von": 0.36, "ast_bis": 0.94,
-        "ast_winkel": [52.0, 28.0],          # Grad gegen die Senkrechte unten / oben
-        "ast_laenge": 2.3, "ast_radius": 0.40, "ast_schwerkraft": 0.42, "ast_aufbiegen": 0.0, "ast_zufall": 0.10,
+        "kronenansatz": 0.38, "kronenform": "haenge", "kronen_bauch": 0.42,
+        "aeste": 17, "quirl": 1, "ast_von": 0.39, "ast_bis": 0.92,
+        "ast_winkel": [50.0, 24.0],          # Grad gegen die Senkrechte unten / oben: schräg aufwärts
+        "ast_laenge": 2.3, "ast_radius": 0.40, "ast_schwerkraft": 0.30, "ast_aufbiegen": 0.0, "ast_zufall": 0.10,
         "einseitig": [0.0, 0.0],
-        "zweige": 7, "zweig_von": 0.2, "zweig_laenge": [0.7, 1.8], "zweig_winkel": 70.0, "zweig_schwerkraft": 2.6,
-        "zweig_radius": 0.016, "zweig_aufbiegen": 0.0,
+        "zweige": 10, "zweig_von": 0.22, "zweig_laenge": [1.3, 3.0], "zweig_winkel": 70.0, "zweig_schwerkraft": 2.6,
+        "zweig_radius": 0.014, "zweig_aufbiegen": 0.0,
         "feinzweige": 0,
-        "laub": "blatt", "karte": [0.62, 0.48], "karten_abstand": 0.30, "karten_je_bueschel": 2, "zweig_roehre": 0.45,
-        "laub_ab": 0.0, "laub_ast_ab": 0.55, "karten_neigung": 0.0,
+        "haengezweige": True, "haenge_bogen": [0.2, 0.5], "haenge_tief": 0.27, "wipfel_zweige": 9,
+        "zweig_laub_ab": 0.06, "karten_haengen": 0.55, "karten_haengen_mittel": 0.9, "karte_mittel": [1.7, 0.8],
+        "fern_volumen": True, "zweig_roehre_anteil": 0.45, "karten_mittel_je_bueschel": 1, "mittel_ohne_aeste": True, "mittel_vorhang": True, "karten_normal_oben": 1.4,
+        "laub": "blatt", "karte": [0.66, 0.44], "karten_abstand": 0.30, "karten_je_bueschel": 2, "zweig_roehre": 0.25,
+        "laub_ab": 0.0, "laub_ast_ab": 0.7, "karten_neigung": 0.0,
         "bruch_hoehe": 0.336,
-        "jung": {"seed": 21, "breite": 2.42, "tiefe": 1.98, "aeste": 12, "ast_winkel": [40.0, 22.0],
-                 "ast_schwerkraft": 0.35, "kronenansatz": 0.36, "ast_von": 0.34, "zweige": 7,
-                 "zweig_laenge": [0.5, 1.3], "bruch_hoehe": 0.36},
+        "jung": {"seed": 21, "breite": 2.42, "tiefe": 1.98, "aeste": 12, "ast_winkel": [40.0, 20.0],
+                 "ast_schwerkraft": 0.25, "kronenansatz": 0.36, "ast_von": 0.34, "zweige": 8,
+                 "zweig_laenge": [0.7, 1.8], "haenge_tief": 0.24, "wipfel_zweige": 6, "bruch_hoehe": 0.36},
     },
     "kiefer": {
         **_GEMEINSAM,
@@ -191,7 +210,7 @@ def parameter(art: str, ueberschreiben: dict | None = None, jung: bool = False) 
 # Netz (Dateiachsen) mit allen Attributen
 # ----------------------------------------------------------------------------
 class Netz:
-    """Dreiecksnetz in Teilen (numpy). art je Ecke: 0 Rinde, 1 Laub, 2 Bruchfläche."""
+    """Dreiecksnetz in Teilen (numpy). art je Ecke: 0 Rinde, 1 Laubkarte, 2 Bruchfläche, 3 Laubvolumen."""
 
     def __init__(self):
         self.teile = []
@@ -332,7 +351,88 @@ def _huelle_faktor(form, u):
         return max(0.2, 1.0 - 0.8 * u)
     if form == "vase":
         return 0.7 + 0.3 * u
+    if form == "haenge":
+        # Hängebirke: locker hochoval, längste Äste im unteren Drittel bis zur Mitte, oben rundlich-spitz
+        return max(0.2, math.sin(math.pi * (0.15 + 0.85 * u)) ** 0.7 * (1.0 - 0.3 * u))
     return 1.0
+
+
+def _haengelinie(start, aussen, L, bogen, e0, rng, schritt=0.12, neigung=0.14):
+    """Mittellinie eines Hängezweigs: startet in Richtung `aussen` (waagrecht, Einheitsvektor), um e0 (rad)
+    angehoben, biegt sich auf der Bogenlänge `bogen` weich nach unten und hängt dann fast senkrecht (um `neigung`
+    nach außen geneigt), mit leichtem seitlichem Pendeln."""
+    n = max(4, int(math.ceil(L / schritt)))
+    ds = L / n
+    oben = np.array([0.0, 1.0, 0.0])
+    seit = _n3(_x3(oben, aussen))
+    ph = rng.uniform(0, 6.28, 2)
+    amp = rng.uniform(0.03, 0.1)
+    e1 = -math.pi / 2 + neigung
+    p = np.array(start, float)
+    pts = [p.copy()]
+    for i in range(1, n + 1):
+        s = (i - 0.5) * ds
+        k = min(1.0, s / max(bogen, 1e-3))
+        k = k * k * (3 - 2 * k)
+        e = e0 + (e1 - e0) * k
+        w = amp * math.sin(ph[0] + s * 2.3)
+        h = aussen * math.cos(w) + seit * math.sin(w)
+        d = h * math.cos(e) + oben * math.sin(e) + seit * (0.05 * math.sin(ph[1] + s * 3.1))
+        p = p + _n3(d) * ds
+        pts.append(p.copy())
+    return np.array(pts)
+
+
+def _haengezweige(p, aeste, haupt, stamm, rng):
+    """Hängeform: an jedem Hauptast viele lange, dünne Zweige, die kurz nach außen bogen und dann wie ein Vorhang
+    senkrecht herabhängen (Spitzen nicht tiefer als `haenge_tief` × Höhe); dazu einige am Leittrieb."""
+    H = p["hoehe"]
+    y_min = p["haenge_tief"] * H
+    oben = np.array([0.0, 1.0, 0.0])
+
+    def zweig(eltern, t, aussen, L):
+        pe, de, re = eltern.an(t)
+        bogen = rng.uniform(*p["haenge_bogen"])
+        e0 = math.radians(rng.uniform(5, 35))
+        tief = y_min * rng.uniform(1.0, 1.3)
+        L = min(L, max(0.35, pe[1] - tief + bogen * 0.5))
+        pts = _haengelinie(pe, aussen, L, bogen, e0, rng)
+        r0 = min(p["zweig_radius"] * rng.uniform(0.8, 1.2), re * 0.8)
+        tt = np.linspace(0, 1, len(pts))
+        a = Ast(pts, r0 + (max(0.004, r0 * 0.3) - r0) * tt, 2, ende="spitz", eltern=eltern, t_eltern=t,
+                laub=p["laub"] is not None)
+        eltern.kinder.append(a)
+        aeste.append(a)
+
+    for (a, _, u) in haupt:
+        nz = max(3, int(round(p["zweige"] * min(1.4, a.laenge() / p["ast_laenge"] + 0.3))))
+        basis = a.pts[0]
+        for i in range(nz):
+            tz = p["zweig_von"] + (1 - p["zweig_von"]) * (i + rng.uniform(0.15, 0.85)) / nz
+            pe, de, re = a.an(tz)
+            hz = np.array([pe[0] - basis[0], 0.0, pe[2] - basis[2]])
+            if float(hz @ hz) < 1e-4:
+                hz = np.array([de[0], 0.0, de[2]])
+            hz = _n3(hz) if float(hz @ hz) > 1e-8 else np.array([1.0, 0.0, 0.0])
+            seite = 1 if i % 2 == 0 else -1
+            aussen = _n3(_rot3(hz, oben, seite * rng.uniform(0.25, 1.15)))
+            L = rng.uniform(*p["zweig_laenge"]) * (0.55 + 0.6 * tz)
+            zweig(a, tz, aussen, L)
+        # Astspitze: ein Zweig hängt direkt vom Astende (keine kahlen Spitzen, die wie Nadelbaumäste abstehen)
+        pe, de, re = a.an(1.0)
+        hz = np.array([de[0], 0.0, de[2]])
+        hz = _n3(hz) if float(hz @ hz) > 1e-6 else np.array([1.0, 0.0, 0.0])
+        zweig(a, 0.985, hz, rng.uniform(*p["zweig_laenge"]) * 0.9)
+    # Leittrieb: Wipfel mit kürzeren Hängezweigen rundum
+    nw = int(p.get("wipfel_zweige", 0))
+    k = p["kronenansatz"]
+    az0 = rng.uniform(0, 2 * math.pi)
+    for i in range(nw):
+        t = (k + 0.45 * (1 - k)) + (0.985 - (k + 0.45 * (1 - k))) * (i + rng.uniform(0.2, 0.8)) / max(nw, 1)
+        az = az0 + i * math.radians(137.5)
+        aussen = np.array([math.cos(az), 0.0, -math.sin(az)])
+        L = rng.uniform(*p["zweig_laenge"]) * 0.55 * (1.15 - 0.6 * (i / max(nw, 1)))
+        zweig(stamm, t, aussen, L)
 
 
 def skelett(p: dict) -> list[Ast]:
@@ -478,7 +578,9 @@ def skelett(p: dict) -> list[Ast]:
         stamm.laub = p["laub"] is not None
 
     # --- Zweige (Ordnung 2) an Hauptästen ------------------------------------------------------------
-    if art != "totholz":
+    if art != "totholz" and p.get("haengezweige"):
+        _haengezweige(p, aeste, haupt, stamm, rng)
+    elif art != "totholz":
         for (a, _, u) in haupt:
             nz = max(2, int(round(p["zweige"] * min(1.3, a.laenge() / p["ast_laenge"] + 0.3))))
             for i in range(nz):
@@ -615,6 +717,11 @@ def _abtasten(ast, ringabstand, extra=(), kragen=True):
             break
         out.append(x)
     out.append(L)
+    if ast.baender:
+        # Farbbänder liegen auf eigenen Ringpaaren: reguläre Ringe direkt daneben sind überflüssig
+        kanten = np.array([e for e in extra if 0 < e < L])
+        if len(kanten):
+            out = [v for v in out if v in (0.0, L) or np.abs(kanten - v).min() > 0.45 * step]
     out = sorted(set(round(v, 5) for v in list(out) + [e for e in extra if 0 < e < L]))
     # Krümmung: zusätzliche Ringe, wo die Achse stark knickt
     return np.array(out)
@@ -851,8 +958,31 @@ def laub(netz, p, aeste, stufe, dichte, rng, mitte_krone, nur=None):
         return
     abstand = p["karten_abstand"] * (kf ** 1.15) / max(dichte, 1e-3)
     Lk, Wk = Lk * kf ** 0.8, Wk * kf ** 0.8
+    if stufe == 1 and p.get("karte_mittel"):
+        Lk, Wk = p["karte_mittel"]
+    haengen = p.get("karten_haengen", 0.0)
+    if stufe == 1 and p.get("karten_haengen_mittel") is not None:
+        haengen = p["karten_haengen_mittel"]
+    unten = np.array([0.0, -1.0, 0.0])
+    vorhang = stufe == 1 and p.get("mittel_vorhang")
     for a in aeste:
         if not a.laub or (nur is not None and a.id not in nur) or stufe in getattr(a, "ohne_stufen", ()):
+            continue
+        if vorhang and a.ordnung >= 2:
+            # Mittelstufe Hängeform: je Hängezweig eine lange Vorhangkarte vom Ansatz bis zur Spitze (Anteil = dichte)
+            if _hash01(a.id, 9.1) >= dichte:
+                continue
+            p0, p1 = a.pts[0], a.pts[-1]
+            d = _n3(p1 - p0 + rng.normal(0, 0.05, 3))
+            rad = np.array([p0[0] - mitte_krone[0], 0.0, p0[2] - mitte_krone[2]])
+            rad = _n3(rad) if float(rad @ rad) > 1e-6 else np.array([1.0, 0.0, 0.0])
+            q = _n3(_x3(np.array([0.0, 1.0, 0.0]), rad) + rng.normal(0, 0.25, 3))
+            aussen = _n3(rad + np.array([0, p.get("karten_normal_oben", 0.7), 0]))
+            Lv = float(np.linalg.norm(p1 - p0)) * 1.08 + 0.25
+            _karte(Pl, Nl, U1, Cl, Il, p0 - d * 0.12, d, q, Lv, Wk * rng.uniform(0.8, 1.15), aussen,
+                   rng.uniform(*ALPHA_BEREICH), rng.random() < 0.5)
+            continue
+        if vorhang and a.ordnung == 1:
             continue
         if stufe > 0 and a.ordnung >= 2:
             continue
@@ -862,24 +992,32 @@ def laub(netz, p, aeste, stufe, dichte, rng, mitte_krone, nur=None):
         elif a.ordnung == 1 and stufe == 0:
             von = L * p["laub_ast_ab"]
         else:
-            von = L * (0.25 if a.ordnung >= 2 else 0.3)
+            von = L * (p.get("zweig_laub_ab", 0.25) if a.ordnung >= 2 else 0.3)
         x = von + rng.uniform(0, abstand)
         while x < L + abstand * 0.3:
             t = min(x / L, 1.0)
             pe, de, re = a.an(t)
             # Büschel: Achse = Zweigrichtung, leicht zufällig, Laub hängt/steht nach Art
             d = _n3(de + rng.normal(0, 0.25, 3))
+            if haengen > 0:
+                h = haengen * (0.3 if a.ordnung == 0 and stufe == 0 else 1.0)   # Leittrieb: Wipfel steht eher
+                d = _n3(d * (1 - h) + unten * h)                     # Büschel hängt (Trauerform)
             if p["laub"] == "nadel":
                 d = _n3(d + np.array([0, 0.25, 0]))
             aussen = (pe - mitte_krone) * np.array([1.0, 0.5, 1.0])
-            aussen = _n3(_n3(aussen) + np.array([0, 0.7, 0]))     # aus der Krone heraus, leicht nach oben
+            aussen = _n3(_n3(aussen) + np.array([0, p.get("karten_normal_oben", 0.7), 0]))   # aus der Krone, nach oben
             q0 = _rot3(_senkrecht(d), d, rng.uniform(0, math.pi))
             if p["laub"] == "nadel" and p["karten_neigung"] > 0:
                 # eine Karte möglichst waagrecht (Schirm), die zweite senkrecht dazu
                 hq = _x3(d, np.array([0.0, 1.0, 0.0]))
                 if float(hq @ hq) > 0.04:
                     q0 = _n3(_n3(hq) * p["karten_neigung"] + q0 * (1 - p["karten_neigung"]))
-            n_k = p["karten_je_bueschel"] if stufe == 0 else 2
+            n_k = p["karten_je_bueschel"] if stufe == 0 else p.get("karten_mittel_je_bueschel", 2)
+            if n_k == 1:
+                # Einzelkarte als Vorhang: Fläche quer zur Richtung aus der Krone (zeigt nach außen)
+                rad = np.array([pe[0] - mitte_krone[0], 0.0, pe[2] - mitte_krone[2]])
+                if float(rad @ rad) > 1e-6:
+                    q0 = _n3(_x3(np.array([0.0, 1.0, 0.0]), _n3(rad)) + rng.normal(0, 0.2, 3))
             sc = rng.uniform(0.8, 1.2) * (0.75 + 0.25 * min(1.0, t + 0.3))
             alpha = rng.uniform(*ALPHA_BEREICH)
             versatz = -d * Lk * sc * 0.18
@@ -924,6 +1062,99 @@ def fernkrone(netz, p, aeste, rng, mitte_krone, anzahl):
     netz.teil(Pl, Nl, np.c_[np.array(U1)[:, 0], np.zeros(len(Pl))], U1, Cl, Il, 1)
 
 
+UV2_LAUBVOLUMEN = (-1.0, -1.0)
+
+
+def fernvolumen(netz, p, aeste, rng, ringe=4, seiten=None):
+    """Fernstufe als geschlossenes Kronenvolumen (keine Kreuzkarten): ein glockenförmiger Körper um das Skelett der
+    laubtragenden Achsen. Radius je Höhe und Richtung aus dem Skelett; der untere Rand ist gezackt (Vorhang der
+    Hängezweige), die Unterseite ist zum Stamm hin hohl gewölbt. Kodierung: UV2 (−1, −1), COLOR_0 rgb 0,5 und
+    a = ein Zufallswert je Volumen, UV.y = Kronenhöhe (wird nach dem Einpassen gesetzt). Netzart 3."""
+    m = int(seiten or p.get("volumen_seiten", 8))
+    stamm = aeste[0]
+    Q = [a.pts for a in aeste if a.laub and a.ordnung >= 1]
+    k = p["kronenansatz"]
+    Q.append(stamm.pts[stamm.pts[:, 1] >= stamm.pts[:, 1].max() * (k + 0.4 * (1 - k))])
+    Q = np.vstack(Q)
+    y_top = float(Q[:, 1].max()) + 0.25
+    y_bot = float(Q[:, 1].min())
+    if y_top - y_bot < 0.5:
+        return
+
+    def achse(y):
+        return np.array([float(np.interp(y, stamm.pts[:, 1], stamm.pts[:, 0])), 0.0,
+                         float(np.interp(y, stamm.pts[:, 1], stamm.pts[:, 2]))])
+    rel = Q - np.array([achse(y) for y in Q[:, 1]])
+    az = np.arctan2(-rel[:, 2], rel[:, 0])
+    rr = np.hypot(rel[:, 0], rel[:, 2])
+    u_q = (Q[:, 1] - y_bot) / (y_top - y_bot)
+    sek = ((az % (2 * math.pi)) / (2 * math.pi) * m + 0.5).astype(int) % m
+    us = list(np.linspace(0.9, 0.2, max(1, ringe))) if ringe > 1 else [0.5]
+
+    def radius(u, j, band):
+        sel = (np.abs(u_q - u) < band) & ((sek == j) | (sek == (j + 1) % m) | (sek == (j - 1) % m))
+        r = float(np.percentile(rr[sel], 92)) if sel.sum() >= 3 else 0.0
+        return r
+    R = np.zeros((len(us), m))
+    for i, u in enumerate(us):
+        for j in range(m):
+            R[i, j] = radius(u, j, 0.16)
+    R = np.maximum(R, 0.25)
+    R *= np.clip(1.12 - 0.4 * np.array(us) ** 2, 0.6, 1.0)[:, None]                  # eiförmig: oben schmaler
+    R = (R + np.roll(R, 1, 1) * 0.5 + np.roll(R, -1, 1) * 0.5) / 2.0 * 1.08        # glätten, Kartenüberstand
+    # Ringe: Spitze, Zwischenringe, gezackter Saum (Vorhang); innen hohler Scheitel über dem Kronenansatz
+    P, ring_idx = [], []
+    y_ap = y_top - 0.15
+    P.append(achse(y_ap) + np.array([0.0, y_ap, 0.0]))
+    for i, u in enumerate(us):
+        y = y_bot + u * (y_top - y_bot)
+        idx = []
+        for j in range(m):
+            w = 2 * math.pi * j / m + 0.25 * (i % 2)
+            f = R[i, j] * rng.uniform(0.85, 1.1)
+            idx.append(len(P))
+            P.append(achse(y) + np.array([math.cos(w) * f, y, -math.sin(w) * f]))
+        ring_idx.append(idx)
+    saum = []
+    y_s1 = y_bot + us[-1] * (y_top - y_bot)
+    for j in range(m):
+        w = 2 * math.pi * j / m + 0.25 * (len(us) % 2)
+        y = y_bot + ((0.0 if j % 2 == 0 else 0.55) + rng.uniform(0, 0.3)) * (y_s1 - y_bot)
+        f = R[-1, j] * rng.uniform(0.88, 1.0)
+        saum.append(len(P))
+        P.append(achse(y) + np.array([math.cos(w) * f, y, -math.sin(w) * f]))
+    ring_idx.append(saum)
+    y_innen = min(y_s1, y_bot + 0.55 * (y_s1 - y_bot) + 0.6)
+    innen = len(P)
+    P.append(achse(y_innen) + np.array([0.0, y_innen, 0.0]))
+    P = np.array(P)
+    I = [(0, ring_idx[0][(j + 1) % m], ring_idx[0][j]) for j in range(m)]
+    for a_, b_ in zip(ring_idx[:-1], ring_idx[1:]):
+        for j in range(m):
+            j1 = (j + 1) % m
+            I += [(a_[j], a_[j1], b_[j1]), (a_[j], b_[j1], b_[j])]
+    I += [(innen, saum[j], saum[(j + 1) % m]) for j in range(m)]
+    I = np.array(I)
+    # Umlauf nach außen (Vorderseite zeigt aus dem Volumen): an der Mitte prüfen
+    mitte = P[:-1].mean(0)
+    t = P[I]
+    fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    if float((fn * (t.mean(1) - mitte)).sum(1)[:len(I) - m].mean()) < 0:
+        I = I[:, ::-1]
+        t = P[I]
+        fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    N = np.zeros_like(P)
+    for c in range(3):
+        np.add.at(N, I[:, c], fn)
+    N = _norm(N)
+    N[innen] = (0.0, -1.0, 0.0)
+    alpha = rng.uniform(*ALPHA_BEREICH)
+    C = np.tile([LAUB_RGB, LAUB_RGB, LAUB_RGB, alpha], (len(P), 1))
+    w_uv = np.arctan2(-(P[:, 2] - mitte[2]), P[:, 0] - mitte[0]) / (2 * math.pi) % 1.0
+    uv0 = np.c_[w_uv, np.zeros(len(P))]
+    netz.teil(P, N, uv0, np.tile(UV2_LAUBVOLUMEN, (len(P), 1)), C, I, 3)
+
+
 # ----------------------------------------------------------------------------
 # Bauen
 # ----------------------------------------------------------------------------
@@ -943,6 +1174,8 @@ def _gebaut(p, a, stufe):
     if stufe in getattr(a, "ohne_stufen", ()):
         return False
     if stufe == 2 and a.ordnung >= 1 and p["_art"] != "totholz":
+        return False
+    if stufe == 1 and a.ordnung >= 1 and p.get("mittel_ohne_aeste"):
         return False
     if stufe == 2 and p["_art"] == "totholz" and a.ordnung >= 2 and a.laenge() < 1.2:
         return False
@@ -965,6 +1198,8 @@ def _rinde(netz, p, aeste, stufe, ab_hoehe=None, bis_hoehe=None, nur=None):
         ab, bis, ende = 0.0, None, None
         if a.ordnung >= 2 and p["laub"] and stufe == 0:
             # Laubzweige: nur der kräftige Ansatz als Röhre (1 Segment), den Rest zeigen die Blattkarten
+            if _hash01(a.id, 3.7) >= p.get("zweig_roehre_anteil", 1.0):
+                continue
             bis, ende = a.laenge() * p.get("zweig_roehre", 0.45), "offen"
         if a.ordnung == 0 and (ab_hoehe is not None or bis_hoehe is not None):
             s = a.s_werte()
@@ -1054,7 +1289,7 @@ def _beste_drehung(p, aeste, schritt=5, bereich=None):
 
 
 def _kronenhoehe(d, y0=None, y1=None):
-    m = d["art"] == 1
+    m = (d["art"] == 1) | (d["art"] == 3)
     if not m.any():
         return None
     y = d["P"][m, 1]
@@ -1073,7 +1308,9 @@ def _bauen_intakt(p, aeste, stufe, dichte, seed_laub, rinde=None):
     rng = np.random.default_rng(seed_laub)
     mk = _krone_mitte(p, aeste)
     if p["laub"]:
-        if stufe == 2:
+        if stufe == 2 and p.get("fern_volumen"):
+            fernvolumen(netz, p, aeste, rng, ringe=int(dichte))
+        elif stufe == 2:
             fernkrone(netz, p, aeste, rng, mk, anzahl=int(dichte))
         else:
             laub(netz, p, aeste, stufe, dichte, rng, mk)
@@ -1089,7 +1326,7 @@ def baue(art, ueberschreiben=None, stufe=0, jung=False, budget=None):
         _beste_drehung(p, aeste)
     # 1. grob bauen, Skelett auf die Hülle strecken (Röhren bleiben rund; zweimal, weil Karten nicht mitwachsen),
     # 2. fein bauen, Netz exakt einpassen
-    dichte = 1.0 if stufe < 2 else 6
+    dichte = 1.0 if stufe < 2 else (2 if p.get("fern_volumen") else 6)
     streckung = None
     for _ in range(2):
         # zum Strecken reicht die grobe Stufe (gleiches Skelett, schnell); fein wird danach exakt eingepasst
@@ -1145,7 +1382,7 @@ def _budget_bauen(p, aeste, stufe, budget, dichte):
     if not p["laub"]:
         return bau(dichte), dichte
     if stufe == 2:
-        d = 30
+        d = 4 if p.get("fern_volumen") else 30
         while d > 1 and bau(d).dreiecke() > budget:
             d -= 1
         return bau(d), d
@@ -1199,7 +1436,9 @@ def baue_zerstoert(p, aeste, stufe, abbildung, krone, budget, dichte_hint=1.0):
     _kappe(oben, p, pe, -de, re, rng, H, seiten=(8, 5, 4)[stufe])
     if p["laub"]:
         mk = _krone_mitte(p, aeste)
-        if stufe == 2:
+        if stufe == 2 and p.get("fern_volumen"):
+            fernvolumen(oben, p, [aeste[0]] + [x for x in aeste if x.id in oben_ids], rng, ringe=2, seiten=6)
+        elif stufe == 2:
             fernkrone(oben, p, [x for x in aeste if x.id in oben_ids or x.id == 0], rng, mk, anzahl=3)
         else:
             laub(oben, p, aeste, stufe, dichte_hint * 0.55, rng, mk, nur=oben_ids | {0})
@@ -1236,13 +1475,13 @@ def baue_zerstoert(p, aeste, stufe, abbildung, krone, budget, dichte_hint=1.0):
     N = _rot(d["N"], achse, w)
     # Oberteil seitlich vom Stumpf weg und auf den Boden
     P += fall * 0.35
-    lauf = d["art"] != 1
+    lauf = (d["art"] != 1) & (d["art"] != 3)
     ymin = P[lauf, 1].min() if lauf.any() else P[:, 1].min()
     P[:, 1] -= ymin - 0.01
     # Laub und Äste unter dem Boden flachdrücken (liegt auf)
     unten = P[:, 1] < 0.02
     P[unten, 1] = 0.02 + (P[unten, 1] - 0.02) * 0.05
-    m = d["art"] == 1
+    m = (d["art"] == 1) | (d["art"] == 3)
     P[m, 1] = 0.03 + (P[m, 1] - 0.03).clip(0) * 0.7
     d["P"], d["N"] = P, N
     netz = Netz()
@@ -1494,7 +1733,22 @@ def _zweig_nadel(lw, rng, x0, y0, x1, y1, nadel_l, farben, dicke, dichte=1.0):
             lw.strich((px, py), (ex, ey), dicke * 0.42, dicke * 0.2, np.clip(f, 0, 1), spitze)
 
 
-def blattmaske(art: str, n: int = 1024, stufe: int = 0, seed: int = 4, ausgleich: float = 2.0, ss: int = 2):
+def volumen_textur(art: str = "birke", n: int = 8, ausgleich: float = 2.0):
+    """Kleine Textur für die Fernstufe mit Kronenvolumen (Sampler MIRRORED_REPEAT): UV2 (−2, −2) landet auf der Ecke
+    (0, 0) = deckend weiß (Rinde zeigt COLOR_0), UV2 (−1, −1) auf der Ecke (1, 1) = deckende Laubfarbe, im linearen
+    Licht für die Vertexfarbe 0,5 ausgeglichen. So sieht das Volumen außerhalb des Spiels grün aus, die Kodierung
+    bleibt unverändert."""
+    farbe = {"birke": (104, 150, 50), "kiefer": (50, 80, 48)}.get(art, (90, 130, 50))
+    lin = np.clip(_srgb_zu_lin(np.array(farbe) / 255) * ausgleich, 0, 1)
+    out = np.zeros((n, n, 4), np.uint8)
+    out[..., :3] = np.round(_lin_zu_srgb(lin) * 255)
+    out[..., 3] = 255
+    out[:n // 2, :n // 2] = 255
+    return out
+
+
+def blattmaske(art: str, n: int = 1024, stufe: int = 0, seed: int = 4, ausgleich: float = 2.0, ss: int = 2,
+               haengend: bool = False):
     """RGBA-Blattmaske (uint8). stufe 0: ein Zweig je Karte; stufe ≥ 1: dichter Büschel für große Karten.
     ausgleich: Farbe wird für die neutrale Vertexfarbe 0,5 im linearen Licht verdoppelt (Vorschau = Zielfarbe).
     Das Eckpixel (0,0) ist deckend weiß (Rinde mit UV2 = (−2, −2) und CLAMP_TO_EDGE)."""
@@ -1513,6 +1767,15 @@ def blattmaske(art: str, n: int = 1024, stufe: int = 0, seed: int = 4, ausgleich
                 w = -math.pi / 2 + s_ * rng.uniform(0.45, 0.75)
                 _zweig_birke(lw, rng, N * 0.5, y0, N * 0.5 + math.cos(w) * L, y0 + math.sin(w) * L, 6,
                              N * 0.085, farben, N * 0.005)
+        elif haengend:
+            # Vorhang für große Karten: viele lange Zweige hängen schmal gefächert von der Kartenbasis herab
+            for i in range(13):
+                x0 = N * (0.5 + rng.uniform(-0.2, 0.2))
+                y0 = N * rng.uniform(0.86, 0.985)
+                w = -math.pi / 2 + (x0 / N - 0.5) * 0.9 + rng.uniform(-0.18, 0.18)
+                L = N * rng.uniform(0.5, 0.9)
+                _zweig_birke(lw, rng, x0, y0, x0 + math.cos(w) * L, max(N * 0.04, y0 + math.sin(w) * L), 10,
+                             N * 0.07, farben, N * 0.004)
         else:
             for i in range(11):
                 w = -math.pi / 2 + rng.uniform(-1.0, 1.0)
@@ -1714,7 +1977,12 @@ def liefern(art, ordner, ueberschreiben=None, name=None, texturen=True, log=prin
                 f.write(png(nk))
         elif p0["blattmaske_im_glb"]:
             for s, n in ((0, 1024), (1, 512), (2, 512)):
-                m = blattmaske(art, n, stufe=s)
+                if s == 2 and p0.get("fern_volumen"):
+                    m = volumen_textur(art)
+                elif s >= 1 and p0.get("haengezweige"):
+                    m = blattmaske(art, n, stufe=s, haengend=True)
+                else:
+                    m = blattmaske(art, n, stufe=s)
                 bilder[s] = [png(m)]
                 with open(os.path.join(ordner, f"blattmaske{'' if s == 0 else '_lod' + str(s)}_vorschau.png"),
                           "wb") as f:
@@ -1750,8 +2018,11 @@ def liefern(art, ordner, ueberschreiben=None, name=None, texturen=True, log=prin
                                 "kodierung": "UV2: Rinde (-2,-2), Blattkarte 0..1; UV.y Laub = Kronenhöhe; "
                                              "COLOR_0.a Laub = Zufallswert je Karte; Rinde COLOR_0 = Rindenfarbe",
                                 "hinweis": "Zerstört-Fassung ist der Knoten <modell>_zerstoert (ausgeblendet)."}}
-            glb_schreiben(os.path.join(ordner, datei), knoten, material_fuer(p, bool(bilder)),
-                          bilder.get(stufe), ax)
+            mat = material_fuer(p, bool(bilder))
+            if stufe == 2 and p.get("fern_volumen") and "textur" in mat and p["material"] != "DeadWood":
+                mat["textur"]["wrap"] = 33648          # MIRRORED_REPEAT: UV2 (−1, −1) → Laubecke der Textur
+                ax["knetomati"]["fernstufe"] = "Kronenvolumen, UV2 (-1,-1)"
+            glb_schreiben(os.path.join(ordner, datei), knoten, mat, bilder.get(stufe), ax)
             mn, mx = d["P"].min(0), d["P"].max(0)
             e = {"stufe": stufe, "groesse": g, "intakt": info["dreiecke"], "zerstoert": ze, "budget": info["budget"],
                  "masse_bth": [round(float(mx[0] - mn[0]), 3), round(float(mx[2] - mn[2]), 3),

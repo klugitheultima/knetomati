@@ -44,7 +44,7 @@ def test_parameter_und_fehler():
     assert p["_faktor"] == 0.65 and p["breite"] == pytest.approx(2.42)
 
 
-@pytest.mark.parametrize("art,stufe", [("birke", 0), ("birke", 1), ("birke", 2), ("kiefer", 1), ("kiefer", 2)])
+@pytest.mark.parametrize("art,stufe", [("birke", 0), ("birke", 1), ("kiefer", 1), ("kiefer", 2)])
 def test_laubbaum_budget_masse_kodierung(art, stufe):
     netz, info, p, aeste, _ = gebaut(art, KLEIN, stufe)
     d = netz.zusammen()
@@ -198,3 +198,88 @@ def test_material_ohne_maske():
     p = bb.parameter("kiefer", {"blattmaske_im_glb": False})
     m = bb.material_fuer(p, mit_maske=False)
     assert "alphaMode" not in m and "textur" not in m and m["name"] == "Vegetation"
+
+
+# --- Hängeform (Trauerwuchs) und Fernstufe als Kronenvolumen -------------------------------------------------------
+def test_haengezweige_haengen_herab():
+    """Hängebirke: lange Zweige, die nach einem kurzen Bogen senkrecht herabhängen; Spitzen tief, aber über
+    haenge_tief; Laubkarten der Nahstufe zeigen überwiegend nach unten."""
+    netz, info, p, aeste, _ = gebaut("birke", KLEIN, 0)
+    zweige = [a for a in aeste if a.ordnung == 2]
+    assert len(zweige) >= 120
+    lang = [a for a in zweige if a.laenge() > 1.0]
+    assert len(lang) >= 0.5 * len(zweige)
+    # Spitze tiefer als der Ansatz, Endstück fast senkrecht nach unten
+    tiefer = [a.pts[-1][1] < a.pts[0][1] - 0.5 for a in lang]
+    assert np.mean(tiefer) > 0.9
+    end = np.array([bb._n3(a.pts[-1] - a.pts[-3]) for a in lang])
+    assert np.median(end[:, 1]) < -0.9
+    # tiefste Laubkarten reichen weit unter den Kronenansatz (Vorhang), aber nicht bis zum Boden
+    d = netz.zusammen()
+    y = d["P"][d["art"] == 1, 1]
+    assert y.min() < p["kronenansatz"] * p["hoehe"] - 0.8
+    assert y.min() > 0.18 * p["hoehe"]
+    P = d["P"][d["art"] == 1].reshape(-1, 4, 3)
+    achse = (P[:, 2] + P[:, 3]) / 2 - (P[:, 0] + P[:, 1]) / 2          # Kartenbasis → Spitze
+    achse /= np.linalg.norm(achse, axis=1, keepdims=True)
+    assert np.mean(achse[:, 1] < -0.3) > 0.6
+
+
+def test_kiefer_bleibt_ohne_haengeform():
+    p = bb.parameter("kiefer")
+    assert not p["haengezweige"] and not p["fern_volumen"] and p["karten_haengen"] == 0.0
+    assert bb.parameter("totholz")["haengezweige"] is False
+
+
+def test_birke_fernstufe_volumen_kodierung():
+    """Fernstufe der Birke: geschlossenes Kronenvolumen statt Kreuzkarten, UV2 (−1, −1), Laub neutral,
+    COLOR_0.a konstant, UV.y = Kronenhöhe, Budget und exakte Maße."""
+    netz, info, p, aeste, _ = gebaut("birke", KLEIN, 2)
+    d = netz.zusammen()
+    assert netz.dreiecke() <= 104
+    assert not (d["art"] == 1).any()                     # keine Karten
+    vol = d["art"] == 3
+    assert vol.sum() >= 20
+    mn, mx = d["P"].min(0), d["P"].max(0)
+    assert mx[0] - mn[0] == pytest.approx(p["breite"], abs=1e-3)
+    assert mx[2] - mn[2] == pytest.approx(p["tiefe"], abs=1e-3)
+    assert mx[1] == pytest.approx(p["hoehe"], abs=1e-4)
+    assert np.allclose(d["uv1"][vol], -1.0) and np.allclose(d["uv1"][~vol], -2.0)
+    assert np.allclose(d["C"][vol, :3], bb.LAUB_RGB)
+    a = d["C"][vol, 3]
+    assert np.allclose(a, a[0]) and 0 < a[0] < 1
+    v = d["uv0"][vol, 1]
+    assert v.min() == pytest.approx(0.0) and v.max() == pytest.approx(1.0)
+    # geschlossen: jede Kante gehört zu genau zwei Dreiecken des Volumens
+    I = d["I"][vol[d["I"][:, 0]]]
+    kanten = np.sort(np.concatenate([I[:, [0, 1]], I[:, [1, 2]], I[:, [2, 0]]]), axis=1)
+    _, n = np.unique(kanten, axis=0, return_counts=True)
+    assert (n == 2).all()
+    # Vorderseiten zeigen nach außen (Normalen weg von der Kronenmitte)
+    P = d["P"][vol]
+    N = d["N"][vol]
+    m = P.mean(0)
+    assert np.mean(((P - m) * N).sum(1) > 0) > 0.85
+
+
+def test_volumen_textur_ecken():
+    t = bb.volumen_textur("birke")
+    assert (t[0, 0] == 255).all()                            # UV2 (−2,−2) → Ecke (0,0): weiß (Rinde)
+    r, g, b, a = (int(x) for x in t[-1, -1])                 # UV2 (−1,−1) gespiegelt → Ecke (1,1): grün
+    assert a == 255 and g > r and g > b
+
+
+def test_birke_lieferung_fernstufe_gespiegelt(tmp_path, monkeypatch):
+    """Lieferung der Birke: Fernstufe mit Sampler MIRRORED_REPEAT (Laubecke), Nah/Mittel CLAMP; Mittelstufe mit
+    Vorhangkarten ohne Asthölzer, Budgets je Stufe und Zustand."""
+    echt = bb.blattmaske
+    monkeypatch.setattr(bb, "blattmaske", lambda art, n=1024, stufe=0, **k: echt(art, 64, stufe=stufe, ss=1,
+                                                                                  haengend=k.get("haengend", False)))
+    ue = bb.liefern("birke", str(tmp_path), {"budget": [4200, 610, 104]}, log=lambda *_: None)
+    for datei, e in ue["dateien"].items():
+        j = glb_json(tmp_path / datei)
+        wrap = j["samplers"][0]["wrapS"]
+        assert wrap == (33648 if e["stufe"] == 2 else 33071)
+        assert e["intakt"] <= e["budget"] and e["zerstoert"] <= e["budget"]
+        assert [n["name"] for n in j["nodes"]] == ["birke", "birke_zerstoert"]
+    assert ue["dateien"]["modell_lod1.glb"]["karten"] >= 100

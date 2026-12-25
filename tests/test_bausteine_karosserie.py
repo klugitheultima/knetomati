@@ -325,3 +325,179 @@ def test_unterboden_rost():
     assert "unterboden_rost" not in ohne.info["textur"]
     assert 0.2 < mit.info["textur"]["unterboden_rost"] < 0.9
     assert mit.info["textur"]["rost_anteil"] > ohne.info["textur"]["rost_anteil"]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Kabine mit freistehenden Säulen, durchsichtige Scheiben, Scheinwerfer mit Reflektor (Rückmeldung zum Muster)
+SAEULEN = {"name": "Probewagen", "kabine": {"art": "saeulen"}, "scheiben": {"transparent": True},
+           "scheinwerfer": {"art": "reflektor", "fehlt": "links"}, "raster": {"lod0": 0.66}, "fahrwerk": {"segmente": 18}}
+
+
+def _strahl(netz, start, richtung):
+    """Alle Treffer (Abstand, Material) eines Strahls mit dem Netz, nach Abstand sortiert (Möller–Trumbore)."""
+    T, q = bk.dreiecke_von(netz)
+    P = np.asarray(netz.P, float)
+    a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+    d = np.asarray(richtung, float) / np.linalg.norm(richtung)
+    e1, e2 = b - a, c - a
+    h = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, h)
+    ok = np.abs(det) > 1e-12
+    f = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = np.asarray(start, float) - a
+    u = f * np.einsum("ij,ij->i", s, h)
+    qq = np.cross(s, e1)
+    v = f * (qq @ d)
+    t = f * np.einsum("ij,ij->i", e2, qq)
+    tr = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6)
+    return sorted((float(t[i]), netz.F[q[i]][1]) for i in np.nonzero(tr)[0])
+
+
+def test_saeulen_plan_fehler():
+    with pytest.raises(bk.PlanFehler):
+        bk.plan_vollstaendig({"kabine": {"art": "glas"}})
+    with pytest.raises(bk.PlanFehler):
+        bk.plan_vollstaendig({"kabine": {"art": "saeulen"}, "fenster": {"seiten": [[-0.6, 0.5]]}})
+    with pytest.raises(bk.PlanFehler):
+        bk.plan_vollstaendig({"scheinwerfer": {"art": "laser"}})
+    with pytest.raises(bk.PlanFehler):
+        bk.plan_vollstaendig({"scheiben": {"transparent": True, "staub": 0.0}})
+    p = bk.plan_vollstaendig({})
+    assert p["kabine"]["art"] == "huelle" and p["scheinwerfer"]["art"] == "einfach"   # alter Standard bleibt
+
+
+@pytest.mark.parametrize("lod,budget", [(0, 6500), (1, 980)])
+def test_saeulen_masse_budget_verbindung(lod, budget):
+    b = gebaut(SAEULEN, lod)
+    m = b.info["masse"]
+    assert abs(m["breite"] - 1.82) / 1.82 < 0.03 and abs(m["tiefe"] - 4.2) / 4.2 < 0.03
+    assert m["hoehe"] == pytest.approx(1.55, abs=0.015)
+    assert b.info["huelle_min"][1] == pytest.approx(0.0, abs=0.005)      # 18 Radsegmente: Reifen ±2 mm
+    assert b.info["dreiecke"] <= budget
+    v = pruefbilder.verbindungsprobe(netz=_netz_dict(b.netz), boden_y=0.0)
+    assert v["ok"], v["gemeldet"]
+
+
+def test_saeulen_scheiben_einlagig_und_durchsichtig():
+    b = gebaut(SAEULEN)
+    o = b.info["oeffnungen"]
+    assert set(o) == {"Frontscheibe", "Heckscheibe", "Seite_rechts_0", "Seite_links_0", "Seite_rechts_1",
+                      "Seite_links_1"}
+    assert [f["name"] for f in b.scheiben_felder] == ["Frontscheibe", "Heckscheibe", "Seite_rechts_0",
+                                                     "Seite_links_0", "Seite_rechts_1", "Seite_links_1"]
+    # eine Fläche je Stelle: keine deckungsgleichen Doppelscheiben (innen/außen)
+    P = np.asarray(b.netz.P)
+    mitten = [tuple(np.round(P[list(idx)].mean(0), 3)) for idx, m, _ in b.netz.F if m == "Probewagen_Scheibe"]
+    assert len(mitten) == len(set(mitten)) == sum(o.values())
+    assert "GlassDark" not in [m for idx, m, _ in b.netz.F if np.asarray(P[list(idx)])[:, 1].min() > 1.0]
+    # Blick durch die vordere Seitenscheibe: erst Scheibe, dann Innenraum, dann die gegenüberliegende Scheibe
+    kp = b.info["kabine"]
+    z = 0.5 * (kp["z_front"] + kp["b_saeule"][0]) + 0.15
+    treffer = [m for _, m in _strahl(b.netz, (3.0, 1.12, z), (-1, 0, 0))]
+    assert treffer[0] == "Probewagen_Scheibe" and treffer.count("Probewagen_Scheibe") >= 2
+    assert "Probewagen_Lack" not in treffer[:treffer.index("Probewagen_Scheibe", 1)]
+    # Blick durch Front- und Heckscheibe längs der Wagenmitte (über den Sitzen)
+    treffer = [m for _, m in _strahl(b.netz, (0.0, 1.32, -3.0), (0, -0.04, 1))]
+    assert treffer[0] == "Probewagen_Scheibe"
+
+
+def test_saeulen_a_saeule_frei_und_schlank():
+    """Zwischen Frontscheibe und Seitenscheibe liegt nur die schmale A-Säule (Rahmen), keine breite Hüllfläche."""
+    b = gebaut(SAEULEN)
+    kp = b.info["kabine"]
+    z = 0.5 * (kp["z_front"] + kp["z_dach"][0])
+    kf = b.kabine
+    # quer über die Kabine bei z: der Lack-Anteil (Säule) zwischen Glas innen und Glas außen ist schmal
+    lack, glas = [], 0
+    for t in np.linspace(0.08, 1.0, 121):
+        q, n = kf.S(z, t, 1), kf.N(z, t, 1)
+        hits = _strahl(b.netz, q + n * 0.3, -n)
+        if hits and hits[0][1] in ("Probewagen_Lack", "Rubber"):
+            lack.append(q)
+        elif hits and hits[0][1] == "Probewagen_Scheibe":
+            glas += 1
+    assert glas > 80                                          # sonst Glas: Frontscheibe innen, Seitenscheibe außen
+    assert lack, "keine Säule gefunden"
+    breite = max(np.linalg.norm(np.asarray(a) - np.asarray(c)) for a in lack for c in lack)
+    assert breite < 0.15
+
+
+def test_saeulen_huelle_offen_ueber_der_guertellinie():
+    b = gebaut(SAEULEN)
+    hu = b.huelle
+    jk = hu.profil_index("kabine")
+    P = np.asarray(b.netz.P)
+    G = hu.G
+    # kein Hüllpunkt oberhalb der Gürtellinie zwischen Front- und Heckscheibe wird von einer Lack-Fläche benutzt
+    kp = b.info["kabine"]
+    ids = set()
+    for i, z in enumerate(hu.z):
+        if kp["z_front"] + 0.01 < z < kp["z_heck"] - 0.01:
+            for r in range(jk + 1, hu.R - jk):
+                ids.add(tuple(np.round(G[i, r], 6)))
+    for idx, m, _ in b.netz.F:
+        if m == "Probewagen_Lack":
+            for i in idx:
+                assert tuple(np.round(P[i], 6)) not in ids
+
+
+def test_saeulen_glb_alpha_blend(tmp_path):
+    import io
+    from PIL import Image
+    erg = bk.liefern(dict(SAEULEN, textur={"groesse": 64}, scheiben={"transparent": True, "groesse": 128}), tmp_path,
+                     budget=(6500, 980), log=lambda *_: None)
+    roh = (tmp_path / "modell.glb").read_bytes()
+    j = _glb_json(tmp_path / "modell.glb")
+    mats = {m["name"]: m for m in j["materials"]}
+    for name in ("Probewagen_Scheibe", "Probewagen_Streuscheibe", "Glass"):
+        assert mats[name]["alphaMode"] == "BLEND" and mats[name]["doubleSided"] is True
+    assert mats["Glass"]["pbrMetallicRoughness"]["baseColorFactor"][3] == pytest.approx(bk.GLASS_ALPHA)
+    assert "alphaMode" not in mats["Probewagen_Leuchten"]
+    assert mats["Probewagen_Leuchten"]["pbrMetallicRoughness"]["metallicRoughnessTexture"]
+    # Scheibentextur trägt Alpha: klare Mitte (0,20 … 0,35), Schmutz am Rand
+    n = struct.unpack_from("<I", roh, 12)[0]
+    binaer = roh[20 + n + 8:]
+    tex = mats["Probewagen_Scheibe"]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+    bv = j["bufferViews"][j["images"][j["textures"][tex]["source"]]["bufferView"]]
+    bild = Image.open(io.BytesIO(binaer[bv.get("byteOffset", 0):bv.get("byteOffset", 0) + bv["byteLength"]]))
+    assert bild.mode == "RGBA"
+    a = erg["lod0"]["scheiben"]["alpha"]
+    assert 0.2 <= a["min"] <= 0.35 and a["median"] <= 0.4 and a["anteil_klar"] > 0.4
+    assert erg["lod0"]["dreiecke"] <= 6500 and erg["lod1"]["dreiecke"] <= 980
+    # Leuchten-Plätze bekommen keine Vertex-Patina darüber (Textur trägt den Schmutz)
+    j1 = _glb_json(tmp_path / "modell_lod1.glb")
+    assert {m["name"] for m in j1["materials"]} >= {"Probewagen_Scheibe"}
+
+
+def test_scheinwerfer_reflektor_und_leere_fassung():
+    b = gebaut(SAEULEN)
+    leu, sglas = bk.leuchten_namen(b.plan)
+    P = np.asarray(b.netz.P)
+
+    def flaechen(mat, vorn=True):
+        out = []
+        for idx, m, _ in b.netz.F:
+            c = P[list(idx)].mean(0)
+            if m == mat and (c[2] < -1.8 if vorn else c[2] > 1.8):
+                out.append(c)
+        return np.array(out).reshape(-1, 3)
+
+    glas = flaechen(sglas)
+    assert (glas[:, 0] > 0).sum() >= 20                     # gewölbte Streuscheibe rechts
+    assert 1 <= (glas[:, 0] < 0).sum() <= 5                 # links nur Scherben (und der Blinker)
+    refl = flaechen(leu)
+    assert (refl[:, 0] > 0).sum() >= 30 and (refl[:, 0] < 0).sum() >= 20    # Schalen beidseitig (Reste links)
+    rost = flaechen("Rust")
+    assert len(rost) and np.all(rost[:, 0] < 0)               # Rost am Grund der leeren Fassung
+    assert len(flaechen(leu, vorn=False)) == 2                # Rückleuchten (Atlas)
+    birne = flaechen("Glass")
+    assert len(birne) and np.all(birne[:, 0] > 0)             # Glühlampe (klares Glas) nur in der intakten Lampe
+    assert 1 <= (glas[:, 0] < 0).sum() and (glas[:, 0] > 0).sum() > (glas[:, 0] < 0).sum()
+    # UVs der Atlas-Plätze bleiben im Bild
+    for fi, (_, m, _) in enumerate(b.netz.F):
+        if m in (leu, sglas):
+            uv = np.asarray(b.netz.UV[fi])
+            assert uv.min() >= 0.0 and uv.max() <= 1.0
+    tex = bk.leuchten_backen(b, 64)
+    assert set(tex) == {leu, sglas} and all(f[:8] == b"\x89PNG\r\n\x1a\n" for pair in tex.values() for f in pair)
+    assert 0.2 <= b.info["leuchten"]["streuscheibe_alpha_median"] <= 0.5

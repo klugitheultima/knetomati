@@ -11,9 +11,16 @@ kiste        Hartschalenkiste mit Deckelband, Eckschutz, Griffmulden (seitlich) 
              (aufgerissene Front, eingedrückter und gekippter Deckel, abgerissenes Band, Verschluss ab, Ruß),
              `fern = true` die Fernstufe (gleiche Außenkontur, wenige Dreiecke).
 palette      Holzpalette aus Deckbrettern, Querbrettern, Klötzen und Kufen mit Nagelköpfen, Stirnholz und Ausbrüchen
-             an den Gabeleinfahrten; `fern = true` für die Fernstufe.
+             an den Gabeleinfahrten; `fern = true` für die Fernstufe. `holz_uv = true`: UVs für den Holz-Atlas
+             (`detail_texturen.holz_atlas`: jedes Brett ein eigener Maserungsstreifen, Stirnholz an den Enden, Ausbrüche
+             auf frischem Holz); die Vertexfarbe trägt dann nur noch Lage-Wirkungen (Schmutz unten).
 gitterbox    Drahtgitterbox mit Stapelfüßen, Rahmen, Boden und Gitterwänden (Durchsicht), Scheuerstellen oben.
+             `uv_atlas = true`: planare UVs je Wand/Deckfläche für `detail_texturen.rost_atlas` (Rost an Schweißpunkten,
+             Kanten, unten, Laufspuren) – `info["atlas"]` beschreibt Regionen und Rostgründe; `holzboden = true`: Boden
+             aus Brettern (Holz-Atlas wie die Palette).
 sackpalette  Palette mit Säcken (untere Lage n × m, optional ein Sack quer obenauf), Säcke liegen ohne Spalt auf.
+             `luecken = true`: der obere Sack ist geschlossen (mit Unterseite), liegt nur auf den Kuppen der unteren
+             Säcke auf und überbrückt die Fugen mit leichtem Durchhang (Zwickel zum Durchschauen statt Formschluss).
 """
 from __future__ import annotations
 
@@ -75,6 +82,8 @@ STANDARD = {
         "ausbrueche": 6,
         "deck_fase": 0.004,            # Fase der oberen Längskanten der Deckbretter (0 = kantig, spart Dreiecke)
         "deck_teilung": True,          # Deckbrett in der Mitte geteilt (Farbverlauf); False spart Dreiecke
+        "holz_uv": False,              # UVs für den Holz-Atlas (Maserung je Brett, Stirnholz, frische Ausbrüche)
+        "holz_atlas": None,            # Layout {streifen, stirn, laenge_m} (None = Standard von detail_texturen)
         "fern": False,
         "abnutzung": 0.7,
         "seed": 1,
@@ -95,12 +104,16 @@ STANDARD = {
         "draht": 0.0055,
         "masche": 0.05,
         "scheuerstellen": 8,
+        "uv_atlas": False,             # planare UVs je Wand für einen Rost-Atlas (Scheuerstellen dann in der Textur)
+        "holzboden": False,            # Boden aus Brettern (material_holz, Holz-Atlas) statt Blech
+        "holz_atlas": None,
         "fern": False,
         "abnutzung": 0.7,
         "seed": 1,
         "material_stahl": "Steel",
         "material_dunkel": "SteelDark",
         "material_rost": "Rust",
+        "material_holz": "Wood",
         "material_werte": None,
         "kollision": False,
         "name": "Gitterbox",
@@ -112,6 +125,9 @@ STANDARD = {
                     "deck_fase": 0.0, "deck_teilung": False},   # Deck liegt fast ganz unter den Säcken
         "saecke": None,                # [{x, z, laenge, breite, hoehe, drehung, material, oben}] None = Standardlage
         "huelle": None,                # [xmin, xmax, zmin, zmax, hoehe] Säcke werden darauf eingepasst (None = frei)
+        "luecken": False,              # oberer Sack geschlossen, überbrückt die Fugen (Zwickel) statt sich anzuschmiegen
+        "holz_uv": False,              # Palette mit UVs für den Holz-Atlas
+        "holz_atlas": None,
         "fern": False,
         "abnutzung": 0.7,
         "seed": 1,
@@ -194,6 +210,68 @@ def _hash(*werte):
         h = (h * 1000003) ^ int(round(v * 997.0))
     h = (h ^ (h >> 13)) * 1274126177 & 0xFFFFFFFF
     return ((h ^ (h >> 16)) & 0xFFFF) / 65535.0
+
+
+def _holz_layout(p):
+    import detail_texturen as dt
+    return dt.holz_layout(**(p.get("holz_atlas") or {}))
+
+
+def _norm(v):
+    ln = math.sqrt(_dot(v, v)) or 1.0
+    return _mul(v, 1.0 / ln)
+
+
+def holz_uv(bau, ab, mn, mx, laengs, rnd, lay, frisch=(), stirn=True, rand_px=2.0):
+    """UVs für ein Holzteil (Brett, Klotz, Kufe) auf dem Holz-Atlas: alle Flächen ab Index ``ab``.
+    ``mn``/``mx`` = Hülle des Teils (wie die Punkte), ``laengs`` = Faserachse (0 = x, 1 = y, 2 = z). Flächen quer zur
+    Faser (Stirnholz) bekommen eine Stirnholz-Kachel, die übrigen einen zufälligen verwitterten Streifen (Lage, Richtung
+    und Ausschnitt je Teil zufällig). Breite Flächen füllen den Streifen quer, schmale (Kanten) liegen am Streifenrand.
+    ``frisch`` = Flächenindizes, die auf den Frischholz-Streifen (letzter) kommen."""
+    L_m, B_m, S_m = lay["laenge_m"], lay["breite_m"], lay["stirn_m"]
+    rand = rand_px / 1024.0                               # Sicherheitsrand (Mipmaps) bei 1024er Atlas
+    n_grau = max(1, len(lay["streifen"]) - 1)
+    k_str = rnd.randrange(n_grau)
+    k_st = rnd.randrange(len(lay["stirn"])) if lay["stirn"] else None
+    flip_l, flip_q = rnd.random() < 0.5, rnd.random() < 0.5
+    ext = [mx[i] - mn[i] for i in range(3)]
+    ext_l = max(1e-6, ext[laengs])
+    off_l = rnd.uniform(0.0, max(0.0, 1.0 - ext_l / L_m))
+    quer = [i for i in range(3) if i != laengs]
+    off_st = [rnd.uniform(0.0, max(0.0, 1.0 - ext[i] / S_m)) for i in quer]
+    frisch = set(frisch)
+    for fi in range(ab, len(bau.F)):
+        idx = bau.F[fi][0]
+        pts = [bau.P[k] for k in idx]
+        n = _norm(_newell(pts))
+        if stirn and k_st is not None and abs(n[laengs]) > 0.75 and fi not in frisch:
+            u0, v0, u1, v1 = lay["stirn"][k_st]
+            uv = []
+            sk = [max(S_m, ext[i]) for i in quer]          # größer als die Kachel: gestaucht
+            for q in pts:
+                a = min(1.0, (q[quer[0]] - mn[quer[0]]) / sk[0] + off_st[0])
+                b = min(1.0, (q[quer[1]] - mn[quer[1]]) / sk[1] + off_st[1])
+                uv.append((u0 + rand + a * (u1 - u0 - 2 * rand), v0 + rand + b * (v1 - v0 - 2 * rand)))
+            bau.UV[fi] = uv
+            continue
+        v0, v1 = lay["streifen"][len(lay["streifen"]) - 1 if fi in frisch else k_str]
+        v0, v1 = v0 + rand, v1 - rand
+        c = min(quer, key=lambda i: abs(n[i]))            # Querachse in der Fläche
+        breit = ext[c] >= 0.06
+        uv = []
+        for q in pts:
+            if ext_l <= L_m:
+                a = (q[laengs] - mn[laengs]) / L_m + off_l
+            else:                                         # länger als der Streifen: gestaucht
+                a = (q[laengs] - mn[laengs]) / ext_l
+            a = 1.0 - a if flip_l else a
+            if breit:
+                b = (q[c] - mn[c]) / max(1e-6, ext[c])
+            else:
+                b = (q[c] - mn[c]) / B_m
+            b = 1.0 - b if flip_q else b
+            uv.append((max(0.0, min(1.0, a)), v0 + max(0.0, min(1.0, b)) * (v1 - v0)))
+        bau.UV[fi] = uv
 
 
 # ----------------------------------------------------------------------------
@@ -997,15 +1075,33 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
     rnd = random.Random(int(p["seed"]) + 101)
     m_h, m_n = p["material_holz"], p["material_nagel"]
     fern = bool(p["fern"])
+    holz = bool(p.get("holz_uv"))
+    lay = _holz_layout(p) if holz else None
+    rnd_uv = random.Random(int(p["seed"]) + 555)
     ox, oy, oz = versatz
     teile, xs, zs = _palette_teile(p)
+    LAENGS = {"deck": 0, "quer": 2, "kufe": 0, "klotz": 2}
 
     def V(q):
         return (q[0] + ox, q[1] + oy, q[2] + oz)
+
+    def uv_teil(ab, art, mn, mx, frisch=()):
+        if holz:
+            holz_uv(bau, ab, V(mn), V(mx), LAENGS[art], rnd_uv, lay, frisch=frisch)
     ton = {}   # je Brett ein eigener Ton (verwittert), Stirnholz dunkler und wärmer
 
     def farbe_holz(i_teil, stirn=False, frisch=False):
-        t = ton.setdefault(i_teil, 0.80 - a * 0.14 * rnd.random())
+        t = ton.setdefault(i_teil, 0.80 - a * 0.14 * rnd.random())     # (auch mit holz_uv: gleiche Zufallsfolge)
+        if holz:
+            # Maserung, Brettton und Stirnholz stehen in der Textur; die Vertexfarbe trägt nur Lage-Wirkungen
+            def fh(q, n):
+                if frisch:
+                    return 1.0
+                g = 1.0 - a * 0.20 * max(0.0, 1.0 - (q[1] - oy) / (H * 0.6)) - a * 0.05 * _hash(q[0] * 9, q[2] * 9, q[1] * 9)
+                if n[1] < -0.5:
+                    g -= a * 0.10
+                return g
+            return fh
 
         def f(q, n):
             g = t - a * 0.22 * max(0.0, 1.0 - (q[1] - oy) / (H * 0.6)) - a * 0.06 * _hash(q[0] * 9, q[2] * 9, q[1] * 9)
@@ -1019,12 +1115,32 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
         return f
     if fern:
         # Deck als eine Platte, Klötze ohne Deckel/Boden, Kufen
-        bau.quader(V((-L / 2, H - 2 * d, -Bz / 2)), V((L / 2, H, Bz / 2)), m_h, farbe=farbe_holz(0))
+        if holz:
+            # Deckplatte ohne Boden, oben je Brett eine Fläche (eigener Maserungsstreifen, Fugen offen)
+            y0, y1 = H - 2 * d, H
+            ab = len(bau.F)
+            bau.quader(V((-L / 2, y0, -Bz / 2)), V((L / 2, y1, Bz / 2)), m_h, ohne=("-y", "+y"), farbe=farbe_holz(0))
+            uv_teil(ab, "deck", (-L / 2, y0, -Bz / 2), (L / 2, y1, Bz / 2))
+            for art, mn, mx in teile:
+                if art != "deck":
+                    continue
+                ab = len(bau.F)
+                bau.flaeche([V((mn[0], y1, mn[2])), V((mn[0], y1, mx[2])), V((mx[0], y1, mx[2])), V((mx[0], y1, mn[2]))],
+                            m_h, (0, 1, 0), farbe=farbe_holz(0))
+                uv_teil(ab, "deck", (mn[0], y0, mn[2]), (mx[0], y1, mx[2]))
+        else:
+            ab = len(bau.F)
+            bau.quader(V((-L / 2, H - 2 * d, -Bz / 2)), V((L / 2, H, Bz / 2)), m_h, farbe=farbe_holz(0))
+            uv_teil(ab, "deck", (-L / 2, H - 2 * d, -Bz / 2), (L / 2, H, Bz / 2))
         for i, (art, mn, mx) in enumerate(teile):
+            ab = len(bau.F)
             if art == "klotz":
                 bau.quader(V(mn), V(mx), m_h, ohne=("-y", "+y"), farbe=farbe_holz(i, stirn=True))
             elif art == "kufe":
                 bau.quader(V(mn), V(mx), m_h, ohne=("-y",), farbe=farbe_holz(i))
+            else:
+                continue
+            uv_teil(ab, art, mn, mx)
         return {"oberkante": round(H + oy, 4)}
     # Ausbrüche: Ecken an den Gabeleinfahrten (Klötze und Kufen außen), als schräg abgeschnittene Kante, frisch hell
     kandidaten = [i for i, (art, mn, mx) in enumerate(teile) if art in ("klotz", "kufe", "deck")
@@ -1037,6 +1153,7 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
     for i, (art, mn, mx) in enumerate(teile):
         f = farbe_holz(i)
         fs = farbe_holz(i, stirn=True)
+        ab = len(bau.F)
         if art == "deck":
             # Deckbrett: Mitte geteilt (Farbverlauf), Stirnholz an den Enden, obere Längskanten leicht gefast
             fa = float(p.get("deck_fase", 0.004) or 0.0)
@@ -1066,6 +1183,7 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
                             farbe=f)
             for x, s_ in ((x0, -1), (x1, 1)):
                 bau.flaeche([V((x, y, z)) for z, y in prof], m_h, (s_, 0, 0), farbe=fs)
+            uv_teil(ab, art, mn, mx)
             continue
         if i in ausbruch and art in ("klotz", "kufe"):
             sx, sz, g = ausbruch[i]
@@ -1085,6 +1203,7 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
                 pts.append(V((ecke[0], y, ecke[1] - sz * g)))
             P, flaechen = bb.huelle(pts)
             c = _mitte(P)
+            frisch = []
             for fl in flaechen:
                 q = [P[k] for k in fl]
                 n = _newell(q)
@@ -1092,7 +1211,10 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
                     continue
                 schraeg = abs(n[0]) > 0.2 and abs(n[2]) > 0.2
                 stirn = art == "klotz" and abs(n[2]) > 0.9
-                bau.flaeche(q, m_h, _sub(_mitte(q), c), farbe=farbe_holz(i, stirn=stirn, frisch=schraeg))
+                k_ = bau.flaeche(q, m_h, _sub(_mitte(q), c), farbe=farbe_holz(i, stirn=stirn, frisch=schraeg))
+                if schraeg and k_ is not None:
+                    frisch.append(k_)
+            uv_teil(ab, art, mn, mx, frisch)
             continue
         if art == "klotz":
             # Klotz: Stirnholz vorn/hinten, Seiten normal; oben/unten verdeckt
@@ -1102,18 +1224,21 @@ def _palette_bauen(bau, p, versatz=(0.0, 0.0, 0.0), oben_frei=None):
             bau.flaeche([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], m_h, (0, 0, 1), farbe=fs)
             bau.flaeche([(x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)], m_h, (-1, 0, 0), farbe=f)
             bau.flaeche([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], m_h, (1, 0, 0), farbe=f)
+            uv_teil(ab, art, mn, mx)
         elif art == "kufe":
             bau.quader(V(mn), V(mx), m_h, ohne=("-y", "-x", "+x"), farbe=f)
             x0, y0, z0 = V(mn)
             x1, y1, z1 = V(mx)
             bau.flaeche([(x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)], m_h, (-1, 0, 0), farbe=fs)
             bau.flaeche([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], m_h, (1, 0, 0), farbe=fs)
+            uv_teil(ab, art, mn, mx)
         else:   # quer
             bau.quader(V(mn), V(mx), m_h, ohne=("+y", "-z", "+z"), farbe=f)
             x0, y0, z0 = V(mn)
             x1, y1, z1 = V(mx)
             bau.flaeche([(x0, y0, z0), (x0, y1, z0), (x1, y1, z0), (x1, y0, z0)], m_h, (0, 0, -1), farbe=fs)
             bau.flaeche([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], m_h, (0, 0, 1), farbe=fs)
+            uv_teil(ab, art, mn, mx)
     # Nagelköpfe: auf jedem Deckbrett über jedem Querbrett, dunkle kleine Quadrate genau auf Oberkante
     n_naegel = 0
     # eigener Nagel-Platz: helle Vertexfarbe; Nägel im Holzmaterial (weniger Surfaces): dunkle Vertexfarbe
@@ -1158,9 +1283,16 @@ def baue_gitterbox(p):
     a = max(0.0, min(1.0, float(p["abnutzung"] or 0.0)))
     rnd = random.Random(int(p["seed"]) + 7)
     m_s, m_d, m_r = p["material_stahl"], p["material_dunkel"], p["material_rost"]
+    m_h = p["material_holz"]
+    atlas = bool(p.get("uv_atlas"))
+    holzb = bool(p.get("holzboden"))
     bau = _Bau(p["name"], p)
 
     def farbe(q, n, m, tag):
+        if atlas:      # Lack, Rost und Dunkelteile stehen in der Textur; Vertexfarbe nur Schmutz am Boden
+            if m == m_h:
+                return 0.95 - a * 0.08 * _hash(q[0] * 7, q[2] * 7)
+            return max(0.1, 1.0 - a * 0.15 * max(0.0, 1.0 - q[1] / (0.3 * H)) - a * 0.04 * _hash(q[0] * 13, q[1] * 13, q[2] * 13))
         f = 0.92 - a * 0.3 * max(0.0, 1.0 - q[1] / (0.5 * H)) - a * 0.1 * _hash(q[0] * 13, q[1] * 13, q[2] * 13)
         if tag == "boden":
             f -= a * 0.15 * _hash(q[0] * 4, q[2] * 4)
@@ -1202,13 +1334,41 @@ def baue_gitterbox(p):
         for sx in (-1, 1):
             x_a = x0 if sx < 0 else x1 - ra
             bau.quader((x_a, ya, z0 + inset), (x_a + ra, yb, z1 - inset), mat, ohne=("-z", "+z"), tag="rahmen")
-    # Boden (Blech) auf dem unteren Rahmen
+    # Boden (Blech oder Bretter) auf dem unteren Rahmen
     yb_ = y_r1 + 0.004
-    if fern:
+    lay = _holz_layout(p) if holzb else None
+    rnd_uv = random.Random(int(p["seed"]) + 555)
+    if holzb:
+        # Bretter längs X, liegen auf den Seitenrahmen und den Querträgern, frei vor den senkrechten Drähten
+        dk = 0.02
+        rand_ = ra * 0.5 + dr + 0.001
+        bx0, bx1, bz0, bz1 = x0 + rand_, x1 - rand_, z0 + rand_, z1 - rand_
+        nb, spalt = 6, 0.008
+        wb = (bz1 - bz0 - spalt * (nb - 1)) / nb
+        if fern:
+            # eine Unterseite, oben je Brett eine Fläche (Maserung je Brett), Fugen nur in der Textur angedeutet
+            ab = len(bau.F)
+            bau.flaeche([(bx0, y_r1, bz0), (bx1, y_r1, bz0), (bx1, y_r1, bz1), (bx0, y_r1, bz1)], m_h, (0, -1, 0),
+                        tag="holzboden")
+            holz_uv(bau, ab, (bx0, y_r1, bz0), (bx1, y_r1 + dk, bz1), 0, rnd_uv, lay)
+            for k in range(nb):
+                za, zb = bz0 + k * (wb + spalt), bz0 + k * (wb + spalt) + wb + (spalt if k < nb - 1 else 0.0)
+                ab = len(bau.F)
+                bau.flaeche([(bx0, y_r1 + dk, za), (bx0, y_r1 + dk, zb), (bx1, y_r1 + dk, zb), (bx1, y_r1 + dk, za)],
+                            m_h, (0, 1, 0), tag="holzboden")
+                holz_uv(bau, ab, (bx0, y_r1, za), (bx1, y_r1 + dk, zb), 0, rnd_uv, lay)
+        else:
+            for k in range(nb):
+                za = bz0 + k * (wb + spalt)
+                ab = len(bau.F)
+                bau.quader((bx0, y_r1, za), (bx1, y_r1 + dk, za + wb), m_h, ohne=("-y",), tag="holzboden")
+                holz_uv(bau, ab, (bx0, y_r1, za), (bx1, y_r1 + dk, za + wb), 0, rnd_uv, lay)
+    elif fern:
         bau.quader((x0 + ra * 0.5, y_r1, z0 + ra * 0.5), (x1 - ra * 0.5, yb_, z1 - ra * 0.5), m_s,
                    ohne=("-x", "+x", "-z", "+z"), tag="boden")
     else:
         bau.quader((x0 + ra * 0.5, y_r1, z0 + ra * 0.5), (x1 - ra * 0.5, yb_, z1 - ra * 0.5), m_s, tag="boden")
+    if not fern:
         # Querträger unter dem Boden (sichtbar durch die Gabeleinfahrt)
         for xq in (-L / 6, L / 6):
             bau.quader((xq - 0.02, y_r0 + 0.006, z0 + ra), (xq + 0.02, y_r1, z1 - ra), m_d, ohne=("-z", "+z", "+y"),
@@ -1241,16 +1401,21 @@ def baue_gitterbox(p):
                     else:
                         bau.flaeche([(f_, w_y0, u - dr_f / 2), (f_, w_y0, u + dr_f / 2), (f_, w_y1, u + dr_f / 2),
                                      (f_, w_y1, u - dr_f / 2)], m_s, (sg, 0, 0))
-        return bau, {"fern": True}, []
+        info = {"fern": True}
+        if atlas:
+            info["atlas"] = _gitter_atlas(bau, p, {}, [], (m_s, m_d, m_r))
+        return bau, info, []
     t = dr / 2
     ins_v = ra * 0.5                     # senkrechte Drähte etwas innerhalb der Rahmenaußenkante
     n_draehte = 0
+    senk = {}                            # Wand -> Lagen der senkrechten Drähte (für die Schweißpunkte im Atlas)
     # senkrecht: an jeder Wand
     for (u0, u1), f_, achse in (((x0 + fu, x1 - fu), z0 + ins_v, "x"), ((x0 + fu, x1 - fu), z1 - ins_v, "x"),
                                 ((z0 + fu, z1 - fu), x0 + ins_v, "z"), ((z0 + fu, z1 - fu), x1 - ins_v, "z")):
         n = max(1, int(round((u1 - u0) / ma)))
         for k in range(1, n):
             u = u0 + (u1 - u0) * k / n
+            senk.setdefault((achse, f_ > 0), []).append(u)
             if achse == "x":
                 bau.quader((u - t, w_y0, f_ - t), (u + t, w_y1, f_ + t), m_s, ohne=("-y", "+y"), tag="draht")
             else:
@@ -1258,8 +1423,10 @@ def baue_gitterbox(p):
             n_draehte += 1
     # waagrecht: Ringe außen vor den senkrechten Drähten (berühren sie)
     nh = max(1, int(round((w_y1 - w_y0) / ma)))
+    ringe = []
     for k in range(1, nh):
         y = w_y0 + (w_y1 - w_y0) * k / nh
+        ringe.append(y)
         for sz in (-1, 1):
             zc = (z0 + ins_v - dr) if sz < 0 else (z1 - ins_v + dr)
             bau.quader((x0 + po, y - t, zc - t), (x1 - po, y + t, zc + t), m_s, ohne=("-x", "+x"), tag="draht")
@@ -1267,8 +1434,8 @@ def baue_gitterbox(p):
             xc = (x0 + ins_v - dr) if sx < 0 else (x1 - ins_v + dr)
             bau.quader((xc - t, y - t, z0 + po), (xc + t, y + t, z1 - po), m_s, ohne=("-z", "+z"), tag="draht")
         n_draehte += 4
-    # Scheuerstellen (Rost) auf der Oberkante des oberen Rahmens
-    for k in range(int(p["scheuerstellen"])):
+    # Scheuerstellen (Rost) auf der Oberkante des oberen Rahmens (im Atlas-Modus stehen sie in der Textur)
+    for k in range(0 if atlas else int(p["scheuerstellen"])):
         lang = rnd.random() < 0.6
         g = rnd.uniform(0.03, 0.08)
         y = y_t1 + 0.0008
@@ -1283,7 +1450,80 @@ def baue_gitterbox(p):
             xa, xb = (x0, x0 + ra) if sx < 0 else (x1 - ra, x1)
             pts = [(xa + 0.004, y, zc - g), (xb - 0.003, y, zc - g * 0.8), (xb - 0.005, y, zc + g), (xa + 0.002, y, zc + g * 0.6)]
         bau.flaeche(pts, m_r, (0, 1, 0), tag="rost")
-    return bau, {"fern": False, "draehte": n_draehte, "maschen_hoehe": nh}, []
+    info = {"fern": False, "draehte": n_draehte, "maschen_hoehe": nh}
+    if atlas:
+        info["atlas"] = _gitter_atlas(bau, p, senk, ringe, (m_s, m_d, m_r))
+    return bau, info, []
+
+
+def _gitter_atlas(bau, p, senk, ringe, metall, pad=0.012):
+    """Planare UVs je Wand/Deckfläche für die Metallflächen der Gitterbox und die Beschreibung der Atlas-Regionen mit
+    Rostgründen (für ``detail_texturen.rost_atlas``). Atlas in Metern: oben vorn | hinten, darunter links | rechts,
+    unten Deckflächen oben | unten. Drähte nehmen die Wand ihrer Lage (auch Seitenflächen: schmale Streifen)."""
+    L, Bz, H = float(p["laenge"]), float(p["breite"]), float(p["hoehe"])
+    hf, fu, po, ra = float(p["fuss_hoehe"]), float(p["fuss"]), float(p["pfosten"]), float(p["rahmen"])
+    x0, x1, z0, z1 = -L / 2, L / 2, -Bz / 2, Bz / 2
+    y_r0, y_r1 = hf, hf + ra
+    y_t1 = H - 0.012
+    y_t0 = y_t1 - ra
+    Wm, Hm = 2 * L + pad, 2 * H + Bz + 2 * pad
+    lage = {"vorn": (0.0, 0.0, L, H), "hinten": (L + pad, 0.0, L, H), "links": (0.0, H + pad, Bz, H),
+            "rechts": (Bz + pad, H + pad, Bz, H), "oben": (0.0, 2 * H + 2 * pad, L, Bz),
+            "unten": (L + pad, 2 * H + 2 * pad, L, Bz)}
+
+    def proj(reg, q):
+        x, y, z = q
+        return {"vorn": (x - x0, y), "hinten": (x1 - x, y), "links": (z - z0, y), "rechts": (z1 - z, y),
+                "oben": (x - x0, z1 - z), "unten": (x - x0, z1 - z)}[reg]
+
+    def uv(reg, a, b):
+        ox, oy, A, B = lage[reg]
+        a = max(0.0, min(A, a))
+        b = max(0.0, min(B, b))
+        return ((ox + a) / Wm, 1.0 - (oy + (B - b)) / Hm)
+    for fi, (idx, m, g) in enumerate(bau.F):
+        if m not in metall:
+            continue
+        pts = [bau.P[k] for k in idx]
+        c = _mitte(pts)
+        n = _norm(_newell(pts))
+        if bau.tags[fi] == "draht":
+            d = {"vorn": c[2] - z0, "hinten": z1 - c[2], "links": c[0] - x0, "rechts": x1 - c[0]}
+            reg = min(d, key=d.get)
+        elif abs(n[1]) > 0.7:
+            reg = "oben" if c[1] > H / 2 else "unten"
+        elif abs(n[2]) >= abs(n[0]):
+            reg = "vorn" if c[2] < 0 else "hinten"
+        else:
+            reg = "links" if c[0] < 0 else "rechts"
+        bau.UV[fi] = [uv(reg, *proj(reg, q)) for q in pts]
+    regionen = []
+    for reg, (ox, oy, A, B) in lage.items():
+        r = {"name": reg, "uv": (ox / Wm, 1.0 - (oy + B) / Hm, (ox + A) / Wm, 1.0 - oy / Hm), "groesse_m": (A, B)}
+        if reg in ("vorn", "hinten", "links", "rechts"):
+            us = senk.get(("x" if reg in ("vorn", "hinten") else "z", reg in ("hinten", "rechts")), [])
+            if reg in ("vorn", "hinten"):
+                aa = [(u - x0) if reg == "vorn" else (x1 - u) for u in us]
+            else:
+                aa = [(u - z0) if reg == "links" else (z1 - u) for u in us]
+            r.update({
+                "schwerkraft": True, "boden_b": 0.0,
+                "dunkel": [(0, 0, fu, y_r1 + 0.01), (A - fu, 0, A, y_r1 + 0.01), (0, y_r0, A, y_r1),
+                           (0, y_t0, fu, H), (A - fu, y_t0, A, H)],
+                "schweiss": [(a_, y) for a_ in aa for y in ringe] + [(a_, y) for a_ in aa for y in (y_r1, y_t0)]
+                            + [(a_, y) for a_ in (po, A - po) for y in ringe],
+                "kanten": [(fu, y_t0, A - fu, y_t0), (fu, y_t1, A - fu, y_t1), (fu, y_r1, A - fu, y_r1),
+                           (po, y_r1, po, y_t0), (A - po, y_r1, A - po, y_t0), (0, y_r1 + 0.01, fu, y_r1 + 0.01),
+                           (A - fu, y_r1 + 0.01, A, y_r1 + 0.01)],
+            })
+        elif reg == "oben":
+            r.update({"schwerkraft": False,
+                      "dunkel": [(0, 0, fu, fu), (A - fu, 0, A, fu), (0, B - fu, fu, B), (A - fu, B - fu, A, B)],
+                      "scheuer": [(fu, B - ra, A - fu, B), (fu, 0, A - fu, ra), (0, fu, ra, B - fu), (A - ra, fu, A, B - fu)]})
+        else:
+            r.update({"schwerkraft": False, "dunkel": [(0, 0, A, B)], "grundrost": 0.35})
+        regionen.append(r)
+    return {"regionen": regionen, "groesse_m": (Wm, Hm)}
 
 
 # ----------------------------------------------------------------------------
@@ -1315,7 +1555,11 @@ class _Sack:
         self.zipfel = [rnd.uniform(0.6, 1.4) for _ in range(4)]
         self.druck = []                 # [(x, z, laenge, breite, drehung, tiefe)] Mulden, wo etwas aufliegt
         self.liegt_auf_saecken = False
+        self.brueckt = False            # geschlossen, liegt auf den Kuppen und überbrückt Fugen (Zwickel)
+        self.presse = 0.004             # so tief drückt sich die Unterseite an den Auflagen ein (weich)
+        self.durchhang = 0.035          # Durchhang über einer Fuge (m)
         self._ebene = None
+        self._traeger = None
 
     def welt(self, u, v):
         c, s = math.cos(self.w), math.sin(self.w)
@@ -1382,6 +1626,97 @@ class _Sack:
             return None
         return self.ebene(u, v) + self.hoehe(u, v) - self.mulde(x, z)
 
+    # ---- überbrückender Sack (oben): Unterseite liegt auf den Kuppen, spannt über die Fugen ----
+    @staticmethod
+    def _huelle_oben(xs, ys):
+        """Obere konvexe Hülle eines Profils (gespannte Schnur über die Kuppen), an den xs ausgewertet."""
+        h = []
+        for p_ in zip(xs, ys):
+            while len(h) >= 2 and ((h[-1][0] - h[-2][0]) * (p_[1] - h[-2][1])
+                                   - (h[-1][1] - h[-2][1]) * (p_[0] - h[-2][0])) >= 0:
+                h.pop()
+            h.append(p_)
+        out, k = [], 0
+        for x in xs:
+            while k < len(h) - 2 and h[k + 1][0] < x:
+                k += 1
+            (x0, y0), (x1, y1) = h[k], h[min(k + 1, len(h) - 1)]
+            out.append(y0 if x1 == x0 else y0 + (y1 - y0) * (x - x0) / (x1 - x0))
+        return out
+
+    NS, NT = 41, 25
+
+    def _traeger_rechnen(self):
+        """Unterseite U(s, t) auf einem Raster: max(Auflage − presse, gespannte Hülle − Durchhang in den Fugen)."""
+        NS, NT = self.NS, self.NT
+        ss = [-1 + 2 * i / (NS - 1) for i in range(NS)]
+        ts = [-1 + 2 * j / (NT - 1) for j in range(NT)]
+        A = [[self.basis(s_ * self.L / 2, t_ * self.B / 2) for t_ in ts] for s_ in ss]
+        Eu = [[0.0] * NT for _ in range(NS)]
+        Ev = [[0.0] * NT for _ in range(NS)]
+        for j in range(NT):
+            col = self._huelle_oben(ss, [A[i][j] for i in range(NS)])
+            for i in range(NS):
+                Eu[i][j] = col[i]
+        for i in range(NS):
+            row = self._huelle_oben(ts, A[i])
+            for j in range(NT):
+                Ev[i][j] = row[j]
+        # Diagonalen: die Kuppen an den Ecken spannen auch über die Mitte (sonst Sattel über dem Fugenkreuz)
+        Ed = [[max(Eu[i][j], Ev[i][j]) for j in range(NT)] for i in range(NS)]
+        for vz in (1, -1):
+            for k in range(-(NT - 1), NS + NT):
+                lin = [(i, (i - k) * vz if vz > 0 else k - i) for i in range(NS)]
+                lin = [(i, j) for i, j in lin if 0 <= j < NT]
+                if len(lin) < 3:
+                    continue
+                env = self._huelle_oben(list(range(len(lin))), [A[i][j] for i, j in lin])
+                for (i, j), e_ in zip(lin, env):
+                    Ed[i][j] = max(Ed[i][j], e_)
+        U = [[0.0] * NT for _ in range(NS)]
+        T = [[0.0] * NT for _ in range(NS)]
+        for i in range(NS):
+            for j in range(NT):
+                e = Ed[i][j]
+                luecke = e - A[i][j]
+                g = min(1.0, max(0.0, luecke / 0.06))
+                g = g * g * (3 - 2 * g)
+                U[i][j] = max(A[i][j] - self.presse, e - self.durchhang * g)
+                T[i][j] = e - 0.5 * self.durchhang * g            # Oberseite hängt nur halb so stark durch
+        for _ in range(3):                                         # Oberseite ruhig (gefüllter Sack, kein Abdruck)
+            T = [[sum(T[min(NS - 1, max(0, i + a))][min(NT - 1, max(0, j + b))] for a in (-1, 0, 1) for b in (-1, 0, 1))
+                  / 9.0 for j in range(NT)] for i in range(NS)]
+        self._traeger = (U, T)
+
+    def _raster(self, feld, s, t):
+        NS, NT = self.NS, self.NT
+        x = (max(-1.0, min(1.0, s)) + 1) / 2 * (NS - 1)
+        y = (max(-1.0, min(1.0, t)) + 1) / 2 * (NT - 1)
+        i, j = min(NS - 2, int(x)), min(NT - 2, int(y))
+        fx, fy = x - i, y - j
+        return ((feld[i][j] * (1 - fy) + feld[i][j + 1] * fy) * (1 - fx)
+                + (feld[i + 1][j] * (1 - fy) + feld[i + 1][j + 1] * fy) * fx)
+
+    def unterseite(self, u, v):
+        if self._traeger is None:
+            self._traeger_rechnen()
+        return self._raster(self._traeger[0], u / (self.L / 2), v / (self.B / 2))
+
+    def _oberseite_bezug(self, u, v):
+        if self._traeger is None:
+            self._traeger_rechnen()
+        return self._raster(self._traeger[1], u / (self.L / 2), v / (self.B / 2))
+
+    def punkt_unten(self, s, t):
+        """Punkt der Unterseite (nur ``brueckt``): gleiche Grundrisslage wie oben, Höhe = Unterseite."""
+        u, v = s * self.L / 2, t * self.halbbreite(s)
+        if abs(s) >= 0.999 and abs(t) >= 0.999:
+            k = (0 if s < 0 else 2) + (0 if t < 0 else 1)
+            u += math.copysign(0.018, s) * self.zipfel[k]
+            v += math.copysign(0.022, t) * self.zipfel[k]
+        x, z = self.welt(u, v)
+        return (x, self.unterseite(u, v), z)
+
     def punkt(self, s, t):
         """Gitterpunkt (Datei) für Längenparameter s und Querparameter t (je −1..1)."""
         L2 = self.L / 2
@@ -1399,9 +1734,15 @@ class _Sack:
             v += math.copysign(0.022, t) * self.zipfel[k]
         # Falten zu den Ecken (abwechselnd hoch/tief nahe der Naht)
         if not self.fern and 0.6 < abs(s) < 0.999 and 0.1 < abs(t) < 0.999:
-            i = self.T_NAH.index(t) if t in self.T_NAH else 0
+            ts_ = self.T_BRUECKE_NAH if self.brueckt else self.T_NAH
+            i = ts_.index(t) if t in ts_ else 0
             h += (0.010 if i % 2 else -0.008) * (1 - abs(t)) * (1.4 + self.falten[0 if s < 0 else 1])
         x, z = self.welt(u, v)
+        if self.brueckt:
+            un = self.unterseite(u, v)
+            if abs(s) >= 0.999 or abs(t) >= 0.999:
+                return (x, un, z)                     # Rand: Ober- und Unterseite treffen sich (Naht)
+            return (x, max(self._oberseite_bezug(u, v) + h, un + 0.015), z)
         b0 = self.basis(u, v)
         if abs(s) >= 0.999 or abs(t) >= 0.999:
             y = b0 + (0.004 if abs(s) >= 0.999 and abs(t) < 0.999 else 0.0)      # Naht und Rand liegen auf
@@ -1411,12 +1752,21 @@ class _Sack:
             y = max(self.ebene(u, v) + h - self.mulde(x, z), b0 + 0.015)
         return (x, y, z)
 
+    T_BRUECKE_NAH = [-1.0, -0.84, -0.5, 0.0, 0.5, 0.84, 1.0]      # oben (Rand liegt nicht am Boden: weniger Spalten)
+    T_UNTEN_NAH = [0.6, 0.0, -0.6]
+    T_UNTEN_FERN = [0.55, -0.55]
+
     def bauen(self, bau):
         ss = self.S_FERN if self.fern else self.S_NAH
-        ts = self.T_FERN if self.fern else self.T_NAH
+        ts = self.T_FERN if self.fern else (self.T_BRUECKE_NAH if self.brueckt else self.T_NAH)
         if not self.fern:
             ss = [s + (0.03 * self.falten[0] if 0 < i < len(ss) - 1 else 0.0) for i, s in enumerate(ss)]
         gitter = [[self.punkt(s, t) for t in ts] for s in ss]
+        if self.brueckt:
+            # geschlossen: hinter dem Rand (t = 1) läuft die Unterseite zurück bis t = −1 (Spalte doppelt = Naht)
+            unten = self.T_UNTEN_FERN if self.fern else self.T_UNTEN_NAH
+            for r, s in enumerate(ss):
+                gitter[r] = gitter[r] + [self.punkt_unten(s, t) for t in unten] + [gitter[r][0]]
         # Stoffkoordinaten in Metern (Bogenlänge), für eine kachelbare Gewebe-/Papiertextur
         uv = []
         for r, zeile in enumerate(gitter):
@@ -1437,6 +1787,9 @@ class _Sack:
         def innen(q):
             u, _ = self.lokal(q[0], q[2])
             x_, z_ = self.welt(u * 0.8, 0.0)
+            if self.brueckt:
+                un = self.unterseite(u * 0.8, 0.0)
+                return (x_, un + 0.5 * (self.punkt(u * 0.8 / (self.L / 2), 0.0)[1] - un), z_)
             return (x_, self.basis(u * 0.8, 0.0) + self.H * 0.15, z_)
         bau.gitter(gitter, self.m, innen, uv=uv, tag="sack")
         return self
@@ -1449,7 +1802,9 @@ def baue_sackpalette(p):
     pal = dict(STANDARD["palette"])
     pal.update(p["palette"] or {})
     pal.update({"fern": fern, "abnutzung": a, "seed": p["seed"], "material_holz": p["material_holz"],
-                "material_nagel": p["material_nagel"], "material_werte": p["material_werte"]})
+                "material_nagel": p["material_nagel"], "material_werte": p["material_werte"],
+                "holz_uv": bool(p.get("holz_uv")), "holz_atlas": p.get("holz_atlas")})
+    luecken = bool(p.get("luecken"))
     L, Bz, Hp = float(pal["laenge"]), float(pal["breite"]), float(pal["hoehe"])
     bau = _Bau(p["name"], p)
     m_f, m_p = p["material_stoff"], p["material_papier"]
@@ -1481,10 +1836,11 @@ def baue_sackpalette(p):
         s_ = _Sack(float(sd["x"]), float(sd["z"]), float(sd["laenge"]), float(sd["breite"]), float(sd["hoehe"]),
                    float(sd.get("drehung", 0.0)), mat, auflage if sd.get("oben") else deck, rnd, fern)
         s_.liegt_auf_saecken = bool(sd.get("oben"))
+        s_.brueckt = luecken and bool(sd.get("oben"))
         gebaut.append((s_, bool(sd.get("oben"))))
         if not sd.get("oben"):
             s_.druck = [(float(o["x"]), float(o["z"]), float(o["laenge"]) * 0.95, float(o["breite"]) * 0.8,
-                         float(o.get("drehung", 0.0)), 0.025) for o in oben_saecke]
+                         float(o.get("drehung", 0.0)), 0.015 if luecken else 0.025) for o in oben_saecke]
             unten.append(s_)
     ab_saecke = len(bau.P)
     for s_, ist_oben in gebaut:
