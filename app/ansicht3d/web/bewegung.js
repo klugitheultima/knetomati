@@ -53,6 +53,7 @@ export function erstelleBewegung({ szene, holeModell, sende }) {
   let gelenke = new Map();            // name -> Eintrag
   let ruhe = new Map();               // Object3D -> {p, q, s} (Stellung wie in der Datei)
   let clips = [], mixer = null, aktion = null, tempo = 1, letzterStand = 0;
+  let schleife = true;                // Clip in Schleife (Prüfstand, Clip-Leiste: dieselbe Einstellung) oder einmal mit Halt am Ende
   let gewaehlt = null, helferAn = true, skelett = null, fahrt = null;
   const rot = new Set();
   let an = false;
@@ -234,10 +235,23 @@ export function erstelleBewegung({ szene, holeModell, sende }) {
     if (skelett) skelett.visible = true;
   }
 
-  function clipStand() {
-    if (!aktion) return { name: '', zeit: 0, dauer: 0, laeuft: false, tempo };
+  function clipStand(ende = false) {
+    if (!aktion) return { name: '', zeit: 0, dauer: 0, laeuft: false, tempo, schleife };
     const c = aktion.getClip();
-    return { name: c.name, zeit: aktion.time, dauer: c.duration, laeuft: !aktion.paused && aktion.isRunning(), tempo };
+    const st = { name: c.name, zeit: aktion.time, dauer: c.duration, laeuft: !aktion.paused && aktion.isRunning(), tempo, schleife };
+    if (ende) { st.ende = true; st.laeuft = false; st.zeit = c.duration; }
+    return st;
+  }
+  function schleifeAnwenden() {
+    if (!aktion) return;
+    aktion.setLoop(schleife ? THREE.LoopRepeat : THREE.LoopOnce, schleife ? Infinity : 1);
+    aktion.clampWhenFinished = !schleife;
+  }
+  function neuerMixer(modell) {
+    const m = new THREE.AnimationMixer(modell);
+    // einmal abgespielt (ohne Schleife): sofort melden – die Clip-Leiste stellt dann den Zustand ein, in dem der Clip endet
+    m.addEventListener('finished', e => { if (e.action === aktion) sende('clipStand', JSON.stringify(clipStand(true))); });
+    return m;
   }
 
   const api = {
@@ -270,15 +284,23 @@ export function erstelleBewegung({ szene, holeModell, sende }) {
       const c = clips.find(x => x.name === name); const modell = holeModell();
       if (!c || !modell) return false;
       fahrt = null;
-      if (!mixer) mixer = new THREE.AnimationMixer(modell);
+      if (!mixer) mixer = neuerMixer(modell);
       if (aktion && aktion.getClip() !== c) { mixer.stopAllAction(); ruheHerstellen(); }
       gelenke.forEach(e => { e.wert = 0; zeigerStellen(e); });
-      aktion = mixer.clipAction(c); aktion.setLoop(THREE.LoopRepeat, Infinity);
-      if (!aktion.isRunning()) aktion.reset().play();
-      aktion.paused = false; mixer.timeScale = tempo; sichtAnwenden(); return true;
+      const gleich = aktion && aktion.getClip() === c;
+      aktion = mixer.clipAction(c); schleifeAnwenden();
+      const amEnde = aktion.time >= c.duration - 1e-4 || !mixer._isActiveAction(aktion);
+      if (!gleich || amEnde) aktion.reset().play();      // nach Pause: weiter an derselben Stelle (nicht von vorn)
+      aktion.paused = false; mixer.timeScale = tempo; sichtAnwenden();
+      sende('clipStand', JSON.stringify(clipStand())); return true;
     },
+    clipSchleife(an) { schleife = !!an; schleifeAnwenden(); return schleife; },
     clipPause(p) { if (aktion) aktion.paused = !!p; sende('clipStand', JSON.stringify(clipStand())); },
-    clipZeit(t) { if (!aktion || !mixer) return; aktion.time = Math.max(0, Math.min(+t || 0, aktion.getClip().duration)); aktion.paused = true; mixer.update(0); sende('clipStand', JSON.stringify(clipStand())); },
+    clipZeit(t, name) {
+      if (name && (!aktion || aktion.getClip().name !== name)) { if (!api.clipSpielen(name)) return; }
+      if (!aktion || !mixer) return;
+      if (!mixer._isActiveAction(aktion)) aktion.play();
+      aktion.time = Math.max(0, Math.min(+t || 0, aktion.getClip().duration)); aktion.paused = true; mixer.update(0); sende('clipStand', JSON.stringify(clipStand())); },
     clipTempo(f) { tempo = Math.max(0.05, Math.min(+f || 1, 8)); if (mixer) mixer.timeScale = tempo; },
     clipStopp() { if (mixer) mixer.stopAllAction(); aktion = null; ruheHerstellen(); sichtAnwenden(); gelenke.forEach((e, n) => stellen(n, e.wert)); sende('clipStand', JSON.stringify(clipStand())); },
     clipInfo() { return clipStand(); },

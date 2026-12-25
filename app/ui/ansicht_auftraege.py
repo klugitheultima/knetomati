@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen, QPixmap, QTextCursor, QTextFormat
+from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
                                QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -15,6 +15,7 @@ from app.ui.dialoge import NeuerAuftragDialog, _Dialog
 from app.ui.jobanzeige import AKTIV
 from app.ui.panel_stil import BildFeld, Hinweiskarte
 from app.ui import anhaenge as anhang_ui
+from app.ui import faul
 from app.ui.anhaenge import AnhangKacheln
 from app.ui import hovercard
 
@@ -517,7 +518,8 @@ class AuftraegeAnsicht(QWidget):
         l.addStretch(0)
         kontext.daten_geaendert.connect(self.neu)
         kontext.projekt_geaendert.connect(lambda _: self.neu())
-        kontext.job_ereignis.connect(lambda e: self.neu())
+        kontext.job_ereignis.connect(self._job_ereignis)
+        self._job_stati: dict = {}                       # PF1: job_id -> letzter Status (Fortschritt ohne Neuaufbau)
         self._stand = None
         self._wacht = QTimer(self)                       # Änderungen von außen (KI/MCP schreibt auftrag.json) sparsam nachladen
         self._wacht.setInterval(3000)
@@ -560,6 +562,23 @@ class AuftraegeAnsicht(QWidget):
         self._wacht.stop()
 
     # ---------- Aufbau ----------
+    def _job_ereignis(self, e: dict):
+        """PF1: Ein laufender Job meldet nur Fortschritt (gleicher Status) → nur Balken und Text der Karte nachziehen.
+        Erst ein Statuswechsel baut die Tafel neu (vorher: bei jedem Fortschrittsschritt alle Karten, ~0,6 s)."""
+        job = e.get("job") or {}
+        jid, st = job.get("id"), job.get("status")
+        alt = self._job_stati.get(jid)
+        self._job_stati[jid] = st
+        if jid is not None and alt == st and st in AKTIV:
+            c = self._karten.get((job.get("daten") or {}).get("auftrag"))
+            fs = getattr(c, "_fortschritt", None)
+            if fs is not None:
+                anteil = float(job.get("anteil", 0) or 0)
+                fs[0].setText(f"{job.get('meldung', '')} · {int(anteil * 100)} %")
+                fs[1].setValue(int(anteil * 1000))
+            return
+        self.neu()
+
     def neu(self, *_):
         k = self.kontext
         self.titel.setText(f"Aufträge – {k.projekt_name()}" if k.projekt else "Aufträge")
@@ -624,10 +643,10 @@ class AuftraegeAnsicht(QWidget):
         h.setSpacing(7)
         if vorschau is not None:
             bild = label("", "kachelbild")
-            pm = QPixmap(str(vorschau))
+            pm = faul.vorschau(vorschau, 44)          # PF1: klein und gemerkt statt jedes Mal 640 px lesen
             bild.setFixedSize(48, 48)
             bild.setAlignment(Qt.AlignCenter)
-            bild.setPixmap(pm.scaled(44, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            bild.setPixmap(pm)
             bild.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             h.addWidget(bild, 0, Qt.AlignTop)
         v = QVBoxLayout()
@@ -663,11 +682,13 @@ class AuftraegeAnsicht(QWidget):
             for j in self.kontext.jobs.values():
                 d = j.get("daten", {})
                 if j.get("status") in AKTIV and d.get("auftrag") == a["id"]:
-                    v.addWidget(label(f"{j.get('meldung', '')} · {int(float(j.get('anteil', 0)) * 100)} %", "klein", wort=True))
+                    fl = label(f"{j.get('meldung', '')} · {int(float(j.get('anteil', 0)) * 100)} %", "klein", wort=True)
+                    v.addWidget(fl)
                     bar = QProgressBar()
                     bar.setRange(0, 1000)
                     bar.setValue(int(float(j.get("anteil", 0)) * 1000))
                     v.addWidget(bar)
+                    f._fortschritt = (fl, bar)
                     break
         for w in f.findChildren(QWidget):
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)      # Maus-Ereignisse gehören der Karte

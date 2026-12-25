@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
@@ -25,9 +25,50 @@ from app.ui.panel_stil import leeren
 FARBE_VON = {"timo": FARBEN["accent"], "ki": FARBEN["cyan"], "spiel": FARBEN["magenta"], "system": FARBEN["line"]}
 NAME_VON = {"timo": "Timo", "ki": "KI", "spiel": "Spiel", "system": "Knet-O-MatI"}
 ZEIGEN_HOECHSTENS = 250           # so viele Nachrichten baut der Verlauf höchstens auf (ältere: „Ältere laden“ – nicht nötig bisher)
-LEISTE_BREITE = 360
+LEISTE_BREITE = 300               # Standardbreite der Chat-Leiste (UI13: vorher 360; per Ziehgriff 240 … 520, gemerkt)
+LEISTE_MIN, LEISTE_MAX = 240, 520
 LEISTE_ZU = 30
+KOMPAKT_ZEICHEN = 240             # Leiste: längere Texte (Statusmeldungen, Auftragsbeschreibungen) erst gekürzt, „mehr“ klappt auf
 LEISTE_SEITEN = ("werkstatt", "ansicht", "abnahme")
+# UI14: Lesbarkeit auf der Chat-Seite (die Gesamtgröße regelt app/zoom.py)
+BILD_KANTE_SEITE, BILD_KANTE_KOMPAKT = 340, 140   # Vorschaubilder in den Blasen (Klick öffnet groß)
+LESE_ZEICHEN = 88                                 # höchstens so viele Zeichen je Zeile in einer Blase
+
+
+def chat_schrift_px(kompakt: bool, system: bool = False) -> int:
+    """Schriftgröße des Nachrichtentexts: Seite groß, schmale Leiste etwas kleiner, Programm-Meldungen leiser."""
+    if system:
+        return GROESSE["basis" if not kompakt else "klein"]
+    return GROESSE["chat" if not kompakt else "text"]
+
+
+def lesebreite(kompakt: bool = False) -> int:
+    """Höchstbreite einer Blase (px): ca. LESE_ZEICHEN Zeichen in der Chat-Schrift plus Innenrand."""
+    from PySide6.QtGui import QFontMetrics
+    f = QFont()
+    f.setFamilies(["Ubuntu Sans", "Ubuntu", "Noto Sans", "DejaVu Sans"])
+    f.setPixelSize(chat_schrift_px(kompakt))
+    return QFontMetrics(f).averageCharWidth() * LESE_ZEICHEN + 24
+
+
+def chat_legende() -> QWidget:
+    """Kopfzeile über dem Verlauf: „🤖 KI“ links, „⚙ Programm“ in der Mitte, „🙂 Du“ rechts – wie die Blasen stehen."""
+    w = QWidget()
+    w.setObjectName("chat_legende")
+    h = QHBoxLayout(w)
+    h.setContentsMargins(6, 0, 20, 0)
+    for i, (text, farbe, tip) in enumerate((
+            ("🤖 KI", FARBEN["cyan"], "Links: Nachrichten der KI (und der Spiel-Session)"),
+            ("⚙ Programm", FARBEN["dim"], "Mitte: Meldungen von Knet-O-MatI selbst"),
+            ("🙂 Du", FARBEN["accent"], "Rechts: deine Nachrichten"))):
+        if i:
+            h.addStretch(1)
+        l = label(text, "klein")
+        l.setObjectName(f"chat_legende_{i}")
+        l.setToolTip(tip)
+        l.setStyleSheet(f"color: {farbe}; font-weight: 700; font-size: {GROESSE['klein']}px;")
+        h.addWidget(l)
+    return w
 
 
 def _rgba(farbe: str, a: int) -> str:
@@ -35,8 +76,53 @@ def _rgba(farbe: str, a: int) -> str:
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {a})"
 
 
+def umbrechbar(text: str, ab: int = 18) -> str:
+    """Lange Wörter ohne Leerzeichen (Knotennamen, Pfade) dürfen in der schmalen Leiste nach _ / . umbrechen – sonst
+    ragen sie rechts aus der Blase. Nur für die Anzeige (unsichtbare Umbruchstelle U+200B)."""
+    import re
+    return re.sub(r"\S{%d,}" % ab, lambda m: re.sub(r"([_/.\\-])", "\\1\u200b", m.group(0)), text or "")
+
+
+def kurzfassung(text: str, grenze: int = KOMPAKT_ZEICHEN) -> str:
+    """Erste Zeilen eines langen Textes (höchstens ``grenze`` Zeichen, an einer Wortgrenze) mit „…“."""
+    text = text or ""
+    if len(text) <= grenze:
+        return text
+    k = text[:grenze]
+    k = k[:k.rfind(" ")] if " " in k[grenze // 2:] else k
+    return k.rstrip() + " …"
+
+
 def zeit_kurz(iso: str) -> str:
     return kern.wert("chat.zeit_kurz", iso, standard="") or ""
+
+
+ABHOLEN_HINWEIS_S = 120                               # wie core/dienste/chat.py: nach 2 min ohne Abholung ein Hinweis
+
+
+def alter_s(iso: str) -> float:
+    """Sekunden seit dem ISO-Zeitpunkt (0, wenn unlesbar)."""
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(iso)
+        jetzt = datetime.now(t.tzinfo) if t.tzinfo else datetime.now()
+        return max(0.0, (jetzt - t).total_seconds())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def zustell_status(projekt, msgs: list[dict]) -> dict:
+    """{id: gesendet|abgeholt|beantwortet} für Timos Nachrichten in ``msgs`` (UI13)."""
+    if not any(m.get("von") == "timo" for m in msgs):
+        return {}
+    ki = kern.wert("chat.ki_lesestand", projekt, standard={"ids": {}}) or {"ids": {}}
+    beantwortet = kern.wert("chat.beantwortete_ids", projekt, standard=set()) or set()
+    out = {}
+    for m in msgs:
+        z = kern.wert("chat.zustellung", m, ki, beantwortet, standard="") or ""
+        if z:
+            out[m["id"]] = z
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- Eine Nachricht
@@ -46,9 +132,13 @@ class _Bild(QLabel):
     def __init__(self, pfad: Path, kante: int):
         super().__init__()
         self.pfad = pfad
-        pm = QPixmap(str(pfad))
+        dpr = max(1.0, self.devicePixelRatioF())             # UI14: bei Zoom (QT_SCALE_FACTOR) scharf statt hochgerechnet
+        from app.ui import faul                              # PF1: klein und gemerkt statt bei jedem Neuaufbau voll lesen
+        pm = QPixmap(faul.vorschau(pfad, round(kante * dpr)))
         if not pm.isNull():
-            pm = pm.scaled(kante, kante, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            if max(pm.width(), pm.height()) < round(kante * dpr):
+                pm = pm.scaled(round(kante * dpr), round(kante * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
             self.setPixmap(pm)
         else:
             self.setText(f"🖼 {pfad.name}")
@@ -67,9 +157,11 @@ class NachrichtBlase(QFrame):
     schild_geklickt = Signal(dict)       # bezug
     antworten = Signal(dict)             # Nachricht
 
-    def __init__(self, m: dict, projekt: str | None, neu: bool, kompakt: bool, offen_frage: bool = False):
+    def __init__(self, m: dict, projekt: str | None, neu: bool, kompakt: bool, offen_frage: bool = False,
+                 zustell: str = ""):
         super().__init__()
         self.m = m
+        self.zustell = zustell
         von = m.get("von", "system")
         self.setObjectName("chat_nachricht")
         self.setProperty("von", von)
@@ -115,6 +207,9 @@ class NachrichtBlase(QFrame):
         zeile.setSpacing(6)
         n = label(wer if not system else "", "fett")
         n.setStyleSheet(f"color: {farbe if von != 'system' else FARBEN['dim']}; font-size: {GROESSE['klein']}px;")
+        if kompakt and len(wer) > 22:                    # lange Absendernamen sprengen sonst die schmale Leiste
+            n.setText(wer[:21].rstrip() + "…")
+            n.setToolTip(wer)
         if not system:
             zeile.addWidget(n)
         z = label(zeit_kurz(m.get("zeit", "")), "klein")
@@ -127,12 +222,25 @@ class NachrichtBlase(QFrame):
             zeile.addWidget(p)
         zeile.addStretch(1)
         v.addLayout(zeile)
-        t = label(m.get("text", ""), "text" if not system else "dim", wort=True)
+        voll = m.get("text", "")
+        lang = kompakt and len(voll) > KOMPAKT_ZEICHEN
+        self._voll = umbrechbar(voll) if kompakt else voll
+        self._kurz = umbrechbar(kurzfassung(voll)) if lang else self._voll
+        t = label(self._kurz, "text" if not system else "dim", wort=True)
         t.setTextFormat(Qt.PlainText)
         t.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        t.setStyleSheet(f"font-size: {GROESSE['basis' if not system else 'klein']}px;")
+        t.setStyleSheet(f"font-size: {chat_schrift_px(kompakt, system)}px;")   # UI14: größer, viel gelesener Text
         t.setObjectName("chat_text")
+        self.text = t
         v.addWidget(t)
+        self.b_mehr = None
+        if lang:                                         # schmale Leiste: lange Meldungen erst gekürzt
+            self.b_mehr = knopf("mehr ▾", "werkzeug", self._mehr, ("Ganzen Text zeigen", "Klappt die ganze Nachricht auf bzw. wieder zu."))
+            self.b_mehr.setObjectName("chat_mehr")
+            mz = QHBoxLayout()
+            mz.addStretch(1)
+            mz.addWidget(self.b_mehr)
+            v.addLayout(mz)
         if m.get("pose"):
             pz = label(f"◐ Zustand: {m['pose'].get('name', '?')}", "klein")
             v.addWidget(pz)
@@ -140,7 +248,7 @@ class NachrichtBlase(QFrame):
         if bilder:
             bz = QHBoxLayout()
             bz.setSpacing(6)
-            kante = 120 if kompakt else 220
+            kante = BILD_KANTE_KOMPAKT if kompakt else BILD_KANTE_SEITE
             for rel in bilder[:4]:
                 p = kern.wert("chat.bild_pfad", projekt, rel, standard=None)
                 if p is not None:
@@ -155,6 +263,44 @@ class NachrichtBlase(QFrame):
             b.setObjectName("chat_antworten")
             fuss.addWidget(b)
             v.addLayout(fuss)
+        self.zustell_text = self.abhol_hinweis = None
+        if von == "timo" and zustell:
+            self._zustellung(v, zustell)
+
+    def _zustellung(self, v, zustell: str):
+        """UI13: Zustellstatus klein unter Timos Nachricht – gesendet → von KI abgeholt → beantwortet. Nach ca. 2 Minuten
+        ohne Abholung ein dezenter Hinweis, dass wohl keine Modellbau-Session zuhört."""
+        text, farbe, tip = {
+            "gesendet": ("✓ gesendet", FARBEN["dim"], "Liegt im Chat. Noch hat keine KI sie abgeholt."),
+            "abgeholt": ("✓✓ von KI abgeholt", FARBEN["cyan"], "Die KI hat die Nachricht bekommen (chat_offen/chat_lesen/chat_warten)."),
+            "beantwortet": ("↩ beantwortet", FARBEN["ok"], "Die KI hat auf diese Nachricht geantwortet."),
+        }.get(zustell, (zustell, FARBEN["dim"], ""))
+        z = QHBoxLayout()
+        z.setSpacing(6)
+        z.addStretch(1)
+        lz = label(text, "klein")
+        lz.setObjectName("chat_zustellung")
+        lz.setProperty("zustell", zustell)
+        lz.setToolTip(tip)
+        lz.setStyleSheet(f"color: {farbe}; font-size: {GROESSE['mini']}px;")
+        z.addWidget(lz)
+        v.addLayout(z)
+        self.zustell_text = lz
+        if zustell == "gesendet" and alter_s(self.m.get("zeit", "")) >= ABHOLEN_HINWEIS_S:
+            h = label("⏳ Noch nicht abgeholt – läuft die Modellbau-Session?", "klein", wort=True)
+            h.setObjectName("chat_abholhinweis")
+            h.setToolTip("Seit über zwei Minuten hat keine KI diese Nachricht abgeholt. Läuft die Modellbau-Session in Claude "
+                         "Code bzw. Codex? Startauftrag: ⚙ Einstellungen → KI-Verbindung.")
+            h.setStyleSheet(f"color: {FARBEN['warn']}; font-size: {GROESSE['mini']}px;")
+            h.setAlignment(Qt.AlignRight)
+            v.addWidget(h)
+            self.abhol_hinweis = h
+
+
+    def _mehr(self):
+        auf = self.text.text() == self._kurz
+        self.text.setText(self._voll if auf else self._kurz)
+        self.b_mehr.setText("weniger ▴" if auf else "mehr ▾")
 
 
 # ---------------------------------------------------------------------------------------------- Verlauf
@@ -180,44 +326,84 @@ class ChatVerlauf(QScrollArea):
         sb.rangeChanged.connect(lambda _a, b: sb.setValue(b) if self._unten else None)
         sb.valueChanged.connect(lambda v: setattr(self, "_unten", v >= sb.maximum() - 30))
 
-    def zeige(self, msgs: list[dict], projekt, stand: dict, offen_ids: set, leer_text: str, verbinden):
-        leeren(self.lay)
-        self.blasen = []
-        self.lay.addStretch(1)
-        if not msgs:
-            l = label(leer_text, "dim", wort=True)
-            l.setAlignment(Qt.AlignCenter)
-            l.setObjectName("chat_leer")
-            self.lay.addWidget(l)
-        for m in msgs[-ZEIGEN_HOECHSTENS:]:
-            neu = not kern.wert("chat.ist_gelesen", m, stand, standard=True)
-            b = NachrichtBlase(m, projekt, neu, self.kompakt, m.get("id") in offen_ids)
-            verbinden(b)
-            reihe = QHBoxLayout()
-            reihe.setContentsMargins(0, 0, 0, 0)
-            von = m.get("von")
-            # Breiten über Dehnfaktoren (Text mit Umbruch würde sonst auf seine Mindestbreite schrumpfen)
-            if self.kompakt:
-                reihe.addWidget(b, 1)
-            elif von == "system":
-                b.setMaximumWidth(640)
-                reihe.addStretch(1)
-                reihe.addWidget(b, 4)
-                reihe.addStretch(1)
-            elif von == "timo":
-                b.setMaximumWidth(720)
-                reihe.addStretch(1)
-                reihe.addWidget(b, 3)
-            else:
-                b.setMaximumWidth(720)
-                reihe.addWidget(b, 3)
-                reihe.addStretch(1)
-            self.lay.addLayout(reihe)
-            self.blasen.append(b)
+    def zeige(self, msgs: list[dict], projekt, stand: dict, offen_ids: set, leer_text: str, verbinden,
+              zustell: dict | None = None):
+        """Verlauf zeigen. PF1: Blasen, die schon stehen und sich nicht geändert haben (gleiche Nachricht, gleicher
+        Stand „neu“/offen/Zustellung), bleiben stehen; nur oben Weggefallenes wird entfernt und ab der ersten Änderung
+        neu gebaut. Eine neue Nachricht kostet so eine Blase statt aller 250."""
+        zustell = zustell or {}
+        zeigen = msgs[-ZEIGEN_HOECHSTENS:]
+        lese = lesebreite(self.kompakt)
+        schl = []
+        for m in zeigen:
+            i = m.get("id")
+            z = zustell.get(i, "")
+            schl.append((i, not kern.wert("chat.ist_gelesen", m, stand, standard=True), i in offen_ids, z,
+                         z == "gesendet" and alter_s(m.get("zeit", "")) >= ABHOLEN_HINWEIS_S))
+        alt = getattr(self, "_zeilen", None) or []
+        grund = (projekt, lese)
+        s = L = -1
+        if zeigen and alt and getattr(self, "_grund", None) == grund:
+            alt_schl = [k for k, _b in alt]
+            if schl[0] in alt_schl:
+                s = alt_schl.index(schl[0])
+                L = 0
+                while s + L < len(alt) and L < len(schl) and alt_schl[s + L] == schl[L]:
+                    L += 1
+        if s < 0:                                            # ganz neu aufbauen
+            leeren(self.lay)
+            self.lay.addStretch(1)
+            if not zeigen:
+                l = label(leer_text, "dim", wort=True)
+                l.setAlignment(Qt.AlignCenter)
+                l.setObjectName("chat_leer")
+                self.lay.addWidget(l)
+            self._zeilen = []
+            L = 0
+        else:                                                # Zeile 0 ist der Stretch, die Blasen folgen ab 1
+            for j in range(len(alt) - 1, s + L - 1, -1):
+                self._zeile_weg(1 + j)
+            for j in range(s - 1, -1, -1):
+                self._zeile_weg(1 + j)
+            self._zeilen = alt[s:s + L]
+        self._grund = grund
+        for m, k in zip(zeigen[L:], schl[L:]):
+            self._zeilen.append((k, self._zeile_bauen(m, projekt, k[1], k[2], k[3], verbinden, lese)))
+        self.blasen = [b for _k, b in self._zeilen]
         self._unten = True                                   # neu aufgebaut: ans Ende
         self.widget().layout().activate()                    # Größen sofort ausrechnen (sonst kurz gestauchte Blasen)
         self.widget().updateGeometry()
         QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(self.verticalScrollBar().maximum()))
+
+    def _zeile_weg(self, pos: int):
+        it = self.lay.takeAt(pos)
+        if it is not None and it.layout() is not None:
+            leeren(it.layout())
+
+    def _zeile_bauen(self, m: dict, projekt, neu: bool, offen: bool, zustell: str, verbinden, lese: int):
+        b = NachrichtBlase(m, projekt, neu, self.kompakt, offen, zustell)
+        verbinden(b)
+        reihe = QHBoxLayout()
+        reihe.setContentsMargins(0, 0, 0, 0)
+        von = m.get("von")
+        # Breiten über Dehnfaktoren (Text mit Umbruch würde sonst auf seine Mindestbreite schrumpfen)
+        if self.kompakt:
+            reihe.addWidget(b, 1)
+        elif von == "system":                           # UI14: drei Spalten bleiben, Blasen breiter, Lesebreite begrenzt
+            b.setMaximumWidth(round(lese * 0.85))
+            reihe.addStretch(1)
+            reihe.addWidget(b, 6)
+            reihe.addStretch(1)
+        elif von == "timo":
+            b.setMaximumWidth(lese)
+            reihe.addStretch(1)
+            reihe.addWidget(b, 4)
+        else:
+            b.setMaximumWidth(lese)
+            reihe.addWidget(b, 4)
+            reihe.addStretch(1)
+        self.lay.addLayout(reihe)
+        return b
 
 
 # ---------------------------------------------------------------------------------------------- Eingabe
@@ -338,6 +524,9 @@ class ChatPanel(QWidget):
         self.filterleiste.setSpacing(6)
         v.addLayout(self.filterleiste)
         self.verlauf = ChatVerlauf(kompakt)
+        if not kompakt:                                  # UI14: Legende der drei Spalten (wie die Blasen ausgerichtet)
+            self.legende = chat_legende()
+            v.addWidget(self.legende)
         v.addWidget(self.verlauf, 1)
         self.eingabe = ChatEingabe(kompakt)
         self.eingabe.senden.connect(self._senden)
@@ -351,6 +540,8 @@ class ChatPanel(QWidget):
         return None
 
     def nachrichten(self) -> list[dict]:
+        if self.modus == "keins":                         # Chat-Leiste ohne gewähltes Modell: der ganze Chat steht auf der Seite „Chat“
+            return []
         if self.modus == "offen":
             return kern.wert("chat.offen", self.projekt, standard={}).get("fragen_an_timo", [])
         return kern.wert("chat.lesen", self.projekt, None, self.filt(), standard=[]) or []
@@ -361,17 +552,24 @@ class ChatPanel(QWidget):
         stand = kern.wert("chat.lesestand", self.projekt, standard={"bis_nr": 0, "ids": []})
         offen = kern.wert("chat.offen", self.projekt, standard={}) or {}
         offen_ids = {m["id"] for m in offen.get("fragen_an_timo", [])}
-        sig = (self.projekt, self.modus, self.ziel, tuple(m["id"] for m in msgs), tuple(sorted(offen_ids)))
+        zustell = zustell_status(self.projekt, msgs)
+        # Hinweis „noch nicht abgeholt“ erscheint erst nach 2 min: gehört mit in die Signatur
+        spaet = tuple(i for i, z in zustell.items() if z == "gesendet"
+                      and alter_s(next((m.get("zeit", "") for m in msgs if m["id"] == i), "")) >= ABHOLEN_HINWEIS_S)
+        sig = (self.projekt, self.modus, self.ziel, tuple(m["id"] for m in msgs), tuple(sorted(offen_ids)),
+               tuple(sorted(zustell.items())), spaet)
         if sig == self._sig and not erzwingen:
             return
         self._sig = sig
-        if self.modus == "offen":
+        if self.modus == "keins":
+            leer = "Kein Modell gewählt. Hier steht immer nur der Chat zum gezeigten Modell – den ganzen Chat findest du auf der Seite „Chat“ (↗)."
+        elif self.modus == "offen":
             leer = "Keine offenen Rückfragen an dich. 🎉"
         elif self.modus == "modell" and self.ziel:
             leer = f"Zu „{self.ziel[1]}“ gibt es noch keine Nachrichten. Nach „Nachbessern“ stehen deine Wünsche hier – und später die Antworten."
         else:
             leer = "Noch keine Nachrichten. Hier erscheinen Wünsche, Statuswechsel der Aufträge und Antworten der KI."
-        self.verlauf.zeige(msgs, self.projekt, stand, offen_ids, leer, self._verbinden)
+        self.verlauf.zeige(msgs, self.projekt, stand, offen_ids, leer, self._verbinden, zustell)
         self.als_gelesen(msgs)
 
     def als_gelesen(self, msgs=None):
@@ -577,6 +775,7 @@ class _ZuStreifen(QPushButton):
     def __init__(self):
         super().__init__()
         self.zahl = 0
+        self.punkt = ""                                  # UI13: Hör-Status der KI als farbiger Punkt (gruen|gelb|weiss)
         self.setFixedWidth(LEISTE_ZU)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.setMinimumHeight(120)
@@ -599,6 +798,10 @@ class _ZuStreifen(QPushButton):
         from app.ui.deko import male_icon
         farbe = QColor(FARBEN["cyan"] if hover else FARBEN["dim"])
         male_icon(p, "chat", QPointF(self.width() / 2, 20), 18, farbe)
+        if self.punkt:                                   # hört eine KI zu? grün / gelb / weiß
+            p.setPen(QPen(QColor(FARBEN["bg"]), 1.5))
+            p.setBrush(QColor(HOER_FARBE.get(self.punkt, FARBEN["dim"])))
+            p.drawEllipse(QPointF(self.width() - 8, 9), 5, 5)
         f = QFont(self.font())
         f.setPixelSize(GROESSE["klein"])
         f.setBold(True)
@@ -617,16 +820,63 @@ class _ZuStreifen(QPushButton):
             p.drawText(2, self.height() - 26, self.width() - 4, 20, Qt.AlignCenter, str(self.zahl))
 
 
+HOER_FARBE = {"gruen": FARBEN["ok"], "gelb": FARBEN["warn"], "weiss": FARBEN["text"]}
+HOER_PUNKT = {"gruen": "🟢", "gelb": "🟡", "weiss": "⚪"}
+
+
 def _hex_alpha(farbe: str, a: int) -> QColor:
     c = QColor(farbe)
     c.setAlpha(a)
     return c
 
 
-class ChatLeiste(QWidget):
-    """Ausklappbare Chat-Leiste rechts neben Werkstatt, 3D-Ansicht und Entscheiden – gefiltert auf das aktuelle Modell.
+class _Ziehgriff(QWidget):
+    """Schmaler Griff am linken Rand der Chat-Leiste: ziehen ändert die Breite (nach links = breiter)."""
 
-    Liegt im Layout neben der Seite (überdeckt also nichts, auch nicht unten rechts oder die Titelzeile).
+    gezogen = Signal(int)        # neue Breite
+    fertig = Signal()
+
+    def __init__(self, leiste):
+        super().__init__()
+        self.leiste = leiste
+        self.setFixedWidth(8)
+        self.setCursor(Qt.SizeHorCursor)
+        self.setObjectName("chat_leiste_griff")
+        self.setToolTip("Ziehen ändert die Breite des Chats")
+        self._start = None
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._start = (e.globalPosition().x(), self.leiste.breite)
+
+    def mouseMoveEvent(self, e):
+        if self._start is not None:
+            x0, b0 = self._start
+            self.gezogen.emit(int(b0 + (x0 - e.globalPosition().x())))
+
+    def mouseReleaseEvent(self, e):
+        if self._start is not None:
+            self._start = None
+            self.fertig.emit()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        farbe = QColor(FARBEN["cyan"] if self.underMouse() or self._start else FARBEN["line"])
+        p.setPen(Qt.NoPen)
+        p.setBrush(farbe)
+        m = self.height() // 2
+        for dy in (-10, 0, 10):                          # drei Punkte als Griff
+            p.drawEllipse(QPointF(self.width() / 2, m + dy), 1.6, 1.6)
+
+
+class ChatLeiste(QWidget):
+    """Ausklappbare Chat-Leiste rechts neben Werkstatt, 3D-Ansicht und Entscheiden – NUR der Chat des gezeigten Modells
+    (Nachrichten, Wünsche, Antworten der KI). Der ganze Projekt-Chat und der allgemeine Chat stehen auf der Seite „Chat“.
+
+    UI13: schmaler (Standard 300 px statt 360), per Ziehgriff am linken Rand 240 … 520 px breit (gemerkt), mit einem Klick
+    zu einem 30 px schmalen Rand mit Zähler für Ungelesenes eingeklappt (gemerkt). Liegt im Layout neben der Seite
+    (überdeckt also nichts, auch nicht unten rechts oder die Titelzeile).
     Nach „Nachbessern“ (``anheften``) klappt sie auf und bleibt beim gerade geschickten Modell, auch wenn die Ansicht
     zum nächsten wartenden Modell springt – bis du „Auswahl folgen“ klickst oder selbst ein anderes Modell wählst."""
 
@@ -636,6 +886,7 @@ class ChatLeiste(QWidget):
         self.setObjectName("chat_leiste")
         self._angeheftet: tuple | None = None
         self._auswahl_beim_anheften: tuple | None = None
+        self.breite = self._breite_gemerkt()
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
@@ -643,11 +894,14 @@ class ChatLeiste(QWidget):
         self.streifen.setFixedHeight(190)
         self.streifen.clicked.connect(lambda: self.oeffnen(True))
         h.addWidget(self.streifen, 0, Qt.AlignTop)
+        self.griff = _Ziehgriff(self)
+        self.griff.gezogen.connect(self.breite_setzen)
+        self.griff.fertig.connect(lambda: merker.setze("chat_leiste_breite", self.breite))
+        h.addWidget(self.griff)
         self.inhalt = QFrame()
         self.inhalt.setObjectName("chat_leiste_inhalt")
         self.inhalt.setStyleSheet(f"QFrame#chat_leiste_inhalt {{ background: {_rgba(FARBEN['panel'], 225)}; "
                                   f"border: 1px solid {FARBEN['line']}; border-radius: 14px; }}")
-        self.inhalt.setFixedWidth(LEISTE_BREITE)
         iv = QVBoxLayout(self.inhalt)
         iv.setContentsMargins(10, 8, 8, 10)
         iv.setSpacing(6)
@@ -657,20 +911,46 @@ class ChatLeiste(QWidget):
         kopf.addWidget(t)
         self.ziel_text = label("", "klein")
         self.ziel_text.setObjectName("chat_leiste_ziel")
+        self.ziel_text.setMinimumWidth(10)
+        self.ziel_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         kopf.addWidget(self.ziel_text, 1)
-        self.b_zu = knopf("›", "werkzeug", lambda: self.oeffnen(False), ("Chat einklappen", "Die Leiste wird wieder zum schmalen Streifen."))
+        self.b_alle = knopf("↗", "werkzeug", self._ganzer_chat,
+                            ("Ganzer Chat", "Öffnet die Seite „Chat“ – dort stehen alle Nachrichten des Projekts und der allgemeine Chat."))
+        self.b_alle.setObjectName("chat_leiste_alle")
+        self.b_alle.setFixedWidth(30)
+        kopf.addWidget(self.b_alle)
+        self.b_zu = knopf("›", "werkzeug", lambda: self.oeffnen(False), ("Chat einklappen", "Die Leiste wird zum schmalen Rand mit Zähler."))
         self.b_zu.setObjectName("chat_leiste_zu")
         self.b_zu.setFixedWidth(30)
         kopf.addWidget(self.b_zu)
         iv.addLayout(kopf)
+        # UI13: Hört gerade eine KI zu? Ohne diese Zeile schreibt Timo ins Leere, wenn die Modellbau-Session nicht wartet.
+        self.status = QFrame()
+        self.status.setObjectName("chat_leiste_status")
+        sv = QVBoxLayout(self.status)
+        sv.setContentsMargins(8, 5, 8, 6)
+        sv.setSpacing(3)
+        sz = QHBoxLayout()
+        sz.setSpacing(6)
+        self.status_punkt = label("", "klein")
+        self.status_punkt.setObjectName("chat_status_punkt")
+        sz.addWidget(self.status_punkt, 0, Qt.AlignTop)
+        self.status_text = label("", "klein", wort=True)
+        self.status_text.setObjectName("chat_status_text")
+        sz.addWidget(self.status_text, 1)
+        sv.addLayout(sz)
+        self.status_hinweis = label("", "klein", wort=True)
+        self.status_hinweis.setObjectName("chat_status_hinweis")
+        self.status_hinweis.setStyleSheet(f"color: {FARBEN['dim']}; font-size: {GROESSE['mini']}px;")
+        sv.addWidget(self.status_hinweis)
+        self.b_ki_verbindung = knopf("⚙ KI-Verbindung", "werkzeug", self._einstellungen,
+                                     ("KI-Verbindung", "Einstellungen → KI-Verbindung: Startauftrag kopieren und im Terminal "
+                                                       "in Claude Code bzw. Codex einfügen."))
+        self.b_ki_verbindung.setObjectName("chat_status_einstellungen")
+        sv.addWidget(self.b_ki_verbindung, 0, Qt.AlignLeft)
+        iv.addWidget(self.status)
+        self.hoer_stufe = ""
         self.panel = ChatPanel(fenster, kontext, kompakt=True)
-        fl = self.panel.filterleiste
-        from app.ui.bausteine import Segment
-        self.filter = Segment(["Dieses Modell", "Alle"], 0, ["Nur Nachrichten zum gezeigten Modell", "Alle Nachrichten des Projekts"])
-        self.filter.setObjectName("chat_leiste_filter")
-        self.filter.geaendert.connect(lambda _i: self.ziel_pruefen(erzwingen=True))
-        fl.addWidget(self.filter)
-        fl.addStretch(1)
         self.b_folgen = knopf("📌 Auswahl folgen", "werkzeug", self.loesen,
                               ("Auswahl folgen", "Die Leiste zeigt gerade das Modell, das du eben nachgebessert hast. "
                                                  "Klick: wieder das gezeigte Modell."))
@@ -680,26 +960,91 @@ class ChatLeiste(QWidget):
         iv.addWidget(self.panel, 1)
         h.addWidget(self.inhalt)
         self.panel.gelesen.connect(self._gelesen)
+        self.hoer_zeigen()
         self.oeffnen(bool(merker.wert("chat_leiste_offen", False)), merken=False)
+
+    @staticmethod
+    def _breite_gemerkt() -> int:
+        try:
+            b = int(merker.wert("chat_leiste_breite", LEISTE_BREITE) or LEISTE_BREITE)
+        except (TypeError, ValueError):
+            b = LEISTE_BREITE
+        return max(LEISTE_MIN, min(LEISTE_MAX, b))
+
+    def breite_setzen(self, b: int, merken: bool = False):
+        """Breite der aufgeklappten Leiste (240 … 520 px); ``merken``: gleich speichern (der Griff speichert beim Loslassen)."""
+        self.breite = max(LEISTE_MIN, min(LEISTE_MAX, int(b)))
+        self.inhalt.setFixedWidth(self.breite)
+        if self.ist_offen():
+            self.setFixedWidth(self.breite + self.griff.width())
+        if merken:
+            merker.setze("chat_leiste_breite", self.breite)
 
     def ist_offen(self) -> bool:
         return not self.inhalt.isHidden()
 
     def oeffnen(self, an: bool, merken: bool = True):
         self.inhalt.setVisible(an)
+        self.griff.setVisible(an)
         self.streifen.setVisible(not an)
-        self.setFixedWidth(LEISTE_BREITE if an else LEISTE_ZU)
+        self.inhalt.setFixedWidth(self.breite)
+        self.setFixedWidth(self.breite + self.griff.width() if an else LEISTE_ZU)
         if merken:
             merker.setze("chat_leiste_offen", bool(an))
         if an:
             self.ziel_pruefen(erzwingen=True)
+        else:
+            self._zahl()
+
+    def hoer_zeigen(self, st: dict | None = None):
+        """Hör-Status der KI oben in der Leiste und als Punkt am eingeklappten Streifen (Zeitgeber im Hauptfenster)."""
+        if st is None:
+            st = kern.wert("ki_verbindung.hoer_status", standard=None)
+        if not st:
+            return
+        stufe = st.get("stufe", "weiss")
+        if (stufe, st.get("text"), st.get("hinweis")) == getattr(self, "_hoer_alt", None):
+            return                                       # alle 1,5 s gerufen: nur bei Änderung neu zeichnen
+        self._hoer_alt = (stufe, st.get("text"), st.get("hinweis"))
+        farbe = HOER_FARBE.get(stufe, FARBEN["dim"])
+        self.hoer_stufe = stufe
+        self.status.setProperty("stufe", stufe)
+        self.status.setStyleSheet(f"QFrame#chat_leiste_status {{ background: {_rgba(farbe, 22)}; "
+                                  f"border: 1px solid {_rgba(farbe, 110)}; border-radius: 9px; }}")
+        self.status_punkt.setText(HOER_PUNKT.get(stufe, "⚪"))
+        self.status_text.setText(st.get("text", ""))
+        self.status_text.setStyleSheet(f"color: {farbe if stufe != 'weiss' else FARBEN['text']}; font-weight: 700; "
+                                       f"font-size: {GROESSE['klein']}px;")
+        weiss = stufe == "weiss"
+        self.status_hinweis.setText(st.get("hinweis", "") if weiss else "")
+        self.status_hinweis.setVisible(weiss)
+        self.b_ki_verbindung.setVisible(weiss)
+        self.status.setToolTip(st.get("hinweis", ""))
+        if self.streifen.punkt != stufe:              # Punkt und Tooltip nur beim Stufenwechsel (Text tickt im Sekundentakt)
+            self.streifen.punkt = stufe
+            self.streifen.update()
+            self._zahl()
+
+    def _einstellungen(self):
+        zeige = getattr(self.fenster, "zeige", None)
+        if zeige:
+            zeige("einstellungen")
+
+    def _ganzer_chat(self):
+        ziel = self._angeheftet or self._auswahl()
+        zeige = getattr(self.fenster, "zeige", None)
+        if zeige is None:
+            return
+        zeige("chat")
+        seite = getattr(self.fenster, "seiten", {}).get("chat")
+        if ziel and seite is not None and hasattr(seite, "zeige_modell"):
+            seite.zeige_modell(ziel[0], ziel[1])
 
     def anheften(self, bereich: str, modell: str, version=None):
         """Nach „Nachbessern“: aufklappen und beim geschickten Modell bleiben. Aufruf NACH dem Sprung zum nächsten Modell
         (Hauptfenster: QTimer.singleShot(0, …)) – die dann gezeigte Auswahl gilt als „noch nicht selbst gewechselt“."""
         self._angeheftet = (bereich, modell, version)
         self._auswahl_beim_anheften = self._auswahl()
-        self.filter.setze(0)
         if not self.ist_offen():
             self.oeffnen(True, merken=False)
         self.ziel_pruefen(erzwingen=True)
@@ -713,7 +1058,7 @@ class ChatLeiste(QWidget):
         return f() if f else ((self.kontext.bereich, self.kontext.modell, self.kontext.version) if self.kontext.modell else None)
 
     def ziel_pruefen(self, erzwingen=False):
-        """Filter an das gezeigte Modell anpassen (bzw. an das angeheftete)."""
+        """Verlauf an das gezeigte Modell anpassen (bzw. an das angeheftete). Ohne Modell: nur ein Hinweis auf die Seite „Chat“."""
         auswahl = self._auswahl()
         vorher = getattr(self, "_auswahl_beim_anheften", None)
         if self._angeheftet and (auswahl or None) and (auswahl[:2] != (vorher or (None, None))[:2]):
@@ -721,21 +1066,28 @@ class ChatLeiste(QWidget):
         ziel = self._angeheftet or auswahl
         p = self.panel
         p.projekt = self.kontext.projekt or None
-        p.modus = "modell" if self.filter.index() == 0 and ziel else "alle"
+        p.modus = "modell" if ziel else "keins"
         p.ziel = ziel
         self.b_folgen.setVisible(bool(self._angeheftet))
-        if p.modus == "modell":
+        if ziel:
             self.ziel_text.setText(f"zu {ziel[1]}" + (" (eben nachgebessert)" if self._angeheftet else ""))
+            self.ziel_text.setToolTip(f"Nur Nachrichten und Wünsche zu „{ziel[1]}“. Der ganze Chat: ↗")
         else:
-            self.ziel_text.setText(self.kontext.projekt_name() if self.kontext.projekt else "Allgemein")
+            self.ziel_text.setText("kein Modell gewählt")
+            self.ziel_text.setToolTip("")
+        p.eingabe.setEnabled(bool(ziel))
         if self.ist_offen() and self.isVisible():
             p.neu_laden(erzwingen=erzwingen)
         self._zahl()
 
     def _zahl(self):
         ziel = self._angeheftet or self._auswahl()
-        filt = {"modell": ziel[1]} if ziel else None
-        self.streifen.zahl = kern.wert("chat.ungelesen", self.kontext.projekt or None, filt, standard=0) or 0
+        self.streifen.zahl = (kern.wert("chat.ungelesen", self.kontext.projekt or None, {"modell": ziel[1]}, standard=0) or 0) if ziel else 0
+        tip = (f"Chat zu {ziel[1]} aufklappen" + (f" – {self.streifen.zahl} neu" if self.streifen.zahl else "")
+               if ziel else "Chat aufklappen")
+        if self.hoer_stufe:
+            tip += "\n" + HOER_PUNKT.get(self.hoer_stufe, "") + " " + self.status_text.text()
+        self.streifen.setToolTip(tip)
         self.streifen.update()
 
     def _gelesen(self):

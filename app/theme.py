@@ -30,7 +30,9 @@ SCHRIFT = {
     "mono": '"Ubuntu Sans Mono", "Ubuntu Mono", "DejaVu Sans Mono", monospace',
 }
 # Größen-Skala in px (Fließtext nie unter 14, kleinste Beschriftung 12)
-GROESSE = {"mini": 12, "klein": 13, "basis": 14, "text": 15, "gross": 17, "h3": 17, "h2": 22, "h1": 30, "held": 40}
+# „chat“: Fließtext in Chat-Blasen (lange Texte, viel gelesen – UI14: eine Stufe größer als „text“).
+# Gesamtgröße der Oberfläche: Einstellung „Schriftgröße / Zoom“ (app/zoom.py, QT_SCALE_FACTOR) – hier nichts hochdrehen.
+GROESSE = {"mini": 12, "klein": 13, "basis": 14, "text": 15, "chat": 16, "gross": 17, "h3": 17, "h2": 22, "h1": 30, "held": 40}
 
 # Abstände-Raster (4er-Schritte)
 ABSTAND = {"xs": 4, "s": 8, "m": 12, "l": 16, "xl": 24, "xxl": 32}
@@ -271,11 +273,19 @@ QPushButton[rolle="chip"][klein="true"] { padding: 3px 9px; border-radius: 10px;
 """
 
 
-def qss() -> str:
-    """Liefert das Stylesheet als Text."""
+def qss(schrift_faktor: float = 1.0) -> str:
+    """Liefert das Stylesheet als Text.
+
+    ``schrift_faktor``: alle Schriftgrößen (``font-size: …px``) mit diesem Faktor – die Sofort-Vorschau der Zoom-Einstellung
+    (app/zoom.py). Die eigentliche Vergrößerung von allem (Abstände, Symbole, feste Breiten) macht QT_SCALE_FACTOR beim Start."""
+    import re
     from pathlib import Path
     bilder = (Path(__file__).resolve().parent / "ui" / "bilder").as_posix()
-    return _QSS % {**FARBEN, **KONST, "bilder": bilder}
+    text = _QSS % {**FARBEN, **KONST, "bilder": bilder}
+    if abs(schrift_faktor - 1.0) > 0.001:
+        text = re.sub(r"font-size:\s*(\d+(?:\.\d+)?)px",
+                      lambda m: f"font-size: {max(8, round(float(m.group(1)) * schrift_faktor))}px", text)
+    return text
 
 
 def kopf_schrift(widget, px: int | None = None, gewicht: int = 800, schmal: bool = True):

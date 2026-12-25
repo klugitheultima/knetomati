@@ -139,6 +139,30 @@ def status() -> dict:
     return {"verbunden": False, "text": text, "kurz": "", "sitzung": mb[0] if mb else None, "weitere": len(andere)}
 
 
+def hoer_status() -> dict:
+    """Für die Chat-Leiste (UI13): hört gerade eine KI zu? {stufe: gruen|gelb|weiss, text, hinweis}.
+
+    gruen = eine angemeldete Modellbau-Sitzung wartet in ``chat_warten``; gelb = angemeldet und verbunden, arbeitet aber
+    gerade (wartet nicht); weiss = keine angemeldete Sitzung (auch wenn eine Sitzung nur verbunden ist, ohne ``ki_anmelden``)."""
+    alle = sitzungen()
+    mb = [x for x in alle if x.get("modellbau") and x["verbunden"]]
+    if mb:
+        x = next((y for y in mb if y.get("wartet")), mb[0])
+        name = x.get("name") or "KI"
+        if x.get("wartet"):
+            return {"stufe": "gruen", "text": f"{name} hört zu", "hinweis": "Deine Nachricht wird sofort abgeholt."}
+        return {"stufe": "gelb", "text": f"{name} arbeitet – zuletzt aktiv vor {dauer_text(x['vor_s'])}",
+                "hinweis": "Die KI ist verbunden, wartet aber gerade nicht auf Nachrichten. Sie holt sie ab, sobald sie wieder "
+                           "in den Chat schaut (chat_offen/chat_warten)."}
+    passiv = [x for x in alle if x["verbunden"] and not x.get("modellbau")]
+    hinweis = ("Starte die Modellbau-Session: den Startauftrag im Terminal in Claude Code bzw. Codex einfügen "
+               "(⚙ Einstellungen → KI-Verbindung). Die KI meldet sich mit ki_anmelden an und wartet dann mit chat_warten.")
+    if passiv:
+        hinweis = ("Eine KI-Sitzung ist verbunden, hat sich aber nicht angemeldet und hört nicht zu (ki_anmelden fehlt). "
+                   + hinweis)
+    return {"stufe": "weiss", "text": "keine KI hört zu – deine Nachricht wartet", "hinweis": hinweis}
+
+
 # ---------------------------------------------------------------------------------------------- Einrichten
 def server_pfad() -> Path:
     return Path(__file__).resolve().parents[2] / "mcp_server.py"

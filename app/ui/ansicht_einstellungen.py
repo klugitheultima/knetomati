@@ -1,4 +1,4 @@
-"""Seite „⚙ Einstellungen“. Bisher ein Abschnitt: „KI-Verbindung“.
+"""Seite „⚙ Einstellungen“. Zwei Reiter: „KI-Verbindung“ und „Oberfläche“ (Schriftgröße / Zoom, UI14 – app/zoom.py).
 
 * Status aus dem Herzschlag der MCP-Sitzungen (core/dienste/ki_verbindung.py).
 * Einrichten: Befehle für Claude Code und Codex (Pfade ermittelt das Programm selbst) und der Startauftrag
@@ -11,7 +11,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QPlainTextEdit, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from app import kern, merker
 from app.theme import FARBEN, GROESSE
@@ -53,11 +54,21 @@ class EinstellungenAnsicht(QWidget):
         kl.addStretch(1)
         aussen.addWidget(self._kopf)
         reiter = QHBoxLayout()
-        b = knopf("🤖 KI-Verbindung", "werkzeug", checkbar=True)
-        b.setChecked(True)
-        reiter.addWidget(b)
+        self.reiter_gruppe = QButtonGroup(self)
+        self.reiter_gruppe.setExclusive(True)
+        self.reiter_knoepfe = {}
+        for i, (schl, text) in enumerate((("ki", "🤖 KI-Verbindung"), ("oberflaeche", "🖥 Oberfläche"))):
+            b = knopf(text, "werkzeug", checkbar=True)
+            b.setObjectName(f"reiter_{schl}")
+            b.setChecked(i == 0)
+            self.reiter_gruppe.addButton(b, i)
+            self.reiter_knoepfe[schl] = b
+            reiter.addWidget(b)
         reiter.addStretch(1)
         aussen.addLayout(reiter)
+        self.reiter_stapel = QStackedWidget()
+        aussen.addWidget(self.reiter_stapel, 1)
+        self.reiter_gruppe.idClicked.connect(self.reiter_stapel.setCurrentIndex)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -66,7 +77,7 @@ class EinstellungenAnsicht(QWidget):
         v.setContentsMargins(0, 0, 8, 0)
         v.setSpacing(12)
         scroll.setWidget(innen)
-        aussen.addWidget(scroll, 1)
+        self.reiter_stapel.addWidget(scroll)
 
         # --- Status
         k = _karte()
@@ -137,12 +148,92 @@ class EinstellungenAnsicht(QWidget):
                                    "dim", wort=True))
         v.addWidget(k)
         v.addStretch(1)
+        self.reiter_stapel.addWidget(self._oberflaeche_bauen())
 
         self._timer = QTimer(self)
         self._timer.setInterval(3000)
         self._timer.timeout.connect(self.status_neu)
         self.startauftrag_laden()
         self.status_neu()
+
+    # ---------- Oberfläche: Schriftgröße / Zoom (UI14)
+    def _oberflaeche_bauen(self) -> QWidget:
+        from app import zoom
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        innen = QWidget()
+        v = QVBoxLayout(innen)
+        v.setContentsMargins(0, 0, 8, 0)
+        v.setSpacing(12)
+        scroll.setWidget(innen)
+        k = _karte()
+        k.setMaximumWidth(900)
+        k.layout().addWidget(label("Schriftgröße / Zoom", "h3"))
+        k.layout().addWidget(label("Macht die ganze Oberfläche größer oder kleiner – Schriften, Abstände, Symbole und Bilder. "
+                                   "„Automatisch“ richtet sich nach deinem Bildschirm. Tastenkürzel überall: Strg+Plus, "
+                                   "Strg+Minus, Strg+0 (automatisch).", "dim", wort=True))
+        zeile = QHBoxLayout()
+        zeile.setSpacing(8)
+        self.zoom_wahl = QComboBox()
+        self.zoom_wahl.setObjectName("zoom_wahl")
+        self.zoom_wahl.addItem("Automatisch", zoom.AUTO)
+        for st in zoom.STUFEN:
+            self.zoom_wahl.addItem(f"{st} %", st)
+        self.zoom_wahl.setMinimumWidth(200)
+        self.zoom_wahl.activated.connect(self._zoom_gewaehlt)
+        zeile.addWidget(self.zoom_wahl)
+        b = knopf("−", "werkzeug", lambda: self.fenster.zoom_schritt(-1), ("Kleiner", "Eine Stufe kleiner.", "Strg+Minus"))
+        b.setObjectName("zoom_minus")
+        zeile.addWidget(b)
+        b = knopf("+", "werkzeug", lambda: self.fenster.zoom_schritt(1), ("Größer", "Eine Stufe größer.", "Strg+Plus"))
+        b.setObjectName("zoom_plus")
+        zeile.addWidget(b)
+        zeile.addStretch(1)
+        k.layout().addLayout(zeile)
+        self.zoom_info = label("", "dim", wort=True)
+        self.zoom_info.setObjectName("zoom_info")
+        k.layout().addWidget(self.zoom_info)
+        self.zoom_status = label("", "text", wort=True)
+        self.zoom_status.setObjectName("zoom_status")
+        k.layout().addWidget(self.zoom_status)
+        zeile = QHBoxLayout()
+        self.b_neustart = knopf("↻ Jetzt neu starten", "primaer", lambda: self.fenster.neu_starten(),
+                                ("Neu starten", "Beendet Knet-O-MatI und startet es gleich wieder – dann passt alles zur "
+                                                "neuen Größe. Läuft noch etwas, wirst du vorher gefragt."))
+        self.b_neustart.setObjectName("zoom_neustart")
+        zeile.addWidget(self.b_neustart)
+        zeile.addStretch(1)
+        k.layout().addLayout(zeile)
+        v.addWidget(k)
+        v.addStretch(1)
+        self.zoom_anzeigen()
+        return scroll
+
+    def _zoom_gewaehlt(self, _i=None):
+        from app import zoom
+        zoom.setzen(self.zoom_wahl.currentData())
+        if hasattr(self.fenster, "zoom_geaendert"):
+            self.fenster.zoom_geaendert()
+        else:
+            zoom.live_anwenden()
+            self.zoom_anzeigen()
+
+    def zoom_anzeigen(self):
+        """Auswahl, Empfehlung und Neustart-Hinweis passend zur gespeicherten Einstellung zeigen."""
+        from app import zoom
+        e = zoom.einstellung()
+        self.zoom_wahl.setItemText(0, f"Automatisch ({zoom.auto_wert()} %)")
+        i = self.zoom_wahl.findData(e)
+        self.zoom_wahl.setCurrentIndex(max(0, i))
+        b = zoom.bildschirm()
+        if b:
+            self.zoom_info.setText(f"Dein Bildschirm: {b['breite']} × {b.get('hoehe', '?')} Pixel nutzbar – "
+                                   f"empfohlen: {zoom.auto_wert()} %.")
+        else:
+            self.zoom_info.setText(f"Bildschirm noch nicht gemessen – automatisch: {zoom.auto_wert()} %.")
+        self.zoom_status.setText(zoom.text_status())
+        self.b_neustart.setVisible(zoom.gewuenscht() != zoom.angewandt())
 
     def meldungs_zeile(self):
         """Kurzmeldungen („… kopiert“) erscheinen in der Titelzeile."""

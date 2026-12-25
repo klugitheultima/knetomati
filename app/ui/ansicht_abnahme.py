@@ -489,8 +489,10 @@ class EntscheidKachel(_FlaechenKnopf):
             self.punkte.append(c)
         l.addLayout(unten)
         self.anmerkungen = None
+        self.chip_geklickt = False                           # Klick auf „n Anmerkungen offen“: rechts die Prüfliste aufklappen
         if d.get("offene"):                                  # gespeicherte Wünsche sind sichtbar, auch wenn noch nicht „Nachbessern“ geklickt wurde
-            self.anmerkungen = self._durchlaessig(label("✎ " + entscheidung.anmerkungs_chip(len(d["offene"])), "etikett", art="ki"))
+            self.anmerkungen = self._durchlaessig(label("✎ " + entscheidung.anmerkungs_chip(len(d["offene"])) + "  ▸", "etikett", art="ki"))
+            self.anmerkungen.setToolTip("Klick zeigt rechts, welche Anmerkungen das sind – zum Abhaken und Hinspringen.")
             l.addWidget(self.anmerkungen, 0, Qt.AlignLeft)
         for c in self.findChildren(QWidget):                 # alles durchlässig: der Klick landet immer auf der Kachel
             if c not in self.punkte:
@@ -498,6 +500,10 @@ class EntscheidKachel(_FlaechenKnopf):
         for c in self.punkte:
             self._durchlaessig(c)
         self.setFixedHeight(self.sizeHint().height())
+
+    def mousePressEvent(self, e):
+        self.chip_geklickt = bool(self.anmerkungen is not None and self.anmerkungen.geometry().adjusted(-4, -4, 4, 4).contains(e.position().toPoint()))
+        super().mousePressEvent(e)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -655,7 +661,13 @@ class VorschauPanel(Flaeche):
         self.ampel_l = FlowLayout(self.ampel, 5)
         i.addWidget(self.ampel)
         self.wuensche = label("", "warn", wort=True)         # gespeicherte Anmerkungen, auch ohne „Nachbessern“
+        self.wuensche.hide()                                  # (UI13: ersetzt durch die Prüfliste darunter; bleibt für alte Aufrufer)
         i.addWidget(self.wuensche)
+        from app.ui.pruefliste import PrueflisteWidget
+        self.pruefliste = PrueflisteWidget(kompakt=False, titel="✎ Deine Anmerkungen", max_hoehe=150)
+        i.addWidget(self.pruefliste)
+        self.pruefliste.umgeklappt.connect(self._bild_platz)
+        self.pruefliste.aufklappen(False)                     # klappt per Klick auf „n Anmerkungen offen“ auf
         self.b_nehmen = GrosserKnopf("✓  Diese Version nehmen", "", "primaer", self.nehmen)
         karte(self.b_nehmen, "Diese Version nehmen", "Die gerade gezeigte Version ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.")
         self.b_nachbessern = GrosserKnopf("↻  Keine passt – nachbessern", "", "neutral", self.nachbessern)
@@ -670,6 +682,12 @@ class VorschauPanel(Flaeche):
         self.timer.setInterval(WECHSEL_MS)
         self.timer.timeout.connect(self._auto)
         self.setze(None, None)
+
+    def _bild_platz(self, liste_offen: bool):
+        """Aufgeklappte Prüfliste: das große Bild darf kleiner werden, statt das ganze Fenster höher zu zwingen."""
+        h = 120 if liste_offen else 200
+        for w in (self.gross, self.vergleicher):
+            w.setMinimumHeight(h)
 
     def setze(self, v: dict | None, d: dict | None):
         """Zeigt ``v`` (mit Daten ``d`` aus ``kachel_daten``) oder den Leerhinweis."""
@@ -711,9 +729,8 @@ class VorschauPanel(Flaeche):
             self.ampel_l.addWidget(AmpelChip(p.get("ok"), kurz, f"{name}: {p.get('text', '')}"))
         offene = d.get("offene") or [] if v["status"] in WARTET else []
         if offene:
-            self.wuensche.setText("✎ " + entscheidung.anmerkungs_chip(len(offene)) + " (noch nicht abgeschickt):\n" +
+            self.wuensche.setText("✎ " + entscheidung.anmerkungs_chip(len(offene)) + ":\n" +
                                   "\n".join(f"v{n_}: {t}" for n_, t in offene[:4]) + (f"\n… und {len(offene) - 4} weitere" if len(offene) > 4 else ""))
-        self.wuensche.setVisible(bool(offene))
         self.b_nachbessern.untertext.setVisible(False)
         karte(self.b_nachbessern, "Keine Version passt – nachbessern",
               (f"{len(offene)} Anmerkung{'en' if len(offene) != 1 else ''} werden mitgegeben." if offene else
@@ -873,6 +890,8 @@ class AbnahmeAnsicht(QWidget):
         self.vorschau.nehmen.connect(self._nehmen)
         self.vorschau.nachbessern.connect(self._nachbessern)
         self.vorschau.verwerfen.connect(self._verwerfen)
+        self.vorschau.pruefliste.gewaehlt.connect(self._pruef_oeffnen)
+        self.vorschau.pruefliste.abhaken.connect(self._pruef_abhaken)
         self._gezeigt = None                                   # gerade groß gezeigte Version (int) oder "eingabe"
         mitte.addWidget(self.vorschau, 0)
         self._kacheln: list = []
@@ -996,7 +1015,7 @@ class AbnahmeAnsicht(QWidget):
 
     def _verdrahte(self, c, v: dict):
         c.version = v
-        c.clicked.connect(lambda _=False, v=v: self._klick(v))
+        c.clicked.connect(lambda _=False, v=v, c=c: self._klick(v, c))
         c.doppelt.connect(lambda v=v: self._doppelt(v))
 
     def _ins_projekt(self, v: dict) -> bool:
@@ -1007,8 +1026,11 @@ class AbnahmeAnsicht(QWidget):
             return True
         return False
 
-    def _klick(self, v: dict):
+    def _klick(self, v: dict, karte_=None):
         self._ins_projekt(v)
+        if karte_ is not None and getattr(karte_, "chip_geklickt", False):
+            self.anmerkungen_aufklappen(v["bereich"], v["modell"])
+            return
         self.waehle(v["bereich"], v["modell"])
 
     def _doppelt(self, v: dict):
@@ -1028,8 +1050,46 @@ class AbnahmeAnsicht(QWidget):
         for c in self._kacheln + self._fertig_kacheln:
             c.setze_gewaehlt(v is not None and (c.version["bereich"], c.version["modell"]) == self._gewaehlt)
         self.vorschau.setze(v, kachel_daten(self.kontext, v) if v else None)
+        self._pruefliste_zeigen(v)
         if v is not None:
             self._versionen_zeigen(v)
+
+    # ---------- Prüfliste (UI13): welche Anmerkungen sind das? ----------
+    def _pruefliste_zeigen(self, v: dict | None, aufklappen: bool | None = None):
+        """Rechts unter dem Bild: die Wünsche der Vorversionen (und eigene, noch nicht abgeschickte) – zugeklappt, bis man
+        auf „n Anmerkungen offen“ klickt (auf der Karte oder hier)."""
+        pl = self.vorschau.pruefliste
+        if v is None:
+            pl.setze([])
+            return
+        liste = entscheidung.pruefliste(self._modell_pfad(v), v["version"], self.kontext.projekt, mit_aktueller=True)
+        z = entscheidung.pruef_zahlen(liste)
+        z["offen"] += sum(1 for e in liste if e.get("neu") and e["status"] == "offen")
+        pl.setze(liste, z)
+        if aufklappen is not None:
+            pl.aufklappen(aufklappen)
+
+    def anmerkungen_aufklappen(self, bereich: str, modell: str):
+        """Klick auf „n Anmerkungen offen“ einer Karte: Modell wählen und rechts die Liste aufklappen."""
+        self.waehle(bereich, modell)
+        v = self._finde(bereich, modell)
+        self._pruefliste_zeigen(v, aufklappen=True)
+
+    def _pruef_oeffnen(self, e: dict):
+        """Eintrag angeklickt: Modell in 3D öffnen und an die Stelle springen (Kamera, Zustand, Pose)."""
+        v = self._finde(*self._gewaehlt) if self._gewaehlt else None
+        if v is None:
+            return
+        self.oeffne(v)
+        s3 = getattr(self.fenster, "seiten", {}).get("ansicht") if hasattr(self, "fenster") else None
+        if s3 is not None and hasattr(s3, "_pruef_springe"):
+            QTimer.singleShot(0, lambda: s3._pruef_springe(e))
+
+    def _pruef_abhaken(self, e: dict, an: bool):
+        if entscheidung.pruef_abhaken(e, an):
+            v = self._finde(*self._gewaehlt) if self._gewaehlt else None
+            self.neu()
+            self._pruefliste_zeigen(self._finde(*self._gewaehlt) if self._gewaehlt else v, aufklappen=True)
 
     # ---------- Bedienung ----------
     def waehle(self, bereich: str, modell: str):

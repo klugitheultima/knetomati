@@ -582,6 +582,7 @@ def _chat(name: str, a: dict) -> dict:
     if name == "chat_lesen":
         filt = {k: a[k] for k in ("modell", "bereich", "auftrag", "von") if a.get(k)}
         msgs = [chat.mit_pfaden(projekt, m) for m in chat.lesen(projekt, a.get("seit"), filt, int(a.get("grenze") or 50))]
+        chat.ki_abgeholt_setzen(projekt, msgs)            # Timo sieht „von KI abgeholt“ (UI13)
         teile = [{"type": "text", "text": json.dumps({"projekt": projekt, "letzte_nr": chat.letzte_nr(projekt),
                                                       "nachrichten": msgs}, ensure_ascii=False, indent=2)}]
         if a.get("bilder"):
@@ -603,6 +604,7 @@ def _chat(name: str, a: dict) -> dict:
             if o["an_ki"] or o["fragen_an_timo"]:
                 out[p or ""] = {k: [chat.mit_pfaden(p, m) for m in v] for k, v in o.items()}
                 alle_msgs += out[p or ""]["an_ki"]
+                chat.ki_abgeholt_setzen(p, o["an_ki"])
         teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
             _bilder_anhaengen(teile, alle_msgs)
@@ -620,6 +622,11 @@ def _chat(name: str, a: dict) -> dict:
         finally:
             if _ALS_SERVER:
                 ki_verbindung.melden(wartet=False)
+        je = {}
+        for m in erg.get("neu") or []:
+            je.setdefault(m.get("projekt") or None, []).append(m)
+        for p, ms in je.items():
+            chat.ki_abgeholt_setzen(p, ms)
         return _text(erg)
     return _fehler(f"Unbekanntes Werkzeug: {name}")
 

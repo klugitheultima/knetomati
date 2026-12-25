@@ -264,11 +264,13 @@ def test_zustaende_in_der_3d_ansicht(tmp_path, werkstatt_tmp):
         assert s.zustand()["name"] == "Ausgefahren" and s.zustand_segment.index() == 1
         assert warte(lambda: _quat_winkel(fluegel(), [0, 0, 0, 1]) < 1, 5)
         assert js("document.querySelectorAll('.m3d.anderePose').length") == 0
-        # ▶ Bewegung abspielen: spielt „ausfahren“ einmal und bleibt danach ausgefahren
+        # ▶ Bewegung abspielen (UI13: über die Clip-Leiste, dieselben Viewer-Befehle wie der Prüfstand):
+        # spielt „ausfahren“ einmal und bleibt danach ausgefahren
         s._zustand_abspielen()
-        assert s.b_abspielen.text().startswith("■")
-        assert warte(lambda: js("JSON.stringify(viewer.zustandInfo())")["spielt"] == "ausfahren", 3)
+        assert s.b_abspielen.property("laeuft") and s.b_abspielen.text() == "❚❚"
+        assert warte(lambda: js("JSON.stringify(viewer.clipInfo())")["name"] == "ausfahren", 3)
         assert warte(lambda: not s.b_abspielen.property("laeuft"), 8)
+        warte(sek=0.2)
         assert _quat_winkel(fluegel(), [0, 0, 0, 1]) < 1 and s.b_abspielen.text().startswith("▶")
         # Aus dem Menü „einklappen“: danach steht „Ruhe“
         s._zustand_abspielen("einklappen")

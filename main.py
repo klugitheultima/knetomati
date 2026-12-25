@@ -40,6 +40,8 @@ def main(argv=None) -> int:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from app.ansicht3d import vorbereiten
     vorbereiten()                       # knet://-Schema anmelden, vor QApplication
+    from app import zoom
+    zoom.vor_qapplication()             # Schriftgröße / Zoom (QT_SCALE_FACTOR) – geht nur vor QApplication
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     app = QApplication([sys.argv[0]] + [a for a in argv if a != "--offscreen-test"])
@@ -57,6 +59,7 @@ def main(argv=None) -> int:
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "daten" / "symbol" / "knetomati_256.png")))
     from app import theme
     app.setStyleSheet(theme.qss())
+    zoom.nach_qapplication(app)         # Bildschirm merken (für „Automatisch“ beim nächsten Start)
     from PySide6.QtGui import QColor, QPalette
     pal = app.palette()                 # kein Standard-Blau als Markierung (z. B. Baum-Rand links)
     pal.setColor(QPalette.ColorRole.Highlight, QColor(255, 138, 42, 90))
@@ -115,6 +118,13 @@ def main(argv=None) -> int:
             einzel.freigeben()
     except Exception:                   # noqa: BLE001
         pass
+    if zoom.neustart_gewuenscht and code == 0:          # „Jetzt neu starten“ (z. B. nach geändertem Zoom)
+        try:
+            import subprocess
+            subprocess.Popen([sys.executable, str(WURZEL / "main.py"), *argv], start_new_session=True,
+                             stdin=subprocess.DEVNULL)           # Ausgaben weiter ins selbe Protokoll
+        except OSError:
+            pass
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)   # haengende Nicht-Daemon-Threads duerfen das Beenden nicht blockieren

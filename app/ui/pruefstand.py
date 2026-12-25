@@ -130,7 +130,7 @@ class PruefstandPanel(QWidget):
                                    "funktioniert auch dort und merkt sich die Augenposition.")
         ak = QHBoxLayout()
         ak.setSpacing(8)
-        self.b_ego = knopf("👁  Ego", "werkzeug", checkbar=True, klick=lambda an: self.ego_umschalten.emit(bool(an)),
+        self.b_ego = knopf("👣  Begehen (Ego)", "werkzeug", checkbar=True, klick=lambda an: self.ego_umschalten.emit(bool(an)),
                            tip=("Ego-Kamera", "Durch das Modell laufen wie im Ego-Modus eines Spiels (Augenhöhe 1,7 m).",
                                 "", "WASD/Pfeile, Umschalt schneller, Maus ziehen = umsehen, Esc = zurück."))
         ak.addWidget(self.b_ego)

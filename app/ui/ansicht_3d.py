@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from app import kern, kneten, protokoll
@@ -275,10 +275,12 @@ class Ansicht3DSeite(QWidget):
                                        "", "Öffnet daneben die Schublade „Prüfstand“."))
         self.b_bewegung = self.b_pruefstand                 # (alter Name: die Bewegungs-Ansicht steckt im Prüfstand)
         leiste.layout().addWidget(self.b_pruefstand)
-        self.b_ego = knopf("👁 Ego", "werkzeug", checkbar=True, klick=self.ego_umschalten,
-                           tip=("Ego-Kamera", "Durch das Modell laufen wie im Ego-Modus eines Spiels: Augenhöhe 1,7 m, "
+        # UI13: eigenes Symbol und klare Beschriftung (vorher „👁 Ego“ – gleiches Auge wie „👁 Ansicht ▾“ daneben)
+        self.b_ego = knopf("👣 Begehen (Ego)", "werkzeug", checkbar=True, klick=self.ego_umschalten,
+                           tip=("Begehen (Ego-Kamera)", "Durch das Modell laufen wie im Ego-Modus eines Spiels: Augenhöhe 1,7 m, "
                                 "Start vor dem Modell mit Blick darauf.",
                                 "", "WASD oder Pfeile laufen (Umschalt = schneller), Maus ziehen = umsehen, Esc = zurück."))
+        self.b_ego.setObjectName("knopf_ego")
         leiste.layout().addWidget(self.b_ego)
         self._ego = False
         self._ego_kamera: dict | None = None
@@ -303,44 +305,17 @@ class Ansicht3DSeite(QWidget):
         links.addWidget(leiste)
         self.werkzeugleiste = leiste
 
-        # Zustände (Ruhe, ausgefahren, ausgeklappt …): nur bei Modellen mit Clips oder Gelenken – als eigene Gruppe in der
-        # Werkzeugleiste (breites Fenster: in derselben Zeile, sonst darunter), ohne erst die Bewegungs-Schublade zu öffnen.
-        # Ein Klick stellt das Modell weich um, die Kamera bleibt stehen.
+        # Zustände (Ruhe, ausgefahren, ausgeklappt …) und Bewegungen (Clips): nur bei Modellen mit Clips oder Gelenken – UI13:
+        # als schlanke Clip-Leiste DIREKT UNTER der Bühne (vorher in der Werkzeugleiste, wo sie bei schmalem Fenster oder
+        # offener Chat-Leiste abgeschnitten wurde). Ein Klick auf einen Zustand stellt das Modell weich um, die Kamera bleibt.
+        # Der Spieler nutzt dieselben Viewer-Befehle wie der Prüfstand (siehe app/ui/clipleiste.py).
+        from app.ui.clipleiste import ClipLeiste
         self._zdaten: dict = {"zustaende": []}
         self._zustand_id = "ruhe"
         self._z_glb: Path | None = None          # GLB, für die die Zustände gelten
         self._z_fuer: tuple | None = None        # (Bereich, Modell): anderes Modell = zurück auf Ruhe
         self.zustand_segment: Segment | None = None
-        self.zustand_leiste = QWidget()
-        self.zustand_leiste.setObjectName("zustandsleiste")
-        self.zustand_leiste.setAttribute(Qt.WA_StyledBackground, True)
-        self.zustand_leiste.setStyleSheet("QWidget#zustandsleiste { background: rgba(255, 138, 42, 16); "
-                                          f"border: 1px solid rgba(255, 138, 42, 110); border-radius: 14px; }}")
-        QHBoxLayout(self.zustand_leiste)
-        self.zustand_leiste.layout().setContentsMargins(10, 3, 8, 3)
-        self.zustand_leiste.layout().setSpacing(8)
-        zl = self.zustand_leiste.layout()
-        self.z_titel = label("◐ Zustand", "fett")
-        self.z_titel.setStyleSheet(f"color: {FARBEN['accent2']}; font-size: {GROESSE['text']}px;")
-        karte(self.z_titel, "Zustand", "Klappteile liegen in der Datei meist eingeklappt. Hier zeigst du das Modell in seinen "
-              "anderen Stellungen – gewonnen aus den Bewegungen (Clips) bzw. Gelenken der Datei.", "",
-              "Gilt auch im Vergleich für beide Seiten. Markierungen merken sich den Zustand.")
-        zl.addWidget(self.z_titel)
-        self.z_platz = QHBoxLayout()
-        self.z_platz.setContentsMargins(0, 0, 0, 0)
-        zl.addLayout(self.z_platz)
-        self.b_abspielen = knopf("▶ Bewegung abspielen", "werkzeug", lambda: self._zustand_abspielen(),
-                                 ("Bewegung abspielen", "Spielt die Bewegung, die zum gewählten Zustand führt, einmal ab – "
-                                  "danach steht das Modell wieder im gewählten Zustand. Die Kamera bleibt stehen."))
-        zl.addWidget(self.b_abspielen)
-        self.b_clipwahl = knopf("▾", "werkzeug", self._clipwahl_menue,
-                                ("Andere Bewegung", "Wähle eine Bewegung aus der Datei und spiel sie einmal ab."))
-        self.b_clipwahl.setFixedWidth(34)
-        zl.addWidget(self.b_clipwahl)
-        self.z_hinweis = label("", "klein")
-        zl.addWidget(self.z_hinweis)
-        self.zustand_leiste.hide()
-        leiste.layout().addWidget(self.zustand_leiste)
+        self._clipleiste_ansicht = None          # (wird nach dem Anlegen der 3D-Ansicht gebaut)
 
         # Vergleichsleiste (nur im Vergleichsmodus): links = gezeigte Version, rechts = Vergleich, Art, Wischregler
         self.vgl_leiste = rahmen("leiste", "fluss", 8, (10, 6, 10, 6))
@@ -380,7 +355,7 @@ class Ansicht3DSeite(QWidget):
         links.addWidget(self.vgl_leiste)
 
         self.ansicht = Ansicht3D()
-        self.ansicht.setMinimumSize(320, 240)
+        self.ansicht.setMinimumSize(320, 200)                      # UI13: 200 statt 240 – Platz für die Clip-Leiste darunter
         self.ansicht.markiert.connect(self._markiert)
         self.ansicht.markierung_gewaehlt.connect(self._marke_fokus)
         self.ansicht.webgl_status.connect(self._webgl)
@@ -393,7 +368,46 @@ class Ansicht3DSeite(QWidget):
         self.stapel_3d = QStackedWidget()
         self.stapel_3d.addWidget(self.ansicht)
         self.stapel_3d.addWidget(self.eingabe_ansicht)
+        # Ego-Hinweis über der Bühne (nur in der Ego-Kamera): Tasten, Fokus-Tipp, „Dach ausblenden“, Beenden
+        self.ego_hinweis = QFrame()
+        self.ego_hinweis.setObjectName("ego_hinweis")
+        self.ego_hinweis.setStyleSheet(f"QFrame#ego_hinweis {{ background: rgba(0, 229, 255, 34); border: 1px solid {FARBEN['cyan']}; "
+                                       "border-radius: 12px; }")
+        eh = QHBoxLayout(self.ego_hinweis)
+        eh.setContentsMargins(12, 5, 8, 5)
+        eh.setSpacing(10)
+        self.ego_text = label("👣 <b>Begehen</b> · <b>W A S D</b> / Pfeile laufen · <b>Umschalt</b> schneller · "
+                              "<b>Maus ziehen</b> umsehen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
+                              "text", wort=True)
+        self.ego_text.setTextFormat(Qt.RichText)
+        self.ego_text.setObjectName("ego_text")
+        eh.addWidget(self.ego_text, 1)
+        self.s_dach = knopf("🏠 Dach ausblenden", "werkzeug", checkbar=True, klick=lambda an: self.ansicht.dach_ausblenden(bool(an)),
+                            tip=("Dach ausblenden", "Blendet das Dach (Knoten „Roof“) aus, solange du drinnen herumläufst. "
+                                 "Beim Verlassen der Ego-Kamera ist es wieder da."))
+        self.s_dach.setObjectName("ego_dach")
+        self.s_dach.hide()
+        eh.addWidget(self.s_dach, 0, Qt.AlignVCenter)
+        self.b_ego_aus = knopf("✕", "werkzeug", lambda: self.ego_umschalten(False), ("Begehen beenden", "Zurück zur normalen Kamera (wie Esc)."))
+        self.b_ego_aus.setFixedWidth(34)
+        eh.addWidget(self.b_ego_aus, 0, Qt.AlignVCenter)
+        self.ego_hinweis.hide()
+        eg = QHBoxLayout()
+        eg.setContentsMargins(8, 6, 8, 0)
+        eg.addWidget(self.ego_hinweis)
+        buehne.layout().addLayout(eg)
         buehne.layout().addWidget(self.stapel_3d, 1)
+        self.clipleiste = ClipLeiste(self.ansicht)
+        self.zustand_leiste = self.clipleiste.zustand_leiste
+        self.z_titel, self.z_platz, self.z_hinweis = self.clipleiste.z_titel, self.clipleiste.z_platz, self.clipleiste.z_hinweis
+        self.b_abspielen = self.clipleiste.b_play
+        self.clipleiste.gestartet.connect(self._clip_gestartet)
+        self.clipleiste.beendet.connect(self._clip_beendet)
+        self.clipleiste.zweizeilig.connect(lambda _z: self._hilfe_sichtbar())
+        cl = QHBoxLayout()
+        cl.setContentsMargins(8, 2, 8, 0)
+        cl.addWidget(self.clipleiste)
+        buehne.layout().addLayout(cl)
         links.addWidget(buehne, 1)
         fuss = QHBoxLayout()
         fuss.setContentsMargins(14, 0, 10, 2)
@@ -518,6 +532,13 @@ class Ansicht3DSeite(QWidget):
 
         # Seite 2: Deine Wünsche
         m2 = sm["wuensche"]
+        # Prüfliste (UI13): Wünsche zu früheren Versionen – oben, damit man beim Prüfen einer neuen Version sofort sieht,
+        # was man damals wollte (Klick springt an die Stelle, Haken = von Timo geprüft). Gleiche Daten wie „Anmerkungen offen“.
+        from app.ui.pruefliste import PrueflisteWidget
+        self.pruefliste = PrueflisteWidget(kompakt=True, titel="✔ Zu prüfen aus früheren Versionen")
+        self.pruefliste.gewaehlt.connect(self._pruef_springe)
+        self.pruefliste.abhaken.connect(self._pruef_abhaken)
+        m2.addWidget(self.pruefliste)
         self.wuensche = QVBoxLayout()
         self.wuensche.setSpacing(8)
         m2.addLayout(self.wuensche)
@@ -680,10 +701,15 @@ class Ansicht3DSeite(QWidget):
         """Offene Schublade: Hilfezeile und Vergleichszeile unter der Bühne ausblenden (der Text steht in „Modell & Prüfung“),
         damit die schmalere 3D-Ansicht ihre Höhe behält."""
         offen = self.schublade.ist_offen()
-        self.info.setVisible(not offen)
+        self._hilfe_sichtbar()
         self.vergleich.setVisible(not offen and self._vgl_version is None)
-        if hasattr(self, "z_hinweis"):                      # schmale Bühne: die Zustandsgruppe bleibt kompakt
-            self.z_hinweis.setVisible(not offen and bool(self.z_hinweis.text()))
+
+    def _hilfe_sichtbar(self):
+        """Hilfezeile unter der Bühne nur, wenn Platz ist: nicht bei offener Schublade, nicht im Begehen (Hinweis oben)
+        und nicht, wenn die Clip-Leiste wegen schmaler Bühne zweizeilig ist (sonst wird das Fenster höher, UI13)."""
+        cl = getattr(self, "clipleiste", None)
+        eng = cl is not None and cl.isVisible() and not getattr(cl, "_einzeilig", True)
+        self.info.setVisible(not self.schublade.ist_offen() and not getattr(self, "_ego", False) and not eng)
 
     # ---------- Bewegung ----------
     def _bewegung_knopf(self, an: bool):
@@ -730,6 +756,13 @@ class Ansicht3DSeite(QWidget):
 
     def _ego_anzeigen(self, an: bool):
         self._ego = bool(an)
+        self.ego_hinweis.setVisible(self._ego)
+        self._hilfe_sichtbar()                             # die Tasten stehen dann im Hinweis oben
+        vd = self.kontext.version_dir()
+        dach = bool(self._ego and vd is not None and kern.wert("glb.dach_knoten", vd / "modell.glb", standard=[]))
+        self.s_dach.setVisible(dach)
+        if not self._ego and self.s_dach.isChecked():
+            self.s_dach.setChecked(False)                  # der Viewer blendet das Dach beim Verlassen selbst wieder ein
         if self.b_ego.isChecked() != self._ego:
             self.b_ego.blockSignals(True)
             self.b_ego.setChecked(self._ego)
@@ -799,7 +832,12 @@ class Ansicht3DSeite(QWidget):
             t = "Anmerkung notiert"
         else:
             t = "Noch keine Wünsche\nStelle am Modell markieren"
-        self.kacheln["wuensche"].setze_info(t, "warn" if offen or anm else None)
+        z = entscheidung.pruef_zahlen(getattr(self, "_pruef", []))
+        zu_pruefen = z["offen"] + z["umgesetzt"]
+        if zu_pruefen:                                    # Wünsche zu Vorversionen: gleich auf der Kachel sichtbar
+            vs = sorted({e["version"] for e in getattr(self, "_pruef", []) if not e.get("neu") and e["status"] != "geprueft"})
+            t = f"✔ {zu_pruefen} zu prüfen (aus " + ", ".join(f"v{x}" for x in vs) + ")\n" + t.split("\n")[0]
+        self.kacheln["wuensche"].setze_info(t, "warn" if offen or anm or zu_pruefen else None)
         n_mat = len((self.material._uebersicht or {}).get("plaetze", []) or [])
         mat = f"{n_mat} Material{'ien' if n_mat != 1 else ''}" if n_mat else "Keine Materialien festgelegt"
         self.kacheln["anpassen"].setze_info(mat + "\nLeichter · Hinstellen · Größe")
@@ -1008,6 +1046,7 @@ class Ansicht3DSeite(QWidget):
         self._vgl_version = mit
         self._vgl_fuer = (k.projekt, k.bereich, k.modell)
         self.b_vergleich.setChecked(True)
+        self.clipleiste.vergleich(True)
         self.vgl_leiste.show()
         self.schublade.schliessen()                       # Platz für zwei Ansichten
         self._vergleich_aktualisieren()
@@ -1101,6 +1140,7 @@ class Ansicht3DSeite(QWidget):
         self._vgl_version = None
         self._vgl_fuer = None
         self.b_vergleich.setChecked(False)
+        self.clipleiste.vergleich(False)
         self.vgl_leiste.hide()
         self.kennzahlen.hide()
         self._leiste_kompakt(False)
@@ -1560,8 +1600,10 @@ class Ansicht3DSeite(QWidget):
     def _anmerkung_speichern(self):
         vd = self._anm_vd
         if vd is not None and vd.is_dir():
-            kern.rufe("versionen.manifest_aendern", vd, anmerkung=self.anmerkung.toPlainText().strip(),
-                      anmerkung_arten=self.anmerkung_arten.arten())
+            text = self.anmerkung.toPlainText().strip()
+            alt = (kern.wert("versionen.manifest_lesen", vd, standard={}).get("anmerkung") or "").strip()
+            felder = {"anmerkung_geprueft": False} if text != alt else {}     # geänderte Anmerkung ist wieder offen
+            kern.rufe("versionen.manifest_aendern", vd, anmerkung=text, anmerkung_arten=self.anmerkung_arten.arten(), **felder)
 
     def _markier_modus(self, an):
         if an:
@@ -1689,6 +1731,7 @@ class Ansicht3DSeite(QWidget):
 
     def _zeige_wuensche(self, liste):
         self._marken = list(liste or [])
+        self._pruefliste_laden()
         offen = sum(1 for m_ in self._marken if not m_.get("erledigt"))
         leeren(self.wuensche)
         if not self._marken:
@@ -1749,6 +1792,36 @@ class Ansicht3DSeite(QWidget):
             self.pruefstand.wuensche_zeigen(self._marken)
         self._marken_senden()
         self._kacheln_aktualisieren()
+
+    # ---------- Prüfliste: Wünsche der Vorversionen (UI13) ----------
+    def _pruefliste_laden(self):
+        k = self.kontext
+        md = k.modell_dir() if k.modell else None
+        liste = entscheidung.pruefliste(md, k.version, k.projekt) if md is not None and k.version is not None else []
+        self._pruef = liste
+        self.pruefliste.setze(liste, entscheidung.pruef_zahlen(liste))
+        self.ansicht.zielpunkt(None)
+
+    def pruef_eintraege(self) -> list[dict]:
+        return list(getattr(self, "_pruef", []))
+
+    def _pruef_springe(self, e: dict):
+        """Klick auf einen Eintrag der Prüfliste: an die Stelle (◎), mit Blickwinkel, Zustand und Stellung wie beim Markieren."""
+        if self.stapel_3d.currentWidget() is not self.ansicht:
+            self._eingabe_schliessen()
+        m = {"kamera": e.get("kamera"), "pose": e.get("pose"), "zustand": e.get("zustand"), "punkt": e.get("punkt")}
+        self._springe(m)
+        self.ansicht.zielpunkt(e.get("punkt") or None)
+
+    def _pruef_abhaken(self, e: dict, an: bool):
+        if entscheidung.pruef_abhaken(e, an):
+            self._pruefliste_laden()
+            self._kacheln_aktualisieren()
+            if e.get("vd") == self.kontext.version_dir():          # Eintrag der gezeigten Version: Wunschliste mitziehen
+                self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", e["vd"], standard=[]))
+            ab = getattr(self.fenster, "seiten", {}).get("abnahme")
+            if ab is not None and hasattr(ab, "neu"):
+                ab.neu()
 
     def _marken_senden(self, extra: list | None = None):
         """Markierungen an die 3D-Ansicht; die aus einem anderen Zustand erscheinen blass (Klick stellt ihren Zustand ein).
@@ -1905,8 +1978,12 @@ class Ansicht3DSeite(QWidget):
             self.zustand_segment.setParent(None)
             self.zustand_segment.deleteLater()
             self.zustand_segment = None
+        self.clipleiste.setze(self._zdaten)
+        self.clipleiste.vergleich(self._vgl_version is not None)
+        self._hilfe_sichtbar()
         if len(zs) < 2:
             self.zustand_leiste.hide()
+            self._abspielen_knopf_pruefen()
             return
         texte = [z["name"] + (f" · {z['zusatz']}" if z.get("zusatz") else "") for z in zs]
         start = next((i for i, z in enumerate(zs) if z["id"] == self._zustand_id), 0)
@@ -1917,7 +1994,6 @@ class Ansicht3DSeite(QWidget):
             karte(b, z["name"], z.get("tip", ""), "", "Klick stellt das Modell in diesen Zustand. Die Kamera bleibt stehen.")
         self.zustand_segment.geaendert.connect(lambda i: self.zustand_waehlen(self._zdaten["zustaende"][i]["id"]))
         self.z_platz.addWidget(self.zustand_segment)
-        self.b_clipwahl.setVisible(bool(self._zdaten.get("clips")))
         self._abspielen_knopf_pruefen()
         self.zustand_leiste.show()
 
@@ -1937,88 +2013,96 @@ class Ansicht3DSeite(QWidget):
         return list(self._zdaten.get("zustaende", []))
 
     def zustand_waehlen(self, zid: str, weich: bool = True) -> bool:
-        """Zustand per id wählen (auch für Tests und Bildschirmfotos)."""
+        """Zustand per id wählen (auch für Tests und Bildschirmfotos). Eine laufende Bewegung der Clip-Leiste endet dafür."""
         zs = self._zdaten.get("zustaende", [])
         i = next((i for i, z in enumerate(zs) if z["id"] == zid), None)
         if i is None:
             return False
-        self._zustand_id = zid
-        if self.zustand_segment is not None and self.zustand_segment.index() != i:
-            self.zustand_segment.setze(i)
+        self.clipleiste.stopp(still=True)
+        self._zustand_setzen_still(zid)
         self.ansicht.zustand_setzen(self.zustand_spec(), weich=weich)
-        self._setze_abspielen(False)
         self._abspielen_knopf_pruefen()
-        self._marken_senden()
         return True
 
+    def _zustand_setzen_still(self, zid: str):
+        """Gewählten Zustand merken und den Chip setzen – ohne das Modell zu bewegen (das macht gerade ein Clip)."""
+        zs = self._zdaten.get("zustaende", [])
+        i = next((i for i, z in enumerate(zs) if z["id"] == zid), None)
+        if i is None:
+            return
+        self._zustand_id = zid
+        if self.zustand_segment is not None and self.zustand_segment.index() != i:
+            self.zustand_segment.blockSignals(True)
+            self.zustand_segment.setze(i)
+            self.zustand_segment.blockSignals(False)
+        self._marken_senden()
+
     def _abspielen_knopf_pruefen(self):
+        """Clip-Leiste: den Clip vorwählen, der zum gewählten Zustand führt; Hinweis „Bewegung: …“."""
         z = self.zustand()
-        kann = bool(z and z.get("abspielen"))
-        self.b_abspielen.setEnabled(kann or self.b_abspielen.property("laeuft") is True)
-        if z and z.get("abspielen") == "gelenke":
-            self.b_abspielen.setToolTip("")
         clip = (z or {}).get("abspielen")
-        self.z_hinweis.setText("" if not clip else ("bewegt die Gelenke" if clip == "gelenke" else f"Bewegung: {clip}"))
-        self.z_hinweis.setVisible(bool(clip) and not self.schublade.ist_offen())
+        if clip and not self.clipleiste.laeuft():
+            self.clipleiste.waehle(z["id"] if clip == "gelenke" else clip)
+        self.b_abspielen.setEnabled(bool(self.clipleiste.eintraege) or self.clipleiste.laeuft())
+        gesperrt = not self.zustand_leiste.isEnabled() and self.zustand_leiste.isVisible()
+        self.z_hinweis.setText("ruht – Prüfstand offen" if gesperrt else
+                               ("" if not clip else ("bewegt die Gelenke" if clip == "gelenke" else f"Bewegung: {clip}")))
+        self.z_hinweis.setVisible(gesperrt)                 # „Bewegung: …“ steht schon in der Clip-Auswahl daneben
 
     def _zustand_abspielen(self, clip: str | None = None):
-        """▶: spielt die Bewegung zum gewählten Zustand einmal ab (bzw. ``clip`` aus dem Menü). Läuft schon etwas: Stopp."""
-        if self.b_abspielen.property("laeuft") and clip is None:
-            self.ansicht.zustand_stopp()
-            self._setze_abspielen(False)
+        """▶ (alter Weg, bleibt für Tests/Skripte): Bewegung zum gewählten Zustand bzw. ``clip`` abspielen – über die Clip-Leiste.
+        Läuft schon etwas und kein Clip ist genannt: anhalten."""
+        if self.clipleiste.laeuft() and clip is None:
+            self.clipleiste.pause()
             return
         z = self.zustand()
-        if z is None:
+        name = clip or ((z or {}).get("abspielen") if (z or {}).get("abspielen") != "gelenke" else (z or {}).get("id"))
+        if not name and self.clipleiste.eintrag() is not None:
+            name = self.clipleiste.eintrag()["name"]
+        if name:
+            self.clipleiste.spielen(name, neu=True)
+
+    def _clip_gestartet(self, name: str):
+        """Clip-Leiste spielt einmal (ohne Schleife): danach steht das Modell im Zustand, in dem der Clip endet – der Chip
+        zeigt ihn gleich an. Im Vergleich spielen die Zustände selbst (beide Seiten)."""
+        ziel = (self._zdaten.get("clip_ende") or {}).get(name) or name
+        if any(z["id"] == ziel for z in self._zdaten.get("zustaende", [])) and not self.pruefstand_offen():
+            self._zustand_setzen_still(ziel)
+        if self._vgl_version is not None:
+            e = self.clipleiste.eintrag() or {}
+            self.ansicht.zustand_abspielen(self.zustand_spec(), e.get("name") if e.get("art") == "clip" else None)
+
+    def _clip_beendet(self, name: str):
+        """Einmal abgespielt: Clip beenden und im Ziel-Zustand stehen lassen (im Prüfstand bleibt die Endstellung des Clips)."""
+        if self.pruefstand_offen():
             return
-        if clip is not None:                            # aus dem Menü: danach im Zustand stehen, in dem der Clip endet
-            ziel_id = (self._zdaten.get("clip_ende") or {}).get(clip)
-            if ziel_id and ziel_id != self._zustand_id:
-                i = next((i for i, x in enumerate(self._zdaten["zustaende"]) if x["id"] == ziel_id), None)
-                if i is not None:
-                    self._zustand_id = ziel_id
-                    if self.zustand_segment is not None:
-                        self.zustand_segment.setze(i)
-                    self._marken_senden()
-            self.ansicht.zustand_abspielen(self.zustand_spec(), clip)
-        elif z.get("abspielen") == "gelenke":
-            self.ansicht.zustand_abspielen(self.zustand_spec(), None)
-        elif z.get("abspielen"):
-            self.ansicht.zustand_abspielen(self.zustand_spec(), z["abspielen"])
-        else:
-            return
-        self._setze_abspielen(True)
+        ziel = (self._zdaten.get("clip_ende") or {}).get(name) or name
+        if any(z["id"] == ziel for z in self._zdaten.get("zustaende", [])):
+            self._zustand_setzen_still(ziel)
+        e = self.clipleiste.eintrag() or {}
+        if e.get("art") == "clip":
+            self.ansicht.clip_beenden_in(self.zustand_spec())
         self._abspielen_knopf_pruefen()
 
-    def _clipwahl_menue(self):
-        m = QMenu(self)
-        for c in self._zdaten.get("clips", []):
-            a = m.addAction(f"▶  {c['name']}  ·  {c['dauer']:.2f} s".replace(".", ","))
-            a.triggered.connect(lambda _=False, n=c["name"]: self._zustand_abspielen(n))
-        if m.actions():
-            m.exec(self.b_clipwahl.mapToGlobal(QPoint(0, self.b_clipwahl.height() + 2)))
-
     def _setze_abspielen(self, laeuft: bool):
-        self.b_abspielen.setProperty("laeuft", laeuft)
-        self.b_abspielen.setText("■ Anhalten" if laeuft else "▶ Bewegung abspielen")
+        if not laeuft:
+            self.clipleiste.stopp(still=True)
 
     def _zustand_stand(self, st: dict):
         if not st.get("laeuft"):
-            self._setze_abspielen(False)
             self._abspielen_knopf_pruefen()
 
     def _zustaende_sperren(self, an: bool):
-        """Bewegungs-Schublade offen: Zustände auf Ruhe und gesperrt (die Schublade stellt die Gelenke selbst)."""
+        """Prüfstand offen: Zustände auf Ruhe und gesperrt (der Prüfstand stellt die Gelenke selbst). Der Spieler der
+        Clip-Leiste bleibt bedienbar – er steuert dieselben Clips wie der Prüfstand."""
         if an:
+            self.clipleiste.stopp(still=True)
             self.ansicht.zustand_stopp()
             if self._zustand_id != "ruhe" and self.zustand() is not None:
                 self.zustand_waehlen("ruhe", weich=False)
         self.zustand_leiste.setEnabled(not an)
         self.z_titel.setToolTip("")
-        if an:
-            self.z_hinweis.setText("ruht – Bewegung offen")
-            self.z_hinweis.setVisible(True)
-        else:
-            self._abspielen_knopf_pruefen()
+        self._abspielen_knopf_pruefen()
 
     def _zustand_vorschau_planen(self, _tri=None):
         """Nach dem Laden: hat die Version eine ausgefahrene Stellung, aber noch kein Bild davon, macht die 3D-Ansicht eins

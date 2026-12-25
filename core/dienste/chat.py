@@ -7,6 +7,9 @@ Speicherung (kein Qt, keine Datenbank):
   dürfen. Leser brauchen keine Sperre: eine halb geschriebene letzte Zeile wird übersprungen.
 * ``chat_bilder/``: Bilder der Nachrichten (Kopien, verkleinert), im Eintrag relativ zum Chat-Ordner.
 * ``chat_gelesen.json``: Lesestand von Timo (``bis_nr`` + einzelne ``ids``).
+* ``chat_ki_gelesen.json``: was die KI abgeholt hat (``chat_lesen``/``chat_offen``/``chat_warten`` über MCP):
+  ``bis_nr``, ``zeit`` und ``ids`` {id: zeit} – getrennt von Timos Lesestand. Daraus zeigt die App unter Timos
+  Nachrichten „gesendet“ → „von KI abgeholt“ → „beantwortet“.
 
 Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
 modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
@@ -39,6 +42,8 @@ ARTEN = ("nachricht", "wunsch", "status", "notiz")
 DATEI = "chat.jsonl"
 BILDER = "chat_bilder"
 GELESEN = "chat_gelesen.json"
+KI_GELESEN = "chat_ki_gelesen.json"
+ABHOLEN_HINWEIS_S = 120             # so lange ohne Abholung: Hinweis „Noch nicht abgeholt – läuft die Modellbau-Session?“
 BILD_KANTE = 768                       # Bilder werden auf höchstens so viele Pixel verkleinert abgelegt
 BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
@@ -332,6 +337,60 @@ def gelesen_setzen(projekt: str | None = None, ids=None, alle_bis: int | None = 
     ordner = chat_dir(projekt)
     with _sperre(ordner):
         _gelesen_eintragen(ordner, list(ids or []), alle_bis)
+
+
+# ---------------------------------------------------------------------------------------------- KI-Lesestand (UI13)
+def ki_lesestand(projekt: str | None = None) -> dict:
+    """Was die KI aus diesem Chat schon bekommen hat: {bis_nr, zeit, ids: {id: zeit}}."""
+    try:
+        s = json.loads((chat_dir(projekt) / KI_GELESEN).read_text(encoding="utf-8"))
+        return {"bis_nr": int(s.get("bis_nr") or 0), "zeit": s.get("zeit") or "",
+                "ids": {str(k): str(v) for k, v in (s.get("ids") or {}).items()}}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"bis_nr": 0, "zeit": "", "ids": {}}
+
+
+def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
+    """Der MCP-Server hat ``msgs`` an die KI ausgeliefert: Timos Nachrichten darunter gelten als „von KI abgeholt“."""
+    msgs = [m for m in msgs or [] if isinstance(m, dict) and m.get("id")]
+    if not msgs:
+        return
+    ordner = chat_dir(projekt)
+    jetzt = datetime.now().astimezone().isoformat(timespec="seconds")
+    with _sperre(ordner):
+        s = ki_lesestand(projekt)
+        for m in msgs:
+            if m.get("von") == "timo":
+                s["ids"].setdefault(str(m["id"]), jetzt)
+        s["bis_nr"] = max(s["bis_nr"], max(int(m.get("nr") or 0) for m in msgs))
+        s["zeit"] = jetzt
+        if len(s["ids"]) > 2000:                      # klein halten: die ältesten fallen weg (bis_nr bleibt)
+            s["ids"] = dict(sorted(s["ids"].items(), key=lambda kv: kv[1])[-2000:])
+        tmp = ordner / (KI_GELESEN + ".tmp")
+        tmp.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, ordner / KI_GELESEN)
+
+
+def zustellung(m: dict, ki_stand: dict, beantwortet: set) -> str:
+    """Zustellstatus einer Nachricht von Timo: „beantwortet“ (KI-Nachricht mit antwort_auf), „abgeholt“ (an die KI
+    ausgeliefert) oder „gesendet“. Andere Absender: „“."""
+    if m.get("von") != "timo":
+        return ""
+    if m.get("id") in beantwortet:
+        return "beantwortet"
+    if m.get("id") in ki_stand.get("ids", {}):
+        return "abgeholt"
+    return "gesendet"
+
+
+def beantwortete_ids(projekt: str | None = None) -> set:
+    """IDs, auf die eine KI- oder Spiel-Nachricht mit ``antwort_auf`` antwortet."""
+    out = set()
+    for m in alle(projekt):
+        if m.get("von") in ("ki", "spiel"):
+            a = m.get("antwort_auf") or []
+            out.update([a] if isinstance(a, str) else a)
+    return out
 
 
 def ungelesen(projekt: str | None = None, filt: dict | None = None) -> int:

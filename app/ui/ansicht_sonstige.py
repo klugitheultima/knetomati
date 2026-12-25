@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget, QLabel)
 
 from app import kern, merker
 from app.theme import FARBEN, STATUS, etikett_stil
 from app.ui.bausteine import h2, karte, knopf, label, mit_mikro, zeile
+from app.ui import faul
 from app.ui.diktat_knopf import wache
 from app.ui.deko import CYAN, ORANGE, alpha, organisch
 from app.ui.hovercard import karte as hoverkarte
@@ -28,8 +29,8 @@ class BibKachel(_FlaechenKnopf):
 
     def __init__(self, name, lic, n, bilder, gesperrt, schluessel):
         super().__init__()
-        self.name, self.bilder, self.schluessel = name, [QPixmap(str(b)) for b in bilder], schluessel
-        self.bilder = [b for b in self.bilder if not b.isNull()]
+        # PF1: nur Pfade merken; gelesen wird klein und erst beim Malen (das erste Bild sofort, die übrigen beim Drehen)
+        self.name, self.bilder, self.schluessel = name, list(bilder), schluessel
         self.nr = 0
         self.setFixedSize(KACHEL_B, 262)
         self._timer = QTimer(self)
@@ -58,6 +59,14 @@ class BibKachel(_FlaechenKnopf):
         l.addWidget(chip, 0, Qt.AlignLeft)
         hoverkarte(self, name, ("Lizenz erlaubt keine Lieferung ins Spiel. " if gesperrt else "") +
                    "Klick öffnet das Modell in 3D. Maus drüber lassen: es dreht sich.")
+
+    def _bild(self, nr: int):
+        """Vorschaubild Nr. ``nr`` in Kachelgröße (aus dem Bildspeicher); None, wenn keins da oder unlesbar."""
+        if not self.bilder:
+            return None
+        dpr = max(1.0, self.devicePixelRatioF())
+        pm = faul.vorschau(self.bilder[nr % len(self.bilder)], round(KACHEL_B * dpr))
+        return None if pm.isNull() else pm
 
     def _stern(self):
         an = merker.favorit_umschalten(self.schluessel)
@@ -89,8 +98,8 @@ class BibKachel(_FlaechenKnopf):
         bild = QRectF(r.left() + 8, r.top() + 8, r.width() - 16, 170)
         bp = organisch(bild, 16, 4, 16, 4)
         p.fillPath(bp, QColor(FARBEN["bild_dunkel"]))
-        if self.bilder:
-            pm = self.bilder[self.nr]
+        pm = self._bild(self.nr)
+        if pm is not None:
             p.save()
             p.setClipPath(bp)
             gr = QSize(pm.width(), pm.height()).scaled(int(bild.width()), int(bild.height()), Qt.KeepAspectRatioByExpanding)
@@ -150,6 +159,8 @@ class BibliothekAnsicht(QWidget):
             self.fenster.importieren(pfade)
 
     def neu(self, *_):
+        if faul.aufschieben(self, self.neu):                   # PF1: versteckte Seite baut erst beim Zeigen neu
+            return
         k = self.kontext
         while self.raster.count():
             w = self.raster.takeAt(0).widget()
@@ -176,7 +187,7 @@ class BibliothekAnsicht(QWidget):
             eintraege.append((m["name"], lic, n, vd, bid, mid))
         fav = merker.wert("favoriten", [])
         eintraege.sort(key=lambda e_: (f"{k.projekt}/{e_[4]}/{e_[5]}" not in fav, e_[0].lower()))     # Lieblinge zuerst
-        sp = self._spalten = max(1, (self.width() - 40) // (KACHEL_B + 14)) if self.width() > 100 else 4
+        sp = self._spalten = max(1, (self._breite() - 40) // (KACHEL_B + 14)) if self._breite() > 100 else 4
         for i, (name, lic, n, vd, bid, mid) in enumerate(eintraege):
             vor = sorted((vd / "vorschau").glob("*.png")) if (vd / "vorschau").is_dir() else []
             c = BibKachel(name, lic, n, vor, "NC" in lic, f"{k.projekt}/{bid}/{mid}")
@@ -190,10 +201,22 @@ class BibliothekAnsicht(QWidget):
             leer.setMaximumWidth(720)
             self.raster.addWidget(leer, 0, 0)
 
+    def _breite(self) -> int:
+        """Breite für die Spaltenzahl. Versteckt im Seitenstapel behält die Seite ihre alte Größe (nur die gezeigte Seite
+        wird mitgezogen) – dann zählt die Breite des Stapels, sonst baute sie beim Zeigen gleich noch einmal neu (PF1)."""
+        el = self.parentWidget()
+        if self.isHidden() and el is not None and el.width() > 100:
+            return el.width()
+        return self.width()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if max(1, (self.width() - 40) // (KACHEL_B + 14)) != self._spalten:
+        if max(1, (self._breite() - 40) // (KACHEL_B + 14)) != self._spalten:
             self.neu()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        faul.nachholen(self, self.neu)
 
 
 class WissenAnsicht(QWidget):
@@ -225,6 +248,8 @@ class WissenAnsicht(QWidget):
         self.neu()
 
     def neu(self, *_):
+        if faul.aufschieben(self, self.neu):                   # PF1: versteckte Seite baut erst beim Zeigen neu
+            return
         k = self.kontext
         while self.spalte.count():
             w = self.spalte.takeAt(0).widget()
@@ -264,6 +289,10 @@ class WissenAnsicht(QWidget):
                     "Leg Notizen als Textdateien (.md) in den Ordner „wissen“ deines Projekts – z. B. Stilregeln oder Größen. "
                     "Dann findest du sie hier, und deine KI-Assistenten halten sich daran.",
                     "📂 Wissensordner öffnen" if k.projekt else "", self._ordner))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        faul.nachholen(self, self.neu)
 
     def _ordner(self):
         pd = kern.projekt_dir(self.kontext.projekt) if self.kontext.projekt else None

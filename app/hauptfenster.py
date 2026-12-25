@@ -41,7 +41,7 @@ EINSTELLUNGEN = ("einstellungen", "⚙", "Einstel-\nlungen")
 SEITEN_TEXT = {"auftraege": "Alle Aufträge als Tafel", "werkstatt": "Bild vorbereiten und kneten", "ansicht": "Ergebnis in 3D ansehen",
                "abnahme": "Fertige Modelle annehmen oder nachbessern", "projekt": "Projektordner, Spiel verbinden, neues Projekt",
                "bibliothek": "Alle Modelle als Kacheln", "wissen": "Notizen und Projektwissen durchsuchen", "chat": "Werkstatt-Chat mit der Modellbau-KI",
-               "einstellungen": "KI-Verbindung einrichten: MCP-Befehle, Startauftrag, Status"}
+               "einstellungen": "KI-Verbindung einrichten, Oberfläche (Schriftgröße / Zoom)"}
 
 MIN_BREITE = 1184          # Navigation 84 + Seiteninhalt mind. 1064 + Ränder; Projektbaum klappt darunter von selbst zu
 BAUM_AB = 1500
@@ -338,7 +338,12 @@ class Hauptfenster(QMainWindow):
         self._kuerzel()
         self.kontext.meldung.connect(self._meldung)
         self.kontext.gehe_zu.connect(self.zeige)
-        self.kontext.auswahl_geaendert.connect(self._badges)
+        # PF1: Zähler nach einem Auswahl-Klick kurz danach (einmal) nachziehen – sie kosten ~0,1 s und bremsten jeden Klick
+        self._badges_timer = QTimer(self)
+        self._badges_timer.setSingleShot(True)
+        self._badges_timer.setInterval(150)
+        self._badges_timer.timeout.connect(self._badges)
+        self.kontext.auswahl_geaendert.connect(self._badges_timer.start)
         self.kontext.daten_geaendert.connect(self._badges)
         self.kontext.projekt_geaendert.connect(lambda p: self._combo_setze(p))
         self._warteschlange_starten(warteschlange_fabrik)
@@ -543,6 +548,42 @@ class Hauptfenster(QMainWindow):
         # beim Tippen in ein Feld passiert also nichts.
         QShortcut(QKeySequence("?"), self, activated=self._fragezeichen)
         QShortcut(QKeySequence("Shift+?"), self, activated=self._fragezeichen)
+        # UI14: Schriftgröße / Zoom der ganzen Oberfläche (auch Ziffernblock; „Strg+=“ für Tastaturen ohne eigene Plus-Taste)
+        for folge in ("Ctrl++", "Ctrl+="):
+            QShortcut(QKeySequence(folge), self, activated=lambda: self.zoom_schritt(1))
+        QShortcut(QKeySequence("Ctrl+-"), self, activated=lambda: self.zoom_schritt(-1))
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=lambda: self.zoom_schritt(0))
+        for taste, r in ((Qt.Key_Plus, 1), (Qt.Key_Minus, -1), (Qt.Key_0, 0)):
+            QShortcut(QKeySequence(Qt.CTRL | Qt.KeypadModifier | taste), self, activated=lambda r=r: self.zoom_schritt(r))
+
+    # ---------- Schriftgröße / Zoom (UI14, app/zoom.py) ----------
+    def zoom_schritt(self, richtung: int):
+        """Strg+Plus / Strg+Minus: eine Stufe größer/kleiner; Strg+0: zurück auf „Automatisch“."""
+        from app import zoom
+        zoom.schritt(richtung)
+        self.zoom_geaendert()
+
+    def zoom_geaendert(self):
+        """Nach jeder Änderung der Einstellung: Schrift sofort anpassen, Einstellungsseite nachziehen, Bescheid sagen."""
+        from app import zoom
+        zoom.live_anwenden()
+        seite = self.seiten.get("einstellungen") if hasattr(self, "seiten") else None
+        if seite is not None and hasattr(seite, "zoom_anzeigen"):
+            seite.zoom_anzeigen()
+        auto = " (automatisch)" if zoom.einstellung() == zoom.AUTO else ""
+        if zoom.gewuenscht() == zoom.angewandt():
+            self._meldung(f"Schriftgröße / Zoom: {zoom.gewuenscht()} %{auto}", "info")
+        else:
+            self._meldung(f"Schriftgröße / Zoom: {zoom.gewuenscht()} %{auto} – Schrift sofort, Abstände und Symbole nach "
+                          "einem Neustart", "info", knopf=("↻ Neu starten", self.neu_starten))
+
+    def neu_starten(self):
+        """Programm beenden und gleich wieder starten (main.py übernimmt den Start). Fragt wie beim Schließen,
+        wenn noch etwas läuft."""
+        from app import zoom
+        zoom.neustart_gewuenscht = True
+        if not self.close():
+            zoom.neustart_gewuenscht = False
 
     def _fragezeichen(self):
         if not _tippt(QApplication.focusWidget()) and not self.palette.isVisible():
@@ -887,14 +928,17 @@ class Hauptfenster(QMainWindow):
                 st = st.stat() if st is not None and st.exists() else None
                 sig.append((p, st.st_size, st.st_mtime_ns) if st else (p, None))
                 g = kern.wert("chat.chat_dir", p, standard=None)
-                gs = (g / "chat_gelesen.json").stat() if g is not None and (g / "chat_gelesen.json").exists() else None
-                sig.append(gs.st_mtime_ns if gs else None)
+                for datei in ("chat_gelesen.json", "chat_ki_gelesen.json"):    # UI13: auch „von KI abgeholt“
+                    gs = (g / datei).stat() if g is not None and (g / datei).exists() else None
+                    sig.append((datei, gs.st_mtime_ns if gs else None))
             except OSError:
                 sig.append((p, None))
         st = kern.wert("ki_verbindung.status", standard=None)
         if st:
             self.pille_mcp.setze(("KI: " + st["kurz"]) if st["verbunden"] else "KI: keine verbunden", "ok" if st["verbunden"] else "dim")
             self.pille_mcp.setToolTip(st["text"] + "\nKlick: Einstellungen → KI-Verbindung")
+        self.chat_leiste.hoer_zeigen()                # UI13: hört eine KI zu? (auch eingeklappt als Punkt)
+        sig.append(("minute", int(time.time() // 60)))   # Hinweis „noch nicht abgeholt“ nach 2 min ohne neue Datei
         if self.chat_leiste.isVisible():          # in „Entscheiden“ wechselt die Auswahl ohne Signal: mit vergleichen
             sig.append(("ziel", self.chat_ziel()))
         sig = tuple(sorted(sig, key=str))
@@ -948,7 +992,8 @@ class Hauptfenster(QMainWindow):
                       "stichworte": {"ansicht": "3d modell drehen ergebnis", "abnahme": "abnehmen annehmen prüfen",
                                      "werkstatt": "bild kneten pinsel markieren", "auftraege": "tafel liste",
                                      "projekt": "ordner spiel godot neues projekt", "chat": "nachrichten ki fragen antworten",
-                                     "einstellungen": "ki verbindung mcp claude codex startauftrag"}.get(key, "")})
+                                     "einstellungen": "ki verbindung mcp claude codex startauftrag oberfläche schrift "
+                                                      "zoom größe"}.get(key, "")})
         aktionen = [
             ("neues_modell", "🖼️", "Bild hineinholen – neues Modell", "Bild auswählen und daraus ein Modell kneten", "Strg+I",
              self._bild_holen, "import datei bild neu kneten"),
@@ -961,6 +1006,12 @@ class Hauptfenster(QMainWindow):
              lambda: (self.b_baum.toggle(), self._baum_knopf(self.b_baum.isChecked())), "liste links"),
             ("erklaerungen", "💡", "Erklärungen ein/aus", "Ausführlichere Hilfe-Karten", "", self.erkl.toggle, "hilfe tooltip"),
             ("kuerzel", "⌨️", "Tastenkürzel anzeigen", "", "?", self.kuerzel_zeigen, "hilfe tasten"),
+            ("zoom_plus", "🔍", "Schrift größer (Zoom +)", "Ganze Oberfläche eine Stufe größer", "Strg+Plus",
+             lambda: self.zoom_schritt(1), "schriftgröße zoom vergrößern lesbar"),
+            ("zoom_minus", "🔍", "Schrift kleiner (Zoom −)", "Ganze Oberfläche eine Stufe kleiner", "Strg+Minus",
+             lambda: self.zoom_schritt(-1), "schriftgröße zoom verkleinern"),
+            ("zoom_auto", "🔍", "Schriftgröße automatisch", "Zoom passend zum Bildschirm", "Strg+0",
+             lambda: self.zoom_schritt(0), "schriftgröße zoom standard zurücksetzen"),
             ("tour", "🧭", "Einführung starten", "Kurze Tour durch das Programm", "", self.tour_starten, "hilfe tour anleitung"),
             ("feedback", "💬", "Feedback geben", "Lob, Fehler, Wünsche an die Entwickler", "", self.feedback, "fehler melden"),
             ("papierkorb", "🗑️", "Papierkorb öffnen", "Gelöschtes wiederherstellen oder endgültig leeren", "", self.papierkorb_zeigen,

@@ -119,7 +119,8 @@ def test_leiste_verdeckt_nichts_und_macht_fenster_nicht_breiter(fenster, ws):
     assert leiste.geometry().bottom() < fenster.fuss.geometry().top() + 1  # über der Fußzeile, nicht unten rechts darüber
     leiste.oeffnen(True)
     warte(sek=0.2)
-    assert leiste.width() == 360 and leiste.geometry().left() >= stapel.geometry().right()
+    from app.ui.chat import LEISTE_BREITE      # UI13: schmaler (300 statt 360) plus Ziehgriff
+    assert leiste.inhalt.width() == LEISTE_BREITE and leiste.geometry().left() >= stapel.geometry().right()
     leiste.oeffnen(False)
 
 

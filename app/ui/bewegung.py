@@ -526,6 +526,7 @@ class BewegungPanel(QWidget):
         for k in self.karten.values():
             k.setze_wert(0.0)
         self.ansicht.clip_tempo(self.tempo.currentData())
+        self.ansicht.clip_schleife(True)                  # Prüfstand: zum Prüfen in Schleife (die Clip-Leiste zeigt das mit 🔁)
         self.ansicht.clip_spielen(name)
         self._setze_play(True)
         self._live_starten(name)

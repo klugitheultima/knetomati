@@ -8,14 +8,25 @@ ein deutscher Hinweistext – die Oberfläche zeigt ihn an, statt abzustürzen.
 from __future__ import annotations
 
 import importlib
+import sys
 from pathlib import Path
+
+
+_gefunden: dict[str, str] = {}      # PF1: kurzer Name -> voller Modulname (spart die Fehlsuche z. B. core.dienste.pfade)
 
 
 def modul(name: str):
     """Lädt core.dienste.<name> bzw. core.motoren.<name>; None wenn nicht vorhanden."""
+    voll = _gefunden.get(name)
+    if voll is not None:
+        m = sys.modules.get(voll)
+        if m is not None:
+            return m
     for paket in ("core.dienste", "core.motoren", "core"):
         try:
-            return importlib.import_module(f"{paket}.{name}")
+            m = importlib.import_module(f"{paket}.{name}")
+            _gefunden[name] = m.__name__
+            return m
         except ModuleNotFoundError as e:
             if e.name != f"{paket}.{name}":
                 return None  # Modul gefunden, aber dessen eigener Import fehlt

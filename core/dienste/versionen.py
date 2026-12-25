@@ -79,6 +79,24 @@ def markierung_erledigt(version_dir, nr: int, erledigt: bool = True, notiz: str 
     return gefunden
 
 
+def markierung_geprueft(version_dir, nr: int, geprueft: bool = True) -> bool:
+    """Timo hat geprüft, dass der Wunsch umgesetzt ist (Prüfliste, UI13): ``geprueft`` und ``erledigt`` setzen bzw. beide
+    zurücknehmen. Nur aus der Oberfläche – die KI meldet „umgesetzt“ über ``markierung_erledigt`` (mit Notiz)."""
+    liste = markierungen_lesen(version_dir)
+    gefunden = False
+    for m in liste:
+        if m["nr"] == nr:
+            m["erledigt"] = bool(geprueft)
+            if geprueft:
+                m["geprueft"] = True
+            else:
+                m.pop("geprueft", None)
+            gefunden = True
+    if gefunden:
+        d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    return gefunden
+
+
 def markierung_loeschen(version_dir, nr: int) -> dict | None:
     """Entfernt eine Markierung (Wunsch) und gibt sie zurück – für „Rückgängig“. Nummern der anderen bleiben."""
     liste = markierungen_lesen(version_dir)

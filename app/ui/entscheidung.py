@@ -152,9 +152,11 @@ def offene_markierungen(vd: Path | None) -> list[dict]:
 
 
 def anmerkung(vd: Path | None) -> str:
+    """Freie Anmerkung einer Version – leer, wenn Timo sie in der Prüfliste als geprüft abgehakt hat."""
     if vd is None:
         return ""
-    return (kern.wert("versionen.manifest_lesen", vd, standard={}).get("anmerkung") or "").strip()
+    man = kern.wert("versionen.manifest_lesen", vd, standard={})
+    return "" if man.get("anmerkung_geprueft") else (man.get("anmerkung") or "").strip()
 
 
 def wunsch_anzahl(vd: Path | None, frei: str | None = None, marken: list | None = None) -> int:
@@ -214,6 +216,17 @@ def _ohne_wiederholung(frei: str, teile: list[str]) -> str:
     return frei
 
 
+def frei_ohne_marken(frei: str, marken: list[dict]) -> str:
+    """Freie Anmerkung ohne die Teile, die genau einer Markierung der Version entsprechen („1) [Art] Text“ – so schreibt
+    „KI beauftragen“ den Wunschtext in die Anmerkung). Was übrig bleibt, ist ein eigener Wunsch."""
+    teile = [f"{m['nr']}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m['text']}" for m in marken if m.get("text")]
+    frei = _ohne_wiederholung((frei or "").strip(), teile)
+    if not frei or not teile:
+        return frei
+    rest = [t for t in frei.split("; ") if t.strip() not in set(teile)]
+    return "; ".join(rest).strip()
+
+
 def wunsch_text(vd: Path | None, frei: str | None = None, marken: list | None = None) -> str:
     """„1) [Oberfläche & Farbe] Klinge matter; …“ – die Art steht nur davor, wenn sie angegeben ist (alte Markierungen: ohne)."""
     offen = [m for m in (marken if marken is not None else offene_markierungen(vd)) if not m.get("erledigt")]
@@ -266,10 +279,136 @@ def offene_anmerkungen(md: Path | None) -> list[tuple[int, str]]:
             continue
         for m in offene_markierungen(vd):
             out.append((n, f"{m.get('nr', '')}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m.get('text', '')}".strip()))
-        frei = (man.get("anmerkung") or "").strip()
+        frei = "" if man.get("anmerkung_geprueft") else (man.get("anmerkung") or "").strip()
+        # Nach „KI beauftragen“ steht der ganze Wunschtext (Markierungen + Anmerkung) in der Anmerkung – ohne diesen Abzug
+        # zählte jeder Wunsch doppelt („2 Anmerkungen offen“ bei einer einzigen Markierung, UI13).
+        frei = frei_ohne_marken(frei, kern.wert("versionen.markierungen_lesen", vd, standard=[]) or [])
         if frei:
             out.append((n, frei))
     return out
+
+
+# ---------------------------------------------------------------------------------------------- Prüfliste (UI13)
+def _kurz(text: str, n: int = 400) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + " …"
+
+
+def _antworten(projekt: str | None, modell: str) -> tuple[list[dict], dict]:
+    """Chat zum Modell: (alle Nachrichten, {Nachrichten-ID: [Antworten der KI]})."""
+    if not projekt:
+        return [], {}
+    msgs = kern.wert("chat.lesen", projekt, None, {"modell": modell}, standard=[]) or []
+    antw: dict = {}
+    for m in msgs:
+        if m.get("von") in ("ki", "spiel"):
+            ids = m.get("antwort_auf") or []
+            for i in ([ids] if isinstance(ids, str) else ids):
+                antw.setdefault(i, []).append(m)
+    return msgs, antw
+
+
+def _verlaufsnotiz(msgs: list[dict], nach_version: int, versionen: list[int]) -> str:
+    """Was die KI zur nächsten Version geschrieben hat: Statusmeldung „Liegt zur Abnahme … vN“ bzw. KI-Nachricht mit vN."""
+    import re
+    folgende = [n for n in versionen if n > nach_version]
+    if not folgende:
+        return ""
+    k = folgende[0]
+    muster = re.compile(rf"\bv{k}\b")
+    for m in msgs:
+        b = m.get("bezug") or {}
+        if m.get("status") == "abnahme" and (b.get("version") == k or muster.search(m.get("text", ""))):
+            text = m.get("text", "")
+            return text.split("\n", 1)[1].strip() if "\n" in text else text
+    for m in msgs:
+        if m.get("von") == "ki" and ((m.get("bezug") or {}).get("version") == k or muster.search(m.get("text", ""))):
+            return m.get("text", "")
+    return ""
+
+
+def pruefliste(md: Path | None, version: int | None = None, projekt: str | None = None, mit_aktueller: bool = False) -> list[dict]:
+    """Wünsche und Markierungen der Vorversion(en) als Prüfliste – „ist das in der neuen Version umgesetzt?“.
+
+    Quelle sind dieselben Daten wie bei den „offenen Anmerkungen“ (``offene_markierungen``/``anmerkung`` je Version,
+    abgenommene Versionen zählen nicht): je Markierung ein Eintrag (auch erledigte), dazu die freie Anmerkung der Version
+    (ohne das, was die Markierungen schon sagen). ``version``: die gezeigte Version – nur ältere zählen
+    (``mit_aktueller``: auch ihre eigenen, noch nicht abgeschickten Wünsche, Feld ``neu``).
+
+    Eintrag: {version, nr (None = freie Anmerkung), text, arten, allgemein, punkt, kamera, pose, zustand, bild (Pfad|None),
+    status offen|umgesetzt|geprueft, antwort (Notiz bzw. Antwort der KI oder Verlaufsnotiz zur nächsten Version),
+    antwort_quelle notiz|chat|verlauf|"", neu, vd}."""
+    from app.ui.aenderung_chips import normal
+    out: list[dict] = []
+    if md is None:
+        return out
+    md = Path(md)
+    nummern = kern.wert("projekte.versionen_liste", md, standard=[]) or []
+    msgs, antw = _antworten(projekt, md.name)
+    for n in nummern:
+        if version is not None and (n > version or (n == version and not mit_aktueller)):
+            continue
+        vd = md / "versionen" / f"v{n}"
+        man = kern.wert("versionen.manifest_lesen", vd, standard={})
+        if man.get("status") == "abgenommen" and n != version:
+            continue
+        notiz_ver = _verlaufsnotiz(msgs, n, nummern)
+        marken = kern.wert("versionen.markierungen_lesen", vd, standard=[]) or []
+        neu = version is not None and n == version
+        for m in marken:
+            ich = next((c for c in msgs if c.get("von") == "timo" and (c.get("bezug") or {}).get("version") == n
+                        and (c.get("bezug") or {}).get("markierung") == m.get("nr")), None)
+            ki = (antw.get(ich["id"]) or []) if ich else []
+            if m.get("notiz"):
+                antwort, quelle = m["notiz"], "notiz"
+            elif ki:
+                antwort, quelle = ki[-1].get("text", ""), "chat"
+            elif notiz_ver and not neu:
+                antwort, quelle = notiz_ver, "verlauf"
+            else:
+                antwort, quelle = "", ""
+            bild = None
+            for kand in ([vd / m["bild"]] if m.get("bild") else []) + [vd / WUNSCHBILDER / f"m{m.get('nr')}.png"]:
+                if kand.is_file():
+                    bild = kand
+                    break
+            out.append({"version": n, "nr": m.get("nr"), "text": m.get("text", ""), "arten": normal(m.get("arten")),
+                        "allgemein": ist_allgemein(m), "punkt": m.get("punkt"), "kamera": m.get("kamera"), "pose": m.get("pose"),
+                        "zustand": m.get("zustand"), "bild": bild,
+                        "status": "geprueft" if m.get("geprueft") else ("umgesetzt" if m.get("erledigt") else "offen"),
+                        "antwort": _kurz(antwort), "antwort_quelle": quelle, "neu": neu, "vd": vd})
+        frei = frei_ohne_marken(man.get("anmerkung") or "", marken)
+        if frei and not (man.get("status") == "abgenommen"):
+            ich = next((c for c in msgs if c.get("von") == "timo" and (c.get("bezug") or {}).get("version") == n
+                        and not (c.get("bezug") or {}).get("markierung") and c.get("art") == "wunsch"), None)
+            ki = (antw.get(ich["id"]) or []) if ich else []
+            antwort, quelle = (ki[-1].get("text", ""), "chat") if ki else ((notiz_ver, "verlauf") if notiz_ver and not neu else ("", ""))
+            out.append({"version": n, "nr": None, "text": frei, "arten": normal(man.get("anmerkung_arten")), "allgemein": True,
+                        "punkt": None, "kamera": None, "pose": None, "zustand": None, "bild": None,
+                        "status": "geprueft" if man.get("anmerkung_geprueft") else "offen",
+                        "antwort": _kurz(antwort), "antwort_quelle": quelle, "neu": neu, "vd": vd})
+    return out
+
+
+def pruef_abhaken(eintrag: dict, an: bool = True) -> bool:
+    """Prüfliste: Timo hakt einen Eintrag als geprüft ab (bzw. nimmt das zurück). Markierung: ``geprueft``+``erledigt``,
+    freie Anmerkung: ``anmerkung_geprueft`` im Manifest. Nur aus der Oberfläche."""
+    vd = eintrag.get("vd")
+    if vd is None:
+        return False
+    if eintrag.get("nr") is not None:
+        return bool(kern.wert("versionen.markierung_geprueft", vd, eintrag["nr"], bool(an), standard=False))
+    ok, _w = kern.rufe("versionen.manifest_aendern", vd, anmerkung_geprueft=bool(an))
+    return ok
+
+
+def pruef_zahlen(liste: list[dict]) -> dict:
+    """{offen, umgesetzt, geprueft} einer Prüfliste (ohne die eigenen neuen Wünsche der gezeigten Version)."""
+    z = {"offen": 0, "umgesetzt": 0, "geprueft": 0}
+    for e in liste:
+        if not e.get("neu"):
+            z[e["status"]] += 1
+    return z
 
 
 def anmerkungs_chip(anzahl: int) -> str:

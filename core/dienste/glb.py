@@ -194,3 +194,16 @@ def info(pfad, sichtbar: set[int] | None = None) -> dict:
         "bbox_max": [round(v, 6) for v in mx],
         "masse": [round(mx[a] - mn[a], 6) for a in range(3)],
     }
+
+
+DACH_MUSTER = r"^roof(?:[_.\-\s]?\d+|[_.\-].*)?$"
+
+
+def dach_knoten(pfad) -> list[str]:
+    """Namen der Dach-Knoten (``Roof``, ``Roof_1``, ``roof.001`` …) – für „Dach ausblenden“ in der Ego-Kamera. Leer bei Fehlern."""
+    import re
+    try:
+        j = _json_chunk(Path(pfad))
+    except Exception:  # noqa: BLE001 – keine Datei / kein GLB: einfach kein Dach
+        return []
+    return [n["name"] for n in j.get("nodes", []) if isinstance(n.get("name"), str) and re.match(DACH_MUSTER, n["name"], re.I)]

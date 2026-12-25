@@ -338,7 +338,8 @@ class Befehlspalette(_Ebene):
 KUERZEL_LISTE = [
     ("Überall", [("Strg+K", "Befehle und Modelle suchen"), ("?  oder  F1", "Diese Übersicht"),
                  ("Strg+1 … 7", "Seite wechseln (Aufträge … Wissen)"), ("Strg+B", "Projektbaum ein/aus"),
-                 ("Strg+I", "Bild hineinholen (neues Modell)"), ("Esc", "Fenster/Übersicht schließen")]),
+                 ("Strg+I", "Bild hineinholen (neues Modell)"), ("Esc", "Fenster/Übersicht schließen"),
+                 ("Strg+Plus / Strg+Minus", "Schrift größer · kleiner (Zoom)"), ("Strg+0", "Zoom automatisch")]),
     ("Werkstatt", [("C / M", "Zuschneiden · Markieren"), ("B / E / I", "Pinsel · Radierer · Pipette"),
                    ("H", "Helligkeit und Farbe"), ("Esc", "Werkzeug weglegen"),
                    ("Strg+Z / Strg+Y", "Rückgängig · Wiederholen"), ("Strg+V", "Bild aus der Zwischenablage"),

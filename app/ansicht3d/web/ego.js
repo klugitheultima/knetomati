@@ -92,8 +92,19 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende }) {
       yaw: THREE.MathUtils.radToDeg(yaw), pitch: THREE.MathUtils.radToDeg(pitch), augenhoehe: AUGENHOEHE, tempo: TEMPO };
   }
 
+  // „Dach ausblenden“ (nur in der Ego-Kamera): Knoten namens Roof, Roof_1, roof.001 … unsichtbar; beim Verlassen zurück
+  const DACH = /^roof(?:[_.\-\s]?\d+|[_.\-].*)?$/i;
+  let dachWeg = [];
+  function dachSetzen(aus) {
+    dachWeg.forEach(o => { o.visible = true; }); dachWeg = [];
+    const m = holeModell(); if (!aus || !m) return 0;
+    m.traverse(o => { if (o !== m && DACH.test(o.name || '') && o.visible) { o.visible = false; dachWeg.push(o); } });
+    return dachWeg.length;
+  }
+
   function stopp(melden = true) {
     if (!aktiv) return info();
+    dachSetzen(false);
     aktiv = false; gedrueckt.clear(); zieht = null;
     steuerung.enabled = true;
     if (orbit) {
@@ -149,6 +160,8 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende }) {
       return info();
     },
     egoStopp() { return stopp(false); },
+    dachAusblenden(an) { return dachSetzen(!!an && aktiv); },
+    dachInfo() { return { aus: dachWeg.length, namen: dachWeg.map(o => o.name) }; },
     egoInfo: info,
     // Kamera einer Markierung wiederherstellen: Augenposition und Blickziel
     egoSetzen(pos, ziel) {

@@ -461,14 +461,27 @@ class Ansicht3D(QWidget):
     def clip_pause(self, pause: bool):
         self._js(f"viewer.clipPause({'true' if pause else 'false'})")
 
-    def clip_zeit(self, t: float):
-        self._js(f"viewer.clipZeit({float(t)})")
+    def clip_zeit(self, t: float, name: str | None = None):
+        """Clip an die Stelle ``t`` (angehalten); mit ``name`` wird dieser Clip dafür erst gewählt."""
+        self._js(f"viewer.clipZeit({float(t)}, {json.dumps(name)})")
 
     def clip_tempo(self, f: float):
         self._js(f"viewer.clipTempo({float(f)})")
 
     def clip_stopp(self):
         self._js("viewer.clipStopp()")
+
+    def clip_schleife(self, an: bool):
+        """Clip in Schleife (an) oder einmal abspielen und am Ende stehen bleiben – gilt für Prüfstand und Clip-Leiste."""
+        self._js(f"viewer.clipSchleife && viewer.clipSchleife({'true' if an else 'false'})")
+
+    def clip_beenden_in(self, spec: dict | None):
+        """Clip beenden und das Modell in einem Zustand stehen lassen (ohne sichtbaren Sprung: beides im selben Bild)."""
+        self._js(f"viewer.clipStopp(); viewer.zustand && viewer.zustand({json.dumps(spec)}, false)")
+
+    def zustand_anteil(self, spec: dict | None, k: float):
+        """Zwischenstellung zwischen Ruhe (0) und Zustand ``spec`` (1) – für Gelenk-Zustände ohne Clip."""
+        self._js(f"viewer.zustandAnteil && viewer.zustandAnteil({json.dumps(spec)}, {float(k):.4f})")
 
     # ---------- Zustände (Ruhe, ausgefahren …; siehe core/dienste/zustaende.py) ----------
     def zustaende_definieren(self, gelenke: list[dict] | None, zustaende: list[dict] | None = None):
@@ -517,6 +530,10 @@ class Ansicht3D(QWidget):
         self._js("viewer.egoStart && viewer.egoStart()" if an else "viewer.egoStopp && viewer.egoStopp()")
         if an and self._ansicht is not None:
             self._ansicht.setFocus(Qt.OtherFocusReason)     # Tasten (WASD, Pfeile, Esc) gehen an die Ansicht
+
+    def dach_ausblenden(self, an: bool):
+        """Ego-Kamera: Dach-Knoten (Roof …) aus- bzw. wieder einblenden. Beim Verlassen der Ego-Kamera kommt das Dach zurück."""
+        self._js(f"viewer.dachAusblenden && viewer.dachAusblenden({'true' if an else 'false'})")
 
     def ego_setzen(self, pos, ziel):
         """Ego-Kamera an eine Augenposition mit Blick auf ``ziel`` (z. B. aus einer Markierung)."""

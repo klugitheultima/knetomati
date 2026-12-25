@@ -146,6 +146,15 @@ export function erstelleZustaende({ sende }) {
       sende('zustandStand', JSON.stringify(info()));
       return true;
     },
+    // Clip-Leiste: Zwischenstellung zwischen Ruhe (k = 0) und dem Zustand (k = 1) – für Gelenk-Zustände ohne Clip
+    zustandAnteil(spec, k) {
+      const e = Math.max(0, Math.min(+k || 0, 1));
+      spielt = null;
+      seiten.forEach(s => { abbrechen(s); const a = ziel(s, null), b = ziel(s, spec);
+        b.forEach((zb, o) => { const za = a.get(o); if (!za) return;
+          o.position.lerpVectors(za.p, zb.p, e); o.quaternion.slerpQuaternions(za.q, zb.q, e); o.scale.lerpVectors(za.s, zb.s, e); }); });
+      return true;
+    },
     zustandStopp() { seiten.forEach(s => { abbrechen(s); setzen(s, ziel(s, aktuell)); }); fertigMelden(); },
     zustandInfo() { return info(); },
     // Für Tests: Weltlage eines Knotens auf Seite a/b
