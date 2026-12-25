@@ -82,6 +82,10 @@ _GEMEINSAM = {
     "karten_normal_oben": 0.7,           # Aufwärtsanteil der Kartennormalen (Kronenschattierung)
     "fern_volumen": False,               # Fernstufe als geschlossenes Kronenvolumen statt Kreuzkarten
     "volumen_seiten": 8,
+    "volumen_saum": [0.55, 0.3],         # Fernvolumen: gezackter Saum (Anhebung jeder zweiten Ecke, Zufall) × Saumhöhe
+    "volumen_ei": True,                  # Fernvolumen oben schmaler (eiförmig); False = Schirm
+    "mittel_volumen": False,             # Mittelstufe als gelapptes Kronenvolumen statt Karten
+    "volumen_zipfel": 0.0,               # Mittelvolumen: 0 = Polster, 1 = lange, nach unten zipfelnde Lappen
 }
 
 ARTEN = {
@@ -101,7 +105,8 @@ ARTEN = {
         "feinzweige": 0,
         "haengezweige": True, "haenge_bogen": [0.2, 0.5], "haenge_tief": 0.27, "wipfel_zweige": 9,
         "zweig_laub_ab": 0.06, "karten_haengen": 0.55, "karten_haengen_mittel": 0.9, "karte_mittel": [1.7, 0.8],
-        "fern_volumen": True, "zweig_roehre_anteil": 0.45, "karten_mittel_je_bueschel": 1, "mittel_ohne_aeste": True, "mittel_vorhang": True, "karten_normal_oben": 1.4,
+        "fern_volumen": True, "zweig_roehre_anteil": 0.45, "karten_mittel_je_bueschel": 1, "mittel_ohne_aeste": True, "mittel_vorhang": True,
+        "mittel_volumen": True, "volumen_zipfel": 1.0, "karten_normal_oben": 1.4,
         "laub": "blatt", "karte": [0.66, 0.44], "karten_abstand": 0.30, "karten_je_bueschel": 2, "zweig_roehre": 0.25,
         "laub_ab": 0.0, "laub_ast_ab": 0.7, "karten_neigung": 0.0,
         "bruch_hoehe": 0.336,
@@ -124,6 +129,8 @@ ARTEN = {
         "zweig_radius": 0.022, "zweig_aufbiegen": 0.6,
         "feinzweige": 0,
         "stummel": 6,                        # tote Aststummel am kahlen Stamm
+        "fern_volumen": True, "mittel_volumen": True, "mittel_ohne_aeste": True, "volumen_saum": [0.0, 0.15],
+        "volumen_ei": False, "volumen_zipfel": 0.0,
         "laub": "nadel", "karte": [0.82, 0.68], "karten_abstand": 0.22, "karten_je_bueschel": 2, "zweig_roehre": 0.6,
         "laub_ab": 0.0, "laub_ast_ab": 0.6, "karten_neigung": 0.7,
         "bruch_hoehe": 0.43,
@@ -1100,7 +1107,8 @@ def fernvolumen(netz, p, aeste, rng, ringe=4, seiten=None):
         for j in range(m):
             R[i, j] = radius(u, j, 0.16)
     R = np.maximum(R, 0.25)
-    R *= np.clip(1.12 - 0.4 * np.array(us) ** 2, 0.6, 1.0)[:, None]                  # eiförmig: oben schmaler
+    if p.get("volumen_ei", True):
+        R *= np.clip(1.12 - 0.4 * np.array(us) ** 2, 0.6, 1.0)[:, None]                  # eiförmig: oben schmaler
     R = (R + np.roll(R, 1, 1) * 0.5 + np.roll(R, -1, 1) * 0.5) / 2.0 * 1.08        # glätten, Kartenüberstand
     # Ringe: Spitze, Zwischenringe, gezackter Saum (Vorhang); innen hohler Scheitel über dem Kronenansatz
     P, ring_idx = [], []
@@ -1119,7 +1127,8 @@ def fernvolumen(netz, p, aeste, rng, ringe=4, seiten=None):
     y_s1 = y_bot + us[-1] * (y_top - y_bot)
     for j in range(m):
         w = 2 * math.pi * j / m + 0.25 * (len(us) % 2)
-        y = y_bot + ((0.0 if j % 2 == 0 else 0.55) + rng.uniform(0, 0.3)) * (y_s1 - y_bot)
+        sa, sz = p.get("volumen_saum", [0.55, 0.3])
+        y = y_bot + ((0.0 if j % 2 == 0 else sa) + rng.uniform(0, sz)) * (y_s1 - y_bot)
         f = R[-1, j] * rng.uniform(0.88, 1.0)
         saum.append(len(P))
         P.append(achse(y) + np.array([math.cos(w) * f, y, -math.sin(w) * f]))
@@ -1153,6 +1162,108 @@ def fernvolumen(netz, p, aeste, rng, ringe=4, seiten=None):
     w_uv = np.arctan2(-(P[:, 2] - mitte[2]), P[:, 0] - mitte[0]) / (2 * math.pi) % 1.0
     uv0 = np.c_[w_uv, np.zeros(len(P))]
     netz.teil(P, N, uv0, np.tile(UV2_LAUBVOLUMEN, (len(P), 1)), C, I, 3)
+
+
+# Stufen des Mittelvolumens (Seiten, Ringe): Dreiecke = 2 × Seiten × Ringe
+MITTEL_VOLUMEN = [(8, 3), (10, 4), (12, 5), (14, 6), (16, 7), (18, 8), (20, 9), (22, 10), (24, 10), (24, 11)]
+
+
+def mittelvolumen(netz, p, aeste, rng, stufe_vol=None, m=None, r=None):
+    """Mittelstufe als gelapptes, geschlossenes Kronenvolumen (keine Karten). Je Richtung (Sektor) folgen Radius und
+    Unterkante dem Skelett der laubtragenden Achsen; so entstehen Lappen dort, wo Äste bzw. Hängezweige sind, und
+    Kerben dazwischen. Mit `volumen_zipfel` > 0 (Hängeform) hängt jeder zweite Lappen deutlich tiefer und läuft
+    unten spitz zu (Vorhang-Eindruck). Unterseite hohl zum Stamm. Kodierung wie fernvolumen (UV2 −1, −1; Netzart 3)."""
+    if m is None:
+        m, r = MITTEL_VOLUMEN[max(0, min(len(MITTEL_VOLUMEN) - 1, int(stufe_vol)))]
+    stamm = aeste[0]
+    k = p["kronenansatz"]
+    Q = [a.pts for a in aeste if a.laub and a.ordnung >= 1]
+    Q.append(stamm.pts[stamm.pts[:, 1] >= stamm.pts[:, 1].max() * (k + 0.4 * (1 - k))])
+    Q = np.vstack(Q)
+    y_top = float(Q[:, 1].max()) + 0.25
+    if y_top - float(Q[:, 1].min()) < 0.5:
+        return
+
+    def achse(y):
+        return np.array([float(np.interp(y, stamm.pts[:, 1], stamm.pts[:, 0])), 0.0,
+                         float(np.interp(y, stamm.pts[:, 1], stamm.pts[:, 2]))])
+    rel = Q - np.array([achse(y) for y in Q[:, 1]])
+    az = np.arctan2(-rel[:, 2], rel[:, 0]) % (2 * math.pi)
+    rr = np.hypot(rel[:, 0], rel[:, 2])
+    sek = ((az / (2 * math.pi) * m + 0.5).astype(int)) % m
+    zipfel = float(p.get("volumen_zipfel", 0.0))
+    y_glob = float(np.percentile(Q[:, 1], 2))
+    y_bot = np.zeros(m)
+    for j in range(m):
+        sel = (sek == j) | (sek == (j + 1) % m) | (sek == (j - 1) % m)
+        y_bot[j] = float(np.percentile(Q[sel, 1], 3)) if sel.sum() >= 3 else y_glob
+    if zipfel > 0:
+        y_bot[1::2] += zipfel * 0.3 * (y_top - y_bot[1::2])            # Kerben zwischen den Zipfeln
+    y_bot -= 0.15
+    us = np.linspace(0.9, 0.0, r)
+    P = [achse(y_top - 0.15) + np.array([0.0, y_top - 0.15, 0.0])]
+    ringe = []
+    for i, u in enumerate(us):
+        idx = []
+        for j in range(m):
+            y = y_bot[j] + u * (y_top - y_bot[j])
+            band = 0.6 + 0.12 * (y_top - y_bot[j]) / max(r, 1)
+            w = 2 * math.pi * j / m
+            sel = (np.abs(Q[:, 1] - y) < band) & ((sek == j) | (sek == (j + 1) % m) | (sek == (j - 1) % m))
+            rad = float(np.percentile(rr[sel], 90)) if sel.sum() >= 3 else 0.0
+            rad = max(rad * 1.08, 0.2) * rng.uniform(0.93, 1.07)
+            if i > 0 and j % 2 == 1:
+                rad *= 1.0 - 0.28 * zipfel                                 # senkrechte Kerben: Vorhangfalten
+            if i == len(us) - 1:
+                rad *= 1.0 - 0.35 * zipfel if j % 2 == 0 else 0.85        # Zipfel unten spitz
+            idx.append(len(P))
+            P.append(achse(y) + np.array([math.cos(w) * rad, y, -math.sin(w) * rad]))
+        ringe.append(idx)
+    # Radien je Ring leicht glätten (Lappen bleiben)
+    P = np.array(P)
+    glatt = 0.2 if zipfel > 0 else 0.3
+    V = []
+    for idx in ringe:
+        c = P[idx]
+        a0 = np.array([achse(y) for y in c[:, 1]])
+        v = c - a0
+        v[:, 1] = 0
+        V.append(v * (1 - 2 * glatt) + (np.roll(v, 1, 0) + np.roll(v, -1, 0)) * glatt)
+    if zipfel == 0:                                                       # Polster: auch senkrecht glätten
+        V = [V[i] * 0.5 + (V[max(i - 1, 0)] + V[min(i + 1, len(V) - 1)]) * 0.25 for i in range(len(V))]
+    for idx, v in zip(ringe, V):
+        c = P[idx].copy()
+        a0 = np.array([achse(y) for y in c[:, 1]])
+        P[idx] = a0 + v + np.c_[np.zeros(len(c)), c[:, 1], np.zeros(len(c))]
+    basen = [a.pts[0][1] for a in aeste if a.ordnung == 1 and a.laub]
+    y_innen = (min(basen) if basen else y_top * k) + 0.3
+    y_innen = min(y_innen, float(P[ringe[-1], 1].min()) + 0.5 * (y_top - float(P[ringe[-1], 1].min())))
+    innen = len(P)
+    P = np.vstack([P, achse(y_innen) + np.array([0.0, y_innen, 0.0])])
+    I = [(0, ringe[0][(j + 1) % m], ringe[0][j]) for j in range(m)]
+    for a_, b_ in zip(ringe[:-1], ringe[1:]):
+        for j in range(m):
+            j1 = (j + 1) % m
+            I += [(a_[j], a_[j1], b_[j1]), (a_[j], b_[j1], b_[j])]
+    saum = ringe[-1]
+    I += [(innen, saum[j], saum[(j + 1) % m]) for j in range(m)]
+    I = np.array(I)
+    mitte = P[:-1].mean(0)
+    t = P[I]
+    fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    if float((fn * (t.mean(1) - mitte)).sum(1)[:len(I) - m].mean()) < 0:
+        I = I[:, ::-1]
+        t = P[I]
+        fn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    N = np.zeros_like(P)
+    for c in range(3):
+        np.add.at(N, I[:, c], fn)
+    N = _norm(N)
+    N[innen] = (0.0, -1.0, 0.0)
+    alpha = rng.uniform(*ALPHA_BEREICH)
+    C = np.tile([LAUB_RGB, LAUB_RGB, LAUB_RGB, alpha], (len(P), 1))
+    w_uv = np.arctan2(-(P[:, 2] - mitte[2]), P[:, 0] - mitte[0]) / (2 * math.pi) % 1.0
+    netz.teil(P, N, np.c_[w_uv, np.zeros(len(P))], np.tile(UV2_LAUBVOLUMEN, (len(P), 1)), C, I, 3)
 
 
 # ----------------------------------------------------------------------------
@@ -1310,6 +1421,8 @@ def _bauen_intakt(p, aeste, stufe, dichte, seed_laub, rinde=None):
     if p["laub"]:
         if stufe == 2 and p.get("fern_volumen"):
             fernvolumen(netz, p, aeste, rng, ringe=int(dichte))
+        elif stufe == 1 and p.get("mittel_volumen"):
+            mittelvolumen(netz, p, aeste, rng, stufe_vol=dichte)
         elif stufe == 2:
             fernkrone(netz, p, aeste, rng, mk, anzahl=int(dichte))
         else:
@@ -1327,11 +1440,14 @@ def baue(art, ueberschreiben=None, stufe=0, jung=False, budget=None):
     # 1. grob bauen, Skelett auf die Hülle strecken (Röhren bleiben rund; zweimal, weil Karten nicht mitwachsen),
     # 2. fein bauen, Netz exakt einpassen
     dichte = 1.0 if stufe < 2 else (2 if p.get("fern_volumen") else 6)
+    if stufe == 1 and p.get("mittel_volumen"):
+        dichte = 4
     streckung = None
     for _ in range(2):
         # zum Strecken reicht die grobe Stufe (gleiches Skelett, schnell); fein wird danach exakt eingepasst
         st_fit = 1 if (p["laub"] and stufe == 0) else stufe
-        netz = _bauen_intakt(p, aeste, st_fit, dichte, p["seed"] + 100 * stufe)
+        p_fit = dict(p, mittel_volumen=False) if stufe == 0 else p      # Nahstufe: Einpassen wie mit Mittelkarten
+        netz = _bauen_intakt(p_fit, aeste, st_fit, dichte, p["seed"] + 100 * stufe)
         bmin, bmax = netz.bbox()
         f = _einpassen_abbildung(p, bmin, bmax)
         streckung = streckung or [round(float(v), 3) for v in f]
@@ -1381,6 +1497,11 @@ def _budget_bauen(p, aeste, stufe, budget, dichte):
         return _bauen_intakt(p, aeste, stufe, d, p["seed"] + 100 * stufe, rinde)
     if not p["laub"]:
         return bau(dichte), dichte
+    if stufe == 1 and p.get("mittel_volumen"):
+        d = len(MITTEL_VOLUMEN) - 1
+        while d > 0 and bau(d).dreiecke() > budget:
+            d -= 1
+        return bau(d), d
     if stufe == 2:
         d = 4 if p.get("fern_volumen") else 30
         while d > 1 and bau(d).dreiecke() > budget:
@@ -1440,6 +1561,9 @@ def baue_zerstoert(p, aeste, stufe, abbildung, krone, budget, dichte_hint=1.0):
             fernvolumen(oben, p, [aeste[0]] + [x for x in aeste if x.id in oben_ids], rng, ringe=2, seiten=6)
         elif stufe == 2:
             fernkrone(oben, p, [x for x in aeste if x.id in oben_ids or x.id == 0], rng, mk, anzahl=3)
+        elif stufe == 1 and p.get("mittel_volumen"):
+            mittelvolumen(oben, p, [aeste[0]] + [x for x in aeste if x.id in oben_ids], rng,
+                          stufe_vol=max(0, int(dichte_hint) - 3))
         else:
             laub(oben, p, aeste, stufe, dichte_hint * 0.55, rng, mk, nur=oben_ids | {0})
     # Einpassen wie die intakte Fassung, Kronenhöhe wie intakt
@@ -1977,7 +2101,7 @@ def liefern(art, ordner, ueberschreiben=None, name=None, texturen=True, log=prin
                 f.write(png(nk))
         elif p0["blattmaske_im_glb"]:
             for s, n in ((0, 1024), (1, 512), (2, 512)):
-                if s == 2 and p0.get("fern_volumen"):
+                if (s == 2 and p0.get("fern_volumen")) or (s == 1 and p0.get("mittel_volumen")):
                     m = volumen_textur(art)
                 elif s >= 1 and p0.get("haengezweige"):
                     m = blattmaske(art, n, stufe=s, haengend=True)
@@ -2019,9 +2143,10 @@ def liefern(art, ordner, ueberschreiben=None, name=None, texturen=True, log=prin
                                              "COLOR_0.a Laub = Zufallswert je Karte; Rinde COLOR_0 = Rindenfarbe",
                                 "hinweis": "Zerstört-Fassung ist der Knoten <modell>_zerstoert (ausgeblendet)."}}
             mat = material_fuer(p, bool(bilder))
-            if stufe == 2 and p.get("fern_volumen") and "textur" in mat and p["material"] != "DeadWood":
+            vol = (stufe == 2 and p.get("fern_volumen")) or (stufe == 1 and p.get("mittel_volumen"))
+            if vol and "textur" in mat and p["material"] != "DeadWood":
                 mat["textur"]["wrap"] = 33648          # MIRRORED_REPEAT: UV2 (−1, −1) → Laubecke der Textur
-                ax["knetomati"]["fernstufe"] = "Kronenvolumen, UV2 (-1,-1)"
+                ax["knetomati"]["fernstufe" if stufe == 2 else "mittelstufe"] = "Kronenvolumen, UV2 (-1,-1)"
             glb_schreiben(os.path.join(ordner, datei), knoten, mat, bilder.get(stufe), ax)
             mn, mx = d["P"].min(0), d["P"].max(0)
             e = {"stufe": stufe, "groesse": g, "intakt": info["dreiecke"], "zerstoert": ze, "budget": info["budget"],

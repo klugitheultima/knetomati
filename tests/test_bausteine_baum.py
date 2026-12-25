@@ -44,7 +44,7 @@ def test_parameter_und_fehler():
     assert p["_faktor"] == 0.65 and p["breite"] == pytest.approx(2.42)
 
 
-@pytest.mark.parametrize("art,stufe", [("birke", 0), ("birke", 1), ("kiefer", 1), ("kiefer", 2)])
+@pytest.mark.parametrize("art,stufe", [("birke", 0)])
 def test_laubbaum_budget_masse_kodierung(art, stufe):
     netz, info, p, aeste, _ = gebaut(art, KLEIN, stufe)
     d = netz.zusammen()
@@ -180,7 +180,8 @@ def test_liefern_glb_aufbau(tmp_path, monkeypatch):
         assert len(j["materials"]) == 1 and j["materials"][0]["name"] == "Vegetation"
         m = j["materials"][0]
         assert m["alphaMode"] == "MASK" and m["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] == 1
-        assert j["samplers"][0]["wrapS"] == 33071
+        stufe = ue["dateien"][datei]["stufe"]
+        assert j["samplers"][0]["wrapS"] == (33071 if stufe == 0 else 33648)   # Volumen: Laubecke gespiegelt
         for me in j["meshes"]:
             assert len(me["primitives"]) == 1
             at = me["primitives"][0]["attributes"]
@@ -227,16 +228,17 @@ def test_haengezweige_haengen_herab():
 
 def test_kiefer_bleibt_ohne_haengeform():
     p = bb.parameter("kiefer")
-    assert not p["haengezweige"] and not p["fern_volumen"] and p["karten_haengen"] == 0.0
+    assert not p["haengezweige"] and p["karten_haengen"] == 0.0 and p["volumen_zipfel"] == 0.0
     assert bb.parameter("totholz")["haengezweige"] is False
 
 
-def test_birke_fernstufe_volumen_kodierung():
-    """Fernstufe der Birke: geschlossenes Kronenvolumen statt Kreuzkarten, UV2 (−1, −1), Laub neutral,
+@pytest.mark.parametrize("art,stufe", [("birke", 1), ("birke", 2), ("kiefer", 1), ("kiefer", 2)])
+def test_volumen_mittel_fern_kodierung(art, stufe):
+    """Mittel- und Fernstufe: geschlossenes Kronenvolumen statt Karten, UV2 (−1, −1), Laub neutral,
     COLOR_0.a konstant, UV.y = Kronenhöhe, Budget und exakte Maße."""
-    netz, info, p, aeste, _ = gebaut("birke", KLEIN, 2)
+    netz, info, p, aeste, _ = gebaut(art, KLEIN, stufe)
     d = netz.zusammen()
-    assert netz.dreiecke() <= 104
+    assert KLEIN["budget"][stufe] * 0.6 <= netz.dreiecke() <= KLEIN["budget"][stufe]
     assert not (d["art"] == 1).any()                     # keine Karten
     vol = d["art"] == 3
     assert vol.sum() >= 20
@@ -270,8 +272,8 @@ def test_volumen_textur_ecken():
 
 
 def test_birke_lieferung_fernstufe_gespiegelt(tmp_path, monkeypatch):
-    """Lieferung der Birke: Fernstufe mit Sampler MIRRORED_REPEAT (Laubecke), Nah/Mittel CLAMP; Mittelstufe mit
-    Vorhangkarten ohne Asthölzer, Budgets je Stufe und Zustand."""
+    """Lieferung der Birke: Mittel- und Fernstufe als Volumen mit Sampler MIRRORED_REPEAT (Laubecke), Nah CLAMP;
+    Budgets je Stufe und Zustand."""
     echt = bb.blattmaske
     monkeypatch.setattr(bb, "blattmaske", lambda art, n=1024, stufe=0, **k: echt(art, 64, stufe=stufe, ss=1,
                                                                                   haengend=k.get("haengend", False)))
@@ -279,7 +281,17 @@ def test_birke_lieferung_fernstufe_gespiegelt(tmp_path, monkeypatch):
     for datei, e in ue["dateien"].items():
         j = glb_json(tmp_path / datei)
         wrap = j["samplers"][0]["wrapS"]
-        assert wrap == (33648 if e["stufe"] == 2 else 33071)
+        assert wrap == (33071 if e["stufe"] == 0 else 33648)
+        assert (e["karten"] > 0) == (e["stufe"] == 0)
         assert e["intakt"] <= e["budget"] and e["zerstoert"] <= e["budget"]
         assert [n["name"] for n in j["nodes"]] == ["birke", "birke_zerstoert"]
-    assert ue["dateien"]["modell_lod1.glb"]["karten"] >= 100
+
+
+def test_mittelvolumen_birke_zipfelt():
+    """Hängeform in der Mittelstufe: der Saum des Volumens ist abwechselnd tief (Zipfel) und hoch (Kerbe)."""
+    netz, info, p, aeste, _ = gebaut("birke", KLEIN, 1)
+    d = netz.zusammen()
+    vol = d["art"] == 3
+    y = d["P"][vol, 1]
+    assert y.min() < p["kronenansatz"] * p["hoehe"]                # Lappen hängen unter den Kronenansatz
+    assert y.min() > 0.15 * p["hoehe"]
