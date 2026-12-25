@@ -437,3 +437,18 @@ def nur_unterbaum(j: dict, i: int) -> dict:
     # Wurzeln entfernen, die nicht zur Kette gehören; in der Kette nur fremde Kinder
     knoten_entfernen(j, {k for k in weg if k not in e or e[k] in behalten or k not in erreichbar})
     return j
+
+
+def ohne_ausgeblendete(j: dict) -> dict | None:
+    """Kopie des JSON ohne die per KHR_node_visibility ausgeblendeten Knoten (samt Unterbäumen) – das Modell im
+    Standardzustand, z. B. für Vorschaubilder mit Blender, dessen glTF-Import die Erweiterung nicht kennt (sonst lägen
+    Wracks und Grundzustand übereinander). None, wenn nichts ausgeblendet ist oder danach kein Netz übrig bliebe.
+    Den Binärteil unverändert dazu schreiben (ungenutzte Daten stören nicht)."""
+    weg = {i for i, n in enumerate(j.get("nodes", [])) if ausgeblendet(n)}
+    if not weg:
+        return None
+    j = copy.deepcopy(j)
+    knoten_entfernen(j, weg)
+    if not any("mesh" in n for n in j.get("nodes", [])):
+        return None
+    return j

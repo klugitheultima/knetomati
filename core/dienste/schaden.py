@@ -7,6 +7,9 @@ Format (verbindlich): planung/technik/schadenszustaende_format.md. Kurz:
 * Geschwister ``<name>_<zustand>`` (ausgeblendet über KHR_node_visibility, ``extras.zustand``),
 * ``<name>_zerstoert`` bleibt als kompatibler Endzustand (``extras.zerstoert = true`` und ``extras.zustand``),
 * Bruchstücke ``<name>_zerbrochen/Bruch_01 …`` mit ``extras.bruchstueck`` und ``extras.masse_anteil`` (Summe 1).
+* Modellspezifische Zustandsnamen sind erlaubt (z. B. aus / aktiv / beschaedigt / zerstoert, Standard „aus“): Der
+  Grundzustand kommt aus ``zustaende.json`` (``grundzustand``/``standard``/``default``) bzw. vom sichtbaren
+  Basisknoten; mehrere Gruppen ``<basis>`` + ``<basis>_<zustand>`` bilden zusammen einen Zustand.
 Detailstufen: ``modell.glb`` = lod0, ``modell_lod1.glb`` = lod1, ``modell_lod2.glb`` = lod2 – gleich aufgebaut.
 """
 from __future__ import annotations
@@ -47,65 +50,233 @@ def _extras(n: dict) -> dict:
     return e if isinstance(e, dict) else {}
 
 
-def _zustand_aus_name(basis: str, name: str) -> str | None:
+def _zustand_aus_name(basis: str, name: str, erlaubt=None) -> str | None:
     if not name.startswith(basis + "_"):
         return None
     rest = name[len(basis) + 1:]
-    return rest if rest in ZUSTAENDE or rest == "zerstoert" else None
+    return rest if rest in (erlaubt if erlaubt is not None else set(ZUSTAENDE) | {"zerstoert"}) else None
 
 
-def struktur(j: dict) -> dict | None:
-    """Zustände aus dem GLB-JSON: {basis: {name, pfad, index}, zustaende: [{name, knoten, index, sichtbar,
-    zerstoert, bruchstuecke: [{knoten, index, masse_anteil}]}]} oder None, wenn das Modell keine Schadenszustände hat.
-    Gefunden wird der Basisknoten über ``extras.zustand = "intakt"``, sonst über Geschwister ``<name>_<zustand>``
-    bzw. ``<name>_zerstoert``."""
+_GRUND_SCHLUESSEL = ("grundzustand", "standard", "default")
+
+
+def _grund_aus(d) -> str | None:
+    """Grundzustand aus einem Wörterbuch (zustaende.json bzw. extras): grundzustand | standard | default, auch unter
+    ``zusatz`` oder ``knetomati``; sonst ein Eintrag der Zustandsliste mit ``standard``/``default`` = true."""
+    if not isinstance(d, dict):
+        return None
+    for quelle in (d, d.get("zusatz"), d.get("knetomati")):
+        if isinstance(quelle, dict):
+            for k in _GRUND_SCHLUESSEL:
+                if isinstance(quelle.get(k), str) and quelle[k].strip():
+                    return quelle[k].strip()
+            for z in quelle.get("zustaende") or []:
+                if isinstance(z, dict) and isinstance(z.get("name"), str) and any(z.get(k) is True for k in _GRUND_SCHLUESSEL):
+                    return z["name"]
+    return None
+
+
+def _extras_quellen(j: dict) -> list[dict]:
+    qs = [_extras(j.get("asset") or {})]
+    for s in j.get("scenes") or []:
+        qs.append(_extras(s))
+    return [q for q in qs if q]
+
+
+def _erklaerte_namen(j: dict, daten: dict | None) -> set[str]:
+    """Zustandsnamen, die das Modell selbst erklärt: Einträge in zustaende.json und ``extras.zustaende`` (Szene/Asset,
+    auch unter ``extras.knetomati``)."""
+    out = set()
+    listen = [(daten or {}).get("zustaende")] if isinstance(daten, dict) else []
+    for q in _extras_quellen(j):
+        listen += [q.get("zustaende"), (q.get("knetomati") or {}).get("zustaende") if isinstance(q.get("knetomati"), dict) else None]
+    for liste in listen:
+        for z in liste or []:
+            name = z.get("name") if isinstance(z, dict) else z
+            if isinstance(name, str) and name.strip():
+                out.add(name.strip())
+    return out
+
+
+def grundzustand(j: dict, daten: dict | None = None) -> str:
+    """Name des Grundzustands (Standard, sichtbar ohne Umschalten): aus ``zustaende.json`` (grundzustand/standard/
+    default), sonst „intakt“, wenn ein Knoten ``extras.zustand = "intakt"`` trägt, sonst aus den Szenen-extras, sonst
+    ``extras.zustand`` des sichtbaren Basisknotens (ein Knoten mit ausgeblendeten Geschwistern ``<name>_<x>``),
+    sonst „intakt“."""
+    g = _grund_aus(daten)
+    if g:
+        return g
+    nodes = j.get("nodes", [])
+    if any(_extras(n).get("zustand") == "intakt" for n in nodes):
+        return "intakt"
+    for q in _extras_quellen(j):
+        g = _grund_aus(q)
+        if g:
+            return g
+    e = gb.eltern(j)
+    wurzeln = gb.wurzeln(j)
+    for i, n in enumerate(nodes):
+        z, name = _extras(n).get("zustand"), n.get("name") or ""
+        if not isinstance(z, str) or not name or gb.ausgeblendet(n):
+            continue
+        geschw = nodes[e[i]].get("children", []) if i in e else wurzeln
+        for k in geschw:
+            nk = nodes[k]
+            if k != i and (nk.get("name") or "").startswith(name + "_") and gb.ausgeblendet(nk) \
+                    and _extras(nk).get("zustand") != z:
+                return z
+    return "intakt"
+
+
+def struktur(j: dict, daten: dict | None = None) -> dict | None:
+    """Zustände aus dem GLB-JSON: {basis: {name, pfad, index}, grundzustand, zustaende: [{name, knoten, index, sichtbar,
+    zerstoert, bruchstuecke: [{knoten, index, masse_anteil}], knoten_alle, indizes}], gruppen: [{basis, pfad,
+    zustaende: {name: index}, knoten: [(name, index)]}]} oder None, wenn das Modell keine Schadenszustände hat.
+
+    Der erste Eintrag ist der Grundzustand (``grundzustand``; Standard „intakt“, modellspezifisch z. B. „aus“ – aus
+    ``daten`` = zustaende.json bzw. vom sichtbaren Basisknoten). Eine **Gruppe** ist ein Basisknoten ``<name>`` mit
+    Geschwistern ``<name>_<zustand>``; ein Modell kann mehrere Gruppen haben (z. B. ``Body`` und ``Mast_zerstoert``),
+    auch verschachtelt. Ein Zustand fasst die Knoten aller Gruppen zusammen (``knoten_alle``); ``knoten`` ist der aus
+    der Hauptgruppe (Basis mit ``extras.zustand`` = Grundzustand), sonst der erste. Gültige Zustandsnamen: die Liste
+    ``ZUSTAENDE``, „zerstoert“ und alle Namen, die das Modell erklärt (zustaende.json, ``extras.zustaende``)."""
     nodes = j.get("nodes", [])
     e = gb.eltern(j)
     ps = {i: p for p, i in gb.pfade(j).items()}
+    grund = grundzustand(j, daten)
+    erlaubt = (set(ZUSTAENDE) | {"zerstoert"} | _erklaerte_namen(j, daten)) - {grund}
 
     def geschwister(i):
         if i in e:
             return nodes[e[i]].get("children", [])
         return gb.wurzeln(j)
 
-    basis = next((i for i, n in enumerate(nodes) if _extras(n).get("zustand") == "intakt"), None)
-    if basis is None:
-        for i, n in enumerate(nodes):
-            name = n.get("name") or ""
-            if name and any(_zustand_aus_name(name, nodes[k].get("name") or "") for k in geschwister(i) if k != i):
-                basis = i
-                break
-    if basis is None:
-        return None
-    bname = nodes[basis].get("name") or ""
-    zs = [{"name": "intakt", "knoten": ps[basis], "index": basis, "sichtbar": not gb.ausgeblendet(nodes[basis]),
-           "zerstoert": False, "bruchstuecke": [], "extras_zustand": _extras(nodes[basis]).get("zustand")}]
-    for k in geschwister(basis):
-        if k == basis:
-            continue
+    def zustand_von(bname: str, k: int) -> tuple[str | None, bool]:
         n = nodes[k]
         ex = _extras(n)
-        aus_name = _zustand_aus_name(bname, n.get("name") or "")
-        if aus_name is None and ex.get("zustand") not in ZUSTAENDE:
-            continue
+        aus_name = _zustand_aus_name(bname, n.get("name") or "", erlaubt)
         zerstoert = aus_name == "zerstoert" or ex.get("zerstoert") is True
-        name = ex.get("zustand") if ex.get("zustand") in ZUSTAENDE else (aus_name if aus_name in ZUSTAENDE else None)
-        if zerstoert and name is None:
+        name = ex.get("zustand") if ex.get("zustand") in erlaubt else aus_name
+        if zerstoert and (name is None or name == "zerstoert") and ex.get("zustand") not in erlaubt:
             name = "zerstoert"                # alter Endzustand ohne extras.zustand (wird beim Prüfen gemeldet)
-        bruch = []
+        return name, bool(zerstoert)
+
+    # Gruppen: Basisknoten (extras.zustand fehlt oder = Grundzustand) mit Geschwistern <name>_<zustand>
+    gruppen = []
+    for i, n in enumerate(nodes):
+        bname = n.get("name") or ""
+        if not bname or i not in ps or _extras(n).get("zustand") in erlaubt:
+            continue
+        eintraege = []
+        for k in geschwister(i):
+            if k == i or not (nodes[k].get("name") or "").startswith(bname + "_"):
+                continue
+            name, zerst = zustand_von(bname, k)
+            if name is not None:
+                eintraege.append((name, k, zerst))
+        if eintraege or _extras(n).get("zustand") == grund:
+            gruppen.append({"basis": i, "eintraege": eintraege})
+    gruppen = [g for g in gruppen if g["basis"] not in {k for h in gruppen for _n, k, _z in h["eintraege"]}]
+    if not gruppen:
+        return None
+    haupt = next((g for g in gruppen if _extras(nodes[g["basis"]]).get("zustand") == grund), gruppen[0])
+    gruppen.remove(haupt)
+    gruppen.insert(0, haupt)
+    belegt = {k for g in gruppen for _n, k, _z in g["eintraege"]}
+    # Geschwister der Hauptbasis mit gültigem extras.zustand, aber fremdem Namen (Namensfehler wird gemeldet)
+    b0 = haupt["basis"]
+    for k in geschwister(b0):
+        if k != b0 and k not in belegt and _extras(nodes[k]).get("zustand") in erlaubt \
+                and not any(k == g["basis"] for g in gruppen):
+            haupt["eintraege"].append((_extras(nodes[k])["zustand"], k, _extras(nodes[k]).get("zerstoert") is True))
+    haupt["eintraege"].sort(key=lambda t: geschwister(b0).index(t[1]))
+
+    def bruch(k):
+        out = []
         for c in sorted(gb.unterbaum(j, k)[1:]):
             cx = _extras(nodes[c])
             if cx.get("bruchstueck"):
-                bruch.append({"knoten": ps[c], "index": c, "masse_anteil": cx.get("masse_anteil")})
-        zs.append({"name": name, "knoten": ps[k], "index": k, "sichtbar": not gb.ausgeblendet(n),
-                   "zerstoert": bool(zerstoert), "bruchstuecke": bruch, "extras_zustand": ex.get("zustand")})
-    return {"basis": {"name": bname, "pfad": ps[basis], "index": basis}, "zustaende": zs}
+                out.append({"knoten": ps[c], "index": c, "masse_anteil": cx.get("masse_anteil")})
+        return out
+
+    bname0 = nodes[b0].get("name") or ""
+    zs = [{"name": grund, "knoten": ps[b0], "index": b0, "sichtbar": not gb.ausgeblendet(nodes[b0]),
+           "zerstoert": False, "bruchstuecke": [], "extras_zustand": _extras(nodes[b0]).get("zustand"),
+           "knoten_alle": [ps[g["basis"]] for g in gruppen], "indizes": [g["basis"] for g in gruppen]}]
+    nach_name = {}
+    for g in gruppen:
+        for name, k, zerst in g["eintraege"]:
+            z = nach_name.get(name)             # gleicher Name in mehreren Gruppen = ein Zustand
+            if z is None:
+                z = {"name": name, "knoten": ps[k], "index": k, "sichtbar": not gb.ausgeblendet(nodes[k]),
+                     "zerstoert": zerst, "bruchstuecke": [], "extras_zustand": _extras(nodes[k]).get("zustand"),
+                     "knoten_alle": [], "indizes": []}
+                zs.append(z)
+                nach_name[name] = z
+            z["knoten_alle"].append(ps[k])
+            z["indizes"].append(k)
+            z["bruchstuecke"] += bruch(k)
+    aus_gruppen = [{"basis": g["basis"], "pfad": ps[g["basis"]],
+                    "zustaende": {n: k for n, k, _z in reversed(g["eintraege"])},
+                    "knoten": [(n, k) for n, k, _z in g["eintraege"]],
+                    "zerstoert": {k: z for _n, k, z in g["eintraege"]}} for g in gruppen]
+    return {"basis": {"name": bname0, "pfad": ps[b0], "index": b0}, "grundzustand": grund, "zustaende": zs,
+            "gruppen": aus_gruppen}
 
 
-def lesen(glb_pfad) -> dict | None:
-    """Zustände einer GLB-Datei (siehe ``struktur``)."""
+def zustand_knoten(j: dict, s: dict, name: str) -> list[int]:
+    """Knoten, die im Zustand ``name`` sichtbar sind und zu einer Zustandsgruppe gehören (Basis- oder Zustandsknoten
+    samt Unterbaum): je Gruppe ``<basis>_<name>`` statt der Basis, ohne diesen Zustandsknoten die Basis; andere
+    Zustandsknoten aus. Was sonst per KHR_node_visibility ausgeblendet ist, bleibt aus. Immer sichtbare Teile
+    außerhalb der Gruppen (Fundament, Marker …) zählen nicht mit."""
+    relevant = set()
+    for g in s["gruppen"]:
+        for k in [g["basis"]] + [k for _n, k in g["knoten"]]:
+            relevant |= set(gb.unterbaum(j, k))
+    return [i for i in modell_knoten(j, s, name) if i in relevant]
+
+
+def zustand_dreiecke(j: dict, s: dict, name: str) -> int:
+    """Dreiecke eines Zustands wie in ``zustaende.json`` (und im Prüfstand): je Gruppe der gezeigte Knoten
+    (``<basis>_<name>``, sonst die Basis) samt Unterbaum. Für ein Modell mit einer Gruppe ist das genau der
+    Zustandsknoten."""
+    n = 0
+    for g in s["gruppen"]:
+        n += _tri_zahl(j, gb.unterbaum(j, g["zustaende"].get(name, g["basis"])))
+    return n
+
+
+def modell_knoten(j: dict, s: dict, name: str) -> list[int]:
+    """Alle Knoten, die im Zustand ``name`` sichtbar sind – das ganze Modell samt immer sichtbarer Teile."""
+    nodes = j.get("nodes", [])
+    an, aus = set(), set()
+    for g in s["gruppen"]:
+        zeig = g["zustaende"].get(name, g["basis"])
+        an.add(zeig)
+        aus |= ({g["basis"]} | {k for _n, k in g["knoten"]}) - {zeig}
+    out, stapel = [], list(reversed(gb.wurzeln(j)))
+    while stapel:
+        i = stapel.pop()
+        if i in aus or (i not in an and gb.ausgeblendet(nodes[i])):
+            continue
+        out.append(i)
+        stapel += list(reversed(nodes[i].get("children", [])))
+    return out
+
+
+def lesen(glb_pfad, daten: dict | None = None) -> dict | None:
+    """Zustände einer GLB-Datei (siehe ``struktur``). ``daten`` = zustaende.json (für den Grundzustand); fehlt sie,
+    wird ``beilagen/zustaende.json`` neben der Datei gesucht."""
     j, _ = gb.lesen(glb_pfad)
-    return struktur(j)
+    return struktur(j, daten if daten is not None else _beilage_neben(glb_pfad))
+
+
+def _beilage_neben(glb_pfad) -> dict | None:
+    p = Path(glb_pfad).parent / "beilagen" / "zustaende.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
 
 
 def lod_dateien(version_dir) -> dict[str, Path]:
@@ -185,15 +356,16 @@ def _volumen_schwerpunkt(T: np.ndarray) -> tuple[float, np.ndarray]:
 # ---------------------------------------------------------------------------------------------------------------------
 # Vermessen und zustaende.json
 
-def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None) -> dict:
+def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None, vorlage: dict | None = None) -> dict:
     """Inhalt von ``zustaende.json`` aus den GLBs je Detailstufe ({"lod0": pfad, …}). Hülle, Höhe, Kollisionsvorschlag
-    und Bruchstücke kommen aus lod0, die Dreiecke aus jeder Stufe."""
+    und Bruchstücke kommen aus lod0, die Dreiecke aus jeder Stufe – je Zustand alle dann sichtbaren Knoten der
+    Zustandsgruppen (siehe ``zustand_knoten``). ``vorlage`` = bisherige zustaende.json (liefert den Grundzustand)."""
     if "lod0" not in lods:
         raise ValueError("lod0 (modell.glb) fehlt")
     daten = {}
     for lod, pfad in lods.items():
         j, b = gb.lesen(pfad)
-        s = struktur(j)
+        s = struktur(j, vorlage)
         if s is None:
             raise ValueError(f"{Path(pfad).name}: keine Schadenszustände gefunden")
         daten[lod] = (j, b, s)
@@ -202,16 +374,18 @@ def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None) -> dict
     ursprung = w0[s0["basis"]["index"]][:3, 3]
     zs = []
     for z in s0["zustaende"]:
-        knoten = gb.unterbaum(j0, z["index"])
+        knoten = zustand_knoten(j0, s0, z["name"])
         T = _dreiecke(j0, b0, knoten, w0)
         lo, hi = _huelle(T)
         e = {"name": z["name"], "knoten": z["knoten"]}
+        if len(z["knoten_alle"]) > 1:
+            e["knoten_alle"] = list(z["knoten_alle"])
         if z["zerstoert"]:
             e["zerstoert"] = True
         e["dreiecke"] = {}
         for lod, (j, _b, s) in daten.items():
             gleich = next((x for x in s["zustaende"] if x["knoten"] == z["knoten"]), None)
-            e["dreiecke"][lod] = _tri_zahl(j, gb.unterbaum(j, gleich["index"])) if gleich else None
+            e["dreiecke"][lod] = zustand_dreiecke(j, s, gleich["name"]) if gleich else None
         e["huelle"] = {"min": _r(lo), "max": _r(hi)}
         e["hoehe_max"] = round(float(hi[1] - lo[1]) if len(T) else 0.0, 4)
         bruch = []
@@ -234,10 +408,14 @@ def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None) -> dict
             e["kollision"] = [_box(lo, hi)] if len(T) else []
         e["bruchstuecke"] = bruch
         zs.append(e)
+    grund = s0["grundzustand"]
     ue = uebergaenge if uebergaenge is not None else [
-        {"von": "intakt", "nach": z["name"], "ausloeser": AUSLOESER.get(z["name"], "treffer")}
-        for z in zs if z["name"] in ZUSTAENDE]
-    return {"format": FORMAT, "ursprung": _r(ursprung), "zustaende": zs, "uebergaenge": ue}
+        {"von": grund, "nach": z["name"], "ausloeser": AUSLOESER.get(z["name"], "treffer")}
+        for z in zs[1:] if z["name"] in ZUSTAENDE]
+    out = {"format": FORMAT, "ursprung": _r(ursprung), "zustaende": zs, "uebergaenge": ue}
+    if grund != "intakt":
+        out["grundzustand"] = grund
+    return out
 
 
 def json_schreiben(ziel, daten: dict) -> Path:
@@ -250,7 +428,8 @@ def json_schreiben(ziel, daten: dict) -> Path:
 def beilage_schreiben(version_dir, uebergaenge: list[dict] | None = None) -> Path:
     """``beilagen/zustaende.json`` einer Version aus ihren GLBs schreiben (die Lieferung nimmt ``beilagen/`` mit)."""
     vd = Path(version_dir)
-    return json_schreiben(vd / "beilagen" / "zustaende.json", messen(lod_dateien(vd), uebergaenge))
+    return json_schreiben(vd / "beilagen" / "zustaende.json",
+                          messen(lod_dateien(vd), uebergaenge, _beilage_neben(vd / "modell.glb")))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -317,50 +496,55 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
     geladen = {}
     for lod, pfad in lods.items():
         j, b = gb.lesen(pfad)
-        geladen[lod] = (j, b, struktur(j), gb.welt(j))
+        geladen[lod] = (j, b, struktur(j, daten), gb.welt(j))
     if "lod0" not in geladen or geladen["lod0"][2] is None:
         return {"ok": None, "punkte": [_p("Zustände", None, "keine Schadenszustände im Modell")], "fehler": [],
                 "hinweise": []}
 
-    # 1) Aufbau: Namen, extras, Sichtbarkeit, alter Endzustand
+    # 1) Aufbau: Namen, extras, Sichtbarkeit, alter Endzustand – je Gruppe (Basis + Geschwister <basis>_<zustand>)
     f_aufbau = []
     for lod, (j, _b, s, _w) in geladen.items():
         if s is None:
             f_aufbau.append(f"{lod}: keine Zustände")
             continue
         nodes = j["nodes"]
-        bn = s["basis"]["name"]
-        for z in s["zustaende"]:
-            n = nodes[z["index"]]
-            ex = _extras(n)
-            if z["name"] == "intakt":
-                if ex.get("zustand") != "intakt":
-                    f_aufbau.append(f"{lod}: {z['knoten']} ohne extras.zustand = \"intakt\"")
-                if not z["sichtbar"]:
-                    f_aufbau.append(f"{lod}: intakt ({z['knoten']}) ist ausgeblendet")
-                continue
-            if z["name"] == "zerstoert" or ex.get("zustand") not in ZUSTAENDE:
-                f_aufbau.append(f"{lod}: {z['knoten']} ohne gültiges extras.zustand")
-            if z["sichtbar"]:
-                f_aufbau.append(f"{lod}: {z['knoten']} ist nicht ausgeblendet (KHR_node_visibility)")
-            name = n.get("name") or ""
-            if z["zerstoert"]:
-                if ex.get("zerstoert") is not True:
-                    f_aufbau.append(f"{lod}: {name} ohne extras.zerstoert = true")
-            elif name != f"{bn}_{z['name']}":
-                f_aufbau.append(f"{lod}: Knoten „{name}“ passt nicht zu Zustand „{z['name']}“ (erwartet {bn}_{z['name']})")
-        namen = [z["name"] for z in s["zustaende"]]
-        doppelt = sorted({x for x in namen if namen.count(x) > 1})
-        if doppelt:
-            f_aufbau.append(f"{lod}: Zustand doppelt: {', '.join(doppelt)}")
+        ps = {i: p for p, i in gb.pfade(j).items()}
+        grund = s["grundzustand"]
+        erlaubt = (set(ZUSTAENDE) | {"zerstoert"} | _erklaerte_namen(j, daten)) - {grund}
+        for g in s["gruppen"]:
+            b = g["basis"]
+            if b == s["basis"]["index"] and _extras(nodes[b]).get("zustand") != grund:
+                f_aufbau.append(f"{lod}: {ps[b]} ohne extras.zustand = \"{grund}\"")
+            if gb.ausgeblendet(nodes[b]):
+                f_aufbau.append(f"{lod}: {grund} ({ps[b]}) ist ausgeblendet")
+            bn = nodes[b].get("name") or ""
+            for name, k in g["knoten"]:
+                n = nodes[k]
+                ex = _extras(n)
+                if ex.get("zustand") not in erlaubt:
+                    f_aufbau.append(f"{lod}: {ps[k]} ohne gültiges extras.zustand")
+                if not gb.ausgeblendet(n):
+                    f_aufbau.append(f"{lod}: {ps[k]} ist nicht ausgeblendet (KHR_node_visibility)")
+                kname = n.get("name") or ""
+                if g["zerstoert"].get(k):
+                    if ex.get("zerstoert") is not True:
+                        f_aufbau.append(f"{lod}: {kname} ohne extras.zerstoert = true")
+                elif kname != f"{bn}_{name}":
+                    f_aufbau.append(f"{lod}: Knoten „{kname}“ passt nicht zu Zustand „{name}“ (erwartet {bn}_{name})")
+            namen = [x for x, _k in g["knoten"]]
+            doppelt = sorted({x for x in namen if namen.count(x) > 1})
+            if doppelt:
+                f_aufbau.append(f"{lod}: Zustand doppelt: {', '.join(doppelt)}")
     # LODs gleich aufgebaut
+    def _aufbau(s):
+        return {z["name"]: (sorted(z["knoten_alle"]), sorted(f["knoten"] for f in z["bruchstuecke"]))
+                for z in s["zustaende"]}
     s0 = geladen["lod0"][2]
-    struktur0 = {z["knoten"]: [f["knoten"] for f in z["bruchstuecke"]] for z in s0["zustaende"]}
+    struktur0 = _aufbau(s0)
     for lod, (_j, _b, s, _w) in geladen.items():
         if lod == "lod0" or s is None:
             continue
-        sl = {z["knoten"]: [f["knoten"] for f in z["bruchstuecke"]] for z in s["zustaende"]}
-        if sl != struktur0:
+        if _aufbau(s) != struktur0:
             f_aufbau.append(f"{lod}: Zustandsknoten/Bruchstücke anders als in lod0")
     # zustaende.json
     if daten is None:
@@ -382,16 +566,22 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
         if s is None:
             continue
         e = gb.eltern(j)
-        b = s["basis"]["index"]
-        Mb = gb.lokal(j["nodes"][b])
+        ps = {i: p for p, i in gb.pfade(j).items()}
         lage = {}
+        for g in s["gruppen"]:
+            b = g["basis"]
+            Mb = gb.lokal(j["nodes"][b])
+            lage[ps[b]] = w[b][:3, 3]
+            haupt = b == s["basis"]["index"]
+            for _name, i in g["knoten"]:
+                if e.get(i) != e.get(b):
+                    f_urs.append(f"{lod}: {ps[i]} hängt nicht neben dem Basisknoten")
+                # weitere Gruppen (bewegte Teile, Masten …) dürfen eine eigene Lage haben, z. B. ein abgestürzter
+                # Balken mit anderem Drehpunkt; der Ursprung des Modells ist der der Hauptgruppe
+                elif haupt and not np.allclose(gb.lokal(j["nodes"][i]), Mb, atol=TOL_URSPRUNG):
+                    f_urs.append(f"{lod}: {ps[i]} hat einen anderen Ursprung als {s['grundzustand']}")
+                lage[ps[i]] = w[i][:3, 3]
         for z in s["zustaende"]:
-            i = z["index"]
-            if e.get(i) != e.get(b):
-                f_urs.append(f"{lod}: {z['knoten']} hängt nicht neben dem Basisknoten")
-            elif not np.allclose(gb.lokal(j["nodes"][i]), Mb, atol=TOL_URSPRUNG):
-                f_urs.append(f"{lod}: {z['knoten']} hat einen anderen Ursprung als intakt")
-            lage[z["knoten"]] = w[i][:3, 3]
             for f in z["bruchstuecke"]:
                 lage[f["knoten"]] = w[f["index"]]
         if lage0 is None:
@@ -411,7 +601,7 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
         grenze = (budget or {}).get(lod)
         teile = []
         for z in s["zustaende"]:
-            n = _tri_zahl(j, gb.unterbaum(j, z["index"]))
+            n = zustand_dreiecke(j, s, z["name"])
             teile.append(f"{z['name']} {n}")
             if grenze and n > int(grenze):
                 f_bud.append(f"{lod} {z['name']}: {n} > {grenze}")
@@ -428,14 +618,18 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
         if s is None:
             continue
         intakt_lo = intakt_hi = None
+        grund = s["grundzustand"]
         for z in s["zustaende"]:
-            T = _dreiecke(j, b, gb.unterbaum(j, z["index"]), w)
+            T = _dreiecke(j, b, zustand_knoten(j, s, z["name"]), w)
             if not len(T):
                 f_boden.append(f"{lod} {z['name']}: keine Geometrie")
                 continue
             lo, hi = _huelle(T)
-            if z["name"] == "intakt":
-                intakt_lo, intakt_hi = lo, hi
+            # Größe: das ganze sichtbare Modell samt immer sichtbarer Teile (Fundament, Platte …); besteht das Modell
+            # nur aus Basis und Zustandsknoten, ist das genau der Zustandsknoten
+            m_lo, m_hi = _huelle(_dreiecke(j, b, modell_knoten(j, s, z["name"]), w))
+            if z["name"] == grund:
+                intakt_lo, intakt_hi = m_lo, m_hi
             if abs(lo[1]) > TOL_BODEN:
                 f_boden.append(f"{lod} {z['name']}: Unterkante {lo[1]:+.3f} m")
             if z["bruchstuecke"]:
@@ -452,14 +646,14 @@ def pruefen(lods: dict[str, Path], daten: dict | None = None, budget: dict | Non
                     for y in range(x + 1, len(Ts)):
                         if len(Ts[x][1]) and len(Ts[y][1]) and durchdringung(Ts[x][1], Ts[y][1]):
                             f_bruch.append(f"{lod}: {Ts[x][0]} durchdringt {Ts[y][0]}")
-            if lod == "lod0" and intakt_lo is not None and z["name"] != "intakt":
+            if lod == "lod0" and intakt_lo is not None and z["name"] != grund:
                 g_i = intakt_hi - intakt_lo
-                g_z = hi - lo
+                g_z = m_hi - m_lo
                 was = []
                 if g_z[0] > g_i[0] + TOL_WACHSEN or g_z[2] > g_i[2] + TOL_WACHSEN:
-                    was.append(f"Grundfläche {g_z[0]:.2f} × {g_z[2]:.2f} m (intakt {g_i[0]:.2f} × {g_i[2]:.2f})")
+                    was.append(f"Grundfläche {g_z[0]:.2f} × {g_z[2]:.2f} m ({grund} {g_i[0]:.2f} × {g_i[2]:.2f})")
                 if g_z[1] > g_i[1] + TOL_WACHSEN:
-                    was.append(f"Höhe {g_z[1]:.2f} m (intakt {g_i[1]:.2f})")
+                    was.append(f"Höhe {g_z[1]:.2f} m ({grund} {g_i[1]:.2f})")
                 if was:
                     h_wachs.append(f"{z['name']}: " + ", ".join(was))
     punkte.append(_p("Zustände: Boden", not f_boden, "; ".join(f_boden) if f_boden else "Unterkante ≈ 0 in allen Zuständen"))
@@ -497,9 +691,10 @@ def _json_vergleichen(daten: dict, geladen: dict) -> list[str]:
             if z is None:
                 f.append(f"{lod}: Zustand „{name}“ aus zustaende.json fehlt im GLB")
                 continue
-            if e.get("knoten") != z["knoten"]:
+            passt = set(z["knoten_alle"]) | {z["knoten"]} | {k.rsplit("/", 1)[-1] for k in z["knoten_alle"]}
+            if e.get("knoten") not in passt:
                 f.append(f"{name}: knoten {e.get('knoten')} ≠ {z['knoten']}")
-            n = _tri_zahl(j, gb.unterbaum(j, z["index"]))
+            n = zustand_dreiecke(j, s, name)
             soll = (e.get("dreiecke") or {}).get(lod)
             if soll is not None and int(soll) != n:
                 f.append(f"{lod} {name}: dreiecke {soll} in zustaende.json, im GLB {n}")
@@ -513,7 +708,8 @@ def _json_vergleichen(daten: dict, geladen: dict) -> list[str]:
                     if ext.get(b["knoten"]) is not None and b.get("masse_anteil") is not None \
                             and abs(float(ext[b["knoten"]]) - float(b["masse_anteil"])) > 1e-3:
                         f.append(f"{b['knoten']}: masse_anteil in zustaende.json ≠ extras")
-            if bool(e.get("zerstoert")) != bool(z["zerstoert"]):
+            soll_z = e["zerstoert"] if "zerstoert" in e else name == "zerstoert"   # „zerstoert“ ist Endzustand
+            if bool(soll_z) != bool(z["zerstoert"]):
                 f.append(f"{name}: zerstoert-Kennung in zustaende.json passt nicht")
     for z in daten.get("zustaende", []):
         for k in z.get("kollision") or []:
@@ -579,28 +775,35 @@ def chips(glb_pfad) -> list[dict]:
       bruchstuecke: ["Body_zerbrochen/Bruch_01", …], abspielen: None, abweichung: 0.0, tip: "…"}]
 
     Anzeigen heißt: Knoten in ``zeigen`` sichtbar, Knoten in ``verbergen`` unsichtbar (Pfade wie freilauf._pfade).
-    „Ruhe“ (intakt) = Basisknoten sichtbar, alle Zustandsknoten unsichtbar."""
+    „Ruhe“ (Grundzustand, z. B. intakt oder aus) = Basisknoten sichtbar, alle Zustandsknoten unsichtbar. Bei mehreren
+    Gruppen steht in ``zeigen`` je Gruppe der Zustandsknoten bzw. – ohne ihn – die Basis."""
     try:
         s = lesen(glb_pfad)
     except (OSError, ValueError):
         return []
     if not s:
         return []
-    alle = [z["knoten"] for z in s["zustaende"]]
-    out = []
+    ps = {g["basis"]: g["pfad"] for g in s["gruppen"]}
     for z in s["zustaende"]:
-        if z["name"] == "intakt":
-            continue
-        name = z["name"] if z["name"] in TEXTE else "zerstoert"
-        text = TEXTE.get(name, "Zerstört")
+        for k, p in zip(z["indizes"], z["knoten_alle"]):
+            ps[k] = p
+    out = []
+    for z in s["zustaende"][1:]:
+        name = z["name"] or "zerstoert"
+        text = TEXTE.get(name) or ("Zerstört" if name == "zerstoert" else name.replace("_", " ").capitalize())
+        zeigen, verbergen = [], []
+        for g in s["gruppen"]:
+            zeig = g["zustaende"].get(name, g["basis"])
+            for k in [g["basis"]] + [k for _n, k in g["knoten"]]:
+                (zeigen if k == zeig else verbergen).append(ps[k])
         tip = f"Schadenszustand „{text}“: Knoten {z['knoten']}"
         if z["zerstoert"]:
             tip += " (alte Zerstört-Fassung)"
         if z["bruchstuecke"]:
             tip += f", {len(z['bruchstuecke'])} Bruchstücke"
         out.append({"id": f"schaden:{name}", "name": text, "art": "schaden", "zustand": name, "knoten": z["knoten"],
-                    "basis": s["basis"]["pfad"], "zeigen": [z["knoten"]],
-                    "verbergen": [k for k in alle if k != z["knoten"]], "zerstoert": z["zerstoert"],
+                    "basis": s["basis"]["pfad"], "zeigen": zeigen,
+                    "verbergen": verbergen, "zerstoert": z["zerstoert"],
                     "bruchstuecke": [f["knoten"] for f in z["bruchstuecke"]], "abspielen": None,
                     "abweichung": 0.0, "tip": tip + "."})
     return out
@@ -623,7 +826,7 @@ def _vorschau(glb: Path, struktur_: dict, ordner: Path, oben: str) -> list[Path]
     with tempfile.TemporaryDirectory(prefix="schaden_vorschau_") as tmp:
         for z in struktur_["zustaende"]:
             kopie = zustand_glb(glb, z["knoten"], Path(tmp) / f"{z['name']}.glb")
-            if z["name"] == "intakt":
+            if z is struktur_["zustaende"][0]:
                 erg = blender.ausfuehren("vorschau.py", kopie, ordner / "ansicht", "30,150", 768, oben)
             else:
                 erg = blender.ausfuehren("vorschau.py", kopie, ordner / f"zustand_{z['name']}", "30", 768, oben)
@@ -704,6 +907,6 @@ def erzeugen(projekt: str, bereich: str, modell: str, spec: dict, quell_version:
             "pruefung": pr, "blender": erg}
 
 
-__all__ = ["struktur", "lesen", "lod_dateien", "messen", "json_schreiben", "beilage_schreiben", "pruefen",
+__all__ = ["struktur", "grundzustand", "zustand_knoten", "zustand_dreiecke", "modell_knoten", "lesen", "lod_dateien", "messen", "json_schreiben", "beilage_schreiben", "pruefen",
            "version_pruefen", "pruefpunkte", "chips", "zustand_glb", "erzeugen", "hat_zustaende", "durchdringung",
            "ZUSTAENDE", "ALLE"]

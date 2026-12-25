@@ -1,5 +1,6 @@
 """Rendert Vorschaubilder (EEVEE, headless). Aufruf: blender -b --python vorschau.py -- <glb> <ziel_prefix> [winkel,winkel,…]
-Dateien: <ziel_prefix>_<i>.png"""
+Dateien: <ziel_prefix>_<i>.png. Gerendert wird der Standardzustand: Knoten mit KHR_node_visibility visible=false
+(Zustandsknoten) und Kennzeichen-Knoten nach dem Regelsatz des Projekts bleiben weg."""
 import math
 import os
 import sys
@@ -40,15 +41,41 @@ def _kennzeichen_verborgen(objs, glb: str) -> list:
     return [o for o in objs if o in weg]
 
 
+def _nur_sichtbare(glb: str, tmp: str) -> str:
+    """Pfad einer Kopie ohne die per KHR_node_visibility ausgeblendeten Knoten (Zustandsknoten wie Wracks,
+    ``<name>_beschaedigt`` oder ``_aktiv``) – Blenders glTF-Import kennt die Erweiterung nicht und zeigte sonst alle
+    Zustände übereinander. Ohne ausgeblendete Knoten bleibt es bei der Datei selbst."""
+    try:
+        import _glb_bau as gb
+        j, b = gb.lesen(glb)
+        k = gb.ohne_ausgeblendete(j)
+    except Exception:  # noqa: BLE001 – im Zweifel die Datei wie bisher
+        return glb
+    if k is None:
+        return glb
+    return str(gb.schreiben(os.path.join(tmp, "sichtbar.glb"), k, b))
+
+
 def main():
+    import shutil
+    import tempfile
+    a = g.argumente()
+    tmp = tempfile.mkdtemp(prefix="vorschau_")
+    try:
+        _rendern(a, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _rendern(a, tmp):
     import bpy
     import mathutils
-    a = g.argumente()
     glb, prefix = a[0], a[1]
     winkel = [float(w) for w in a[2].split(",")] if len(a) > 2 and a[2] else [30, 150]
     px = int(a[3]) if len(a) > 3 else 768
     oben = a[4] if len(a) > 4 else "+Y"
-    objs = g.szene_leeren_und_laden(glb, oben)
+    # Nur der Standardzustand: ausgeblendete Knoten (KHR_node_visibility visible=false) kommen nicht ins Bild
+    objs = g.szene_leeren_und_laden(_nur_sichtbare(glb, tmp), oben)
     # Reine Kollisionsknoten einer Baugruppe (Godot-Suffix -colonly/-convcolonly) nicht rendern
     kollision = [o for o in objs if o.name.lower().split(".")[0].endswith(("-colonly", "-convcolonly", "_colonly", "_convcolonly"))]
     for o in kollision:
