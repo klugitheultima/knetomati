@@ -487,6 +487,7 @@ def test_entscheiden_zeigt_wartende_und_oeffnet_3d(fenster, ws):
     assert fenster.aktuelle_ansicht() == "ansicht" and fenster.kontext.modell == m and fenster.kontext.version == n
     versionen.manifest_aendern(vd, status="abgenommen")
     fenster.kontext.aktualisieren()
+    fenster.zeige("abnahme")                               # AB1: versteckt baut „Entscheiden“ erst beim Zeigen neu
     assert e.leer.isVisibleTo(e) and not e._kacheln and not e.b_alle.isVisibleTo(e)   # jetzt unter „Schon entschieden“
     assert e.fortschritt_text.text() == "1 von 1 entschieden" and "1 von 1" in e.leer.text.text()
 
@@ -1008,6 +1009,7 @@ def test_3d_nachbessern_ki_und_verwerfen_mit_uebersicht(fenster, ws, monkeypatch
     assert versionen.manifest_lesen(vd)["status"] == "zurueck" and versionen.manifest_lesen(vd)["anmerkung"] == "Griff dünner"
     a = auftraege.liste(pid)
     assert len(a) == 1 and a[0]["status"] == "eingang" and "Griff dünner" in a[0]["beschreibung"]
+    fenster.zeige("abnahme")                               # AB1: versteckt baut „Entscheiden“ erst beim Zeigen neu
     assert e.leer.isVisibleTo(e) and not e._kacheln        # zurückgegeben = entschieden, liegt unter „Schon entschieden“
     assert e.fortschritt_text.text() == "1 von 1 entschieden"
     m2, n2, vd2 = _zweites_modell(ws, pid, b)

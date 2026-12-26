@@ -9,6 +9,7 @@ Abnehmen geht nur hier in der Oberfläche (nie per KI/MCP).
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
@@ -543,8 +544,66 @@ def runde_urteil(k, urteil: str) -> None:
     kern.rufe("runden.urteil", k.projekt, urteil, k.bereich, k.modell, k.version, a["id"] if a else None, titel)
 
 
-def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "") -> bool:
-    """„Passt so“: fragt bei offenen Wünschen nach, setzt abgenommen und stellt bereit."""
+@contextmanager
+def knopf_arbeitet(knopf_, text: str = "⏳  wird abgenommen …"):
+    """AB1: Sofortige Rückmeldung nach dem Klick. Liefert ``an()``: ruft man es (nach einer evtl. Rückfrage), zeigt der
+    Knopf ``text``, ist gesperrt, die Maus zeigt „beschäftigt“ – und alles wird sofort gezeichnet. Am Ende des
+    ``with``-Blocks ist der Knopf wie vorher."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    zustand = {}
+
+    def an():
+        if zustand or knopf_ is None:
+            return
+        titel = getattr(knopf_, "titel", None)
+        unter = getattr(knopf_, "untertext", None)
+        zustand.update(titel=titel.text() if titel is not None else knopf_.text(),
+                       unter=unter.text() if unter is not None else None, aktiv=knopf_.isEnabled())
+        if hasattr(knopf_, "setze_text"):
+            knopf_.setze_text(text, "")
+        else:
+            knopf_.setText(text)
+        knopf_.setEnabled(False)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        knopf_.repaint()                                   # jetzt zeichnen, nicht erst nach der Arbeit
+
+    try:
+        yield an
+    finally:
+        if zustand:
+            QApplication.restoreOverrideCursor()
+            try:
+                if hasattr(knopf_, "setze_text"):
+                    knopf_.setze_text(zustand["titel"], zustand["unter"] or "")
+                else:
+                    knopf_.setText(zustand["titel"])
+                knopf_.setEnabled(zustand["aktiv"])
+            except RuntimeError:                           # Knopf inzwischen gelöscht
+                pass
+
+
+_paket_hg = None
+
+
+def paket_im_hintergrund(projekt: str, modell: str, version) -> None:
+    """AB1: Das ZIP neben der Lieferung (``pakete.nach_bereitstellen``, wirft nie) im Hintergrund bauen – bei großen
+    Modellen dauert die Kompression fast eine Sekunde, die beim Abnehmen sonst die Oberfläche anhält."""
+    global _paket_hg
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        kern.rufe("pakete.nach_bereitstellen", projekt, modell, version)
+        return
+    if _paket_hg is None:
+        from app.hintergrund import Hintergrund
+        _paket_hg = Hintergrund(app)
+    _paket_hg.starte(kern.rufe, "pakete.nach_bereitstellen", projekt, modell, version)
+
+
+def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "", arbeitet=None) -> bool:
+    """„Passt so“: fragt bei offenen Wünschen nach, setzt abgenommen und stellt bereit.
+    ``arbeitet()`` (z. B. aus ``knopf_arbeitet``) wird nach der Rückfrage aufgerufen, bevor die Arbeit beginnt."""
     vd = k.version_dir()
     if vd is None:
         return False
@@ -552,21 +611,24 @@ def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "") -> bool:
         wort = "1 offenen Wunsch" if wuensche == 1 else f"{wuensche} offene Wünsche"
         if not bestaetigen("Noch offene Wünsche", f"Du hast noch {wort}. Trotzdem abnehmen?", "Trotzdem abnehmen", "Nein, zurück"):
             return False
+    if arbeitet is not None:
+        arbeitet()
     vorher = kern.wert("versionen.manifest_lesen", vd, standard={}).get("status", "abnahme")
     notiz = notiz.strip()
     ok, w = kern.rufe("versionen.manifest_aendern", vd, status="abgenommen", **({"anmerkung": notiz} if notiz else {}))
     if not ok:
         meld("Konnte nicht abnehmen: " + str(w), False)
         return False
-    ok, p = kern.rufe("lieferung.bereitstellen", k.projekt, k.bereich, k.modell, k.version)
+    ok, p = kern.rufe("lieferung.bereitstellen", k.projekt, k.bereich, k.modell, k.version, paket=False)
     if not ok:
         kern.rufe("versionen.manifest_aendern", vd, status=vorher)
         meld(f"Abnehmen hat nicht geklappt: {p}", False)
         return False
+    paket_im_hintergrund(k.projekt, k.modell, k.version)
     protokoll.log(f"Abgenommen {k.projekt}/{k.modell} v{k.version}")
     runde_urteil(k, "abgenommen")
     k.aktualisieren()
-    meld(f"Abgenommen. Das Paket liegt in „{p.name}“.", True)
+    meld(f"Abgenommen ✓ – das Paket liegt bereit in „{p.name}“.", True)
     return True
 
 

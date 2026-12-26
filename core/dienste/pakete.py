@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import shutil
+import threading
 import tomllib
 import zipfile
 from pathlib import Path
@@ -268,19 +269,34 @@ def _lieferung_in_zip(zf: zipfile.ZipFile, projekt: str, modell: str, version: i
     return besch
 
 
+_SPERREN: dict[str, threading.Lock] = {}
+_SPERREN_SCHUTZ = threading.Lock()
+_IN_ARBEIT: set[str] = set()               # AB1: ``.tmp``-Dateien, die gerade (z. B. im Hintergrund) geschrieben werden
+
+
+def _sperre(ziel: Path) -> threading.Lock:
+    """Eine Sperre je ZIP-Datei: das Bereitstellen baut das ZIP im Hintergrund (AB1); ein gleichzeitiger Export oder
+    ein Löschen derselben Datei wartet, statt in dieselbe ``.tmp`` zu schreiben."""
+    with _SPERREN_SCHUTZ:
+        return _SPERREN.setdefault(str(ziel), threading.Lock())
+
+
 def _zip_schreiben(ziel: Path, fuellen) -> Path:
     """Atomar: erst ``.tmp``, dann ersetzen. ``fuellen(zf)`` legt die Einträge an."""
     ziel = Path(ziel)
     ziel.parent.mkdir(parents=True, exist_ok=True)
     tmp = ziel.with_name(ziel.name + ".tmp")
-    try:
-        # compresslevel gilt für Einträge, die per zf.open(info, "w") geschrieben werden
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            fuellen(zf)
-        tmp.replace(ziel)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    with _sperre(ziel):
+        _IN_ARBEIT.add(str(tmp))
+        try:
+            # compresslevel gilt für Einträge, die per zf.open(info, "w") geschrieben werden
+            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                fuellen(zf)
+            tmp.replace(ziel)
+        finally:
+            _IN_ARBEIT.discard(str(tmp))
+            if tmp.exists():
+                tmp.unlink()
     return ziel
 
 
@@ -314,9 +330,10 @@ def entfernen(projekt: str, modell: str, version: int) -> bool:
         z = zip_pfad(projekt, modell, version)
     except FileNotFoundError:
         return False
-    if z.is_file():
-        z.unlink()
-        return True
+    with _sperre(z):
+        if z.is_file():
+            z.unlink()
+            return True
     return False
 
 
@@ -326,6 +343,8 @@ def aufraeumen(projekt: str) -> list[str]:
     weg = []
     if w.is_dir():
         for p in sorted(w.iterdir()):
+            if str(p) in _IN_ARBEIT:               # AB1: wird gerade geschrieben (Hintergrund) – nicht wegräumen
+                continue
             if p.is_file() and (p.name.endswith(".zip.tmp") or (p.suffix == ".zip" and not (w / p.stem).is_dir())):
                 p.unlink()
                 weg.append(p.name)

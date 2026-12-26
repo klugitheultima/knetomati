@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QScroll
 
 from app import kern
 from app.theme import FARBEN, STATUS_FARBEN
-from app.ui import entscheidung
+from app.ui import entscheidung, faul
 from app.ui.bausteine import h2, h3, knopf, label
 from app.ui.deko import CYAN, MAGENTA, ORANGE, Flaeche, FlowLayout, alpha, organisch, sechseck
 from app.ui.entscheidung import ENTSCHIEDEN, WARTET, fortschritt, versionen_uebersicht, wartende_versionen  # noqa: F401  (Name bleibt hier importierbar)
@@ -944,7 +944,7 @@ class AbnahmeAnsicht(QWidget):
         mitte.addWidget(self.vorschau_scroll, 0)
         self._kacheln: list = []
         self._fertig_kacheln: list = []
-        kontext.daten_geaendert.connect(self.neu)
+        kontext.daten_geaendert.connect(self.daten_neu)
         kontext.projekt_geaendert.connect(self._projekt_neu)
         self.neu()
 
@@ -961,10 +961,23 @@ class AbnahmeAnsicht(QWidget):
     # ---------- Aufbau ----------
     def _projekt_neu(self, _=None):
         self._gewaehlt = None
+        self.daten_neu()
+
+    def daten_neu(self, *_):
+        """AB1: „Daten geändert“ – versteckt (z. B. nach „Passt so“ in der 3D-Ansicht) nur vormerken und beim Zeigen
+        neu bauen. Vorher baute die unsichtbare Seite nach jeder Entscheidung alle Kacheln samt Prüflisten neu
+        (bei ~120 wartenden Modellen mehrere Sekunden, in denen die Oberfläche stand)."""
+        if faul.aufschieben(self):
+            return
         self.neu()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        faul.nachholen(self, self.neu)
 
     def neu(self, *_):
         """Baut die Kacheln neu auf (nur bei geänderten Daten, nicht bei Klicks: so springt nichts)."""
+        self._faul_veraltet = False
         k = self.kontext
         for lay in (self.warte_l, self.fertig_l):
             leeren(lay)
@@ -1250,10 +1263,13 @@ class AbnahmeAnsicht(QWidget):
             return
         folge = self._folge(v)
         offen = len(entscheidung.offene_anmerkungen(self._modell_pfad(v)))
-        if entscheidung.abnehmen(z, self._bestaetigen, self._meld, offen):
+        knopf_ = getattr(self.vorschau, "b_nehmen", None)
+        with entscheidung.knopf_arbeitet(knopf_) as an:           # AB1: sofort „⏳ wird abgenommen …“
+            ok = entscheidung.abnehmen(z, self._bestaetigen, self._meld, offen, arbeitet=an)
+        if ok:
             from app.ui.ansicht_3d import _feiern
-            _feiern(self, getattr(self.vorschau, "b_nehmen", None))
             self._nach_entscheidung(v, "Abgenommen", folge)
+            _feiern(self, knopf_)
 
     def _verwerfen(self):
         v, z = self._ziel()

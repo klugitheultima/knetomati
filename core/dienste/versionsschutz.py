@@ -39,7 +39,7 @@ from core.dienste import _datei as d
 MANIFEST = "manifest.json"
 EINGEFROREN = ("abgenommen",)                    # Status, in dem auch Nachträge verweigert werden
 DATEN_DATEIEN = ("teile.json", "materialzuordnung.json")
-DATEN_ORDNER = ("vorschau", "beilagen", "teile", "texturen")
+DATEN_ORDNER = ("vorschau", "beilagen", "teile", "texturen", "erzeuger")   # erzeuger/: Bauplan (WB1, bauplan.py)
 _SCHREIB = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
 
 
@@ -230,14 +230,17 @@ def _vermerken(vd: Path, pfade: list[Path], wer: str) -> None:
 
 # ------------------------------------------------------------------------------------------------- Prüfung
 _SHA_CACHE: dict[tuple, str] = {}
+SHA_CACHE_MAX = 8192            # AB1: großzügig (ein Projekt hat schnell > 800 Datendateien); nur ~150 Byte je Eintrag
 
 
 def _sha(p: Path) -> str:
+    """sha256 einer Datei, zwischengespeichert je (Pfad, Änderungszeit, Größe). Ist der Speicher voll, fliegt
+    der älteste Eintrag – nie alles auf einmal (sonst rechnet jede Prüfliste alle Prüfsummen neu)."""
     st = p.stat()
     k = (str(p), st.st_mtime_ns, st.st_size)
     if k not in _SHA_CACHE:
-        if len(_SHA_CACHE) > 512:
-            _SHA_CACHE.clear()
+        while len(_SHA_CACHE) >= SHA_CACHE_MAX:
+            _SHA_CACHE.pop(next(iter(_SHA_CACHE)))
         _SHA_CACHE[k] = d.sha256_datei(p)
     return _SHA_CACHE[k]
 

@@ -109,8 +109,13 @@ class _GroesseDialog(_Dialog):
         return out
 
 
-def _feiern(seite: QWidget, knopf_: QWidget | None = None):
-    """Erfolgs-Moment beim Abnehmen: Konfetti aus dem Knopf heraus (wenn das Hauptfenster das kann)."""
+ABGENOMMEN_TEXT = "✓ Abgenommen – Paket liegt bereit"
+
+
+def _feiern(seite: QWidget, knopf_: QWidget | None = None, text: str = ABGENOMMEN_TEXT):
+    """Erfolgs-Moment beim Abnehmen: Konfetti aus dem Knopf heraus (wenn das Hauptfenster das kann), mit lesbarem Schild.
+    AB1: Erst NACH der Arbeit aufrufen (dann läuft die Animation flüssig) – das Konfetti liegt als eigenes Fenster
+    über der 3D-Ansicht."""
     f = seite.window()
     if hasattr(f, "feiern"):
         mitte = None
@@ -118,7 +123,7 @@ def _feiern(seite: QWidget, knopf_: QWidget | None = None):
             from PySide6.QtCore import QPointF
             pz = knopf_.mapTo(f.centralWidget(), knopf_.rect().center())
             mitte = QPointF(pz)
-        f.feiern("Abgenommen!", mitte)
+        f.feiern(text, mitte)
 
 
 class _Eingabeansicht(QWidget):
@@ -693,8 +698,11 @@ class Ansicht3DSeite(QWidget):
         m2.addWidget(self.allg_titel)
         self.anmerkung = textfeld(hoehe=96, platzhalter="z. B. Griff zu dick, Klinge matter …")
         self.anmerkung.textChanged.connect(lambda: self._anm_timer.start())
-        self.anmerkung.textChanged.connect(lambda: self.b_allg_hinzu.setEnabled(bool(self.anmerkung.toPlainText().strip())))
+        self.anmerkung.textChanged.connect(self._allg_knopf_aktualisieren)
         m2.addWidget(mit_mikro(self.anmerkung))
+        # Während das Diktat läuft, ist „＋ Wunsch hinzufügen“ schon klickbar: ein Klick stoppt die Aufnahme, überträgt
+        # und übernimmt den Wunsch (wie „＋ Wunsch speichern“ bei einer Stelle) – kein zweiter Klick auf 🎤 nötig.
+        self.anmerkung._diktat_knopf.toggled.connect(lambda _an: self._allg_knopf_aktualisieren())
         m2.addWidget(label("Betrifft (mehrere möglich):", "dim"))
         self.anmerkung_arten = AenderungsChips()
         self.anmerkung_arten.geaendert.connect(lambda _a: self._anm_timer.start())
@@ -702,7 +710,8 @@ class Ansicht3DSeite(QWidget):
         allg_hinzu = wache(self.anmerkung, self._allgemein_hinzufuegen, lambda: self.b_allg_hinzu)
         self.b_allg_hinzu = knopf("＋ Wunsch hinzufügen", "primaer", klick=allg_hinzu,
                                   tip=("Wunsch hinzufügen", "Legt den Text als allgemeinen Wunsch (ganzes Modell) in die Liste oben. "
-                                       "Dort kannst du ihn ändern oder löschen. Kürzel: Strg+Enter."))
+                                       "Dort kannst du ihn ändern oder löschen. Läuft gerade das Diktat (🎤), stoppt ein Klick "
+                                       "die Aufnahme und übernimmt den gesprochenen Wunsch sofort. Kürzel: Strg+Enter."))
         self.b_allg_hinzu.setEnabled(False)
         m2.addWidget(self.b_allg_hinzu)
         self.anmerkung.installEventFilter(self)              # Strg+Enter = „＋ Wunsch hinzufügen“ (siehe eventFilter)
@@ -1849,9 +1858,12 @@ class Ansicht3DSeite(QWidget):
 
     def _abnehmen(self):
         folge = self._folge()
-        if entscheidung.abnehmen(self.kontext, self._bestaetigen, self._meld, self.offene_wuensche(), self.anmerkung.toPlainText()):
-            _feiern(self, self.b_ok)
+        with entscheidung.knopf_arbeitet(self.b_ok) as an:        # AB1: sofort „⏳ wird abgenommen …“
+            ok = entscheidung.abnehmen(self.kontext, self._bestaetigen, self._meld, self.offene_wuensche(),
+                                       self.anmerkung.toPlainText(), arbeitet=an)
+        if ok:
             self._nach_entscheidung("Abgenommen", folge)
+            _feiern(self, self.b_ok)                               # nach der Arbeit: Animation läuft flüssig
 
     def _zuruecknehmen(self):
         entscheidung.zuruecknehmen(self.kontext, self._bestaetigen, self._meld)
@@ -2000,6 +2012,14 @@ class Ansicht3DSeite(QWidget):
             sc.ensureWidgetVisible(self.b_allg_hinzu, 0, 40)
             sc.ensureWidgetVisible(self.allg_titel, 0, 20)
         self.anmerkung.setFocus()
+
+    def _allg_knopf_aktualisieren(self):
+        """„＋ Wunsch hinzufügen“ klickbar, wenn Text im Feld steht oder gerade diktiert wird."""
+        k = getattr(self.anmerkung, "_diktat_knopf", None)
+        diktat = bool(k is not None and k.aktiv())
+        if k is not None and getattr(k, "_danach", None) is not None:
+            return                                       # schon gedrückt: Knopf bleibt bis zur Übernahme gesperrt
+        self.b_allg_hinzu.setEnabled(diktat or bool(self.anmerkung.toPlainText().strip()))
 
     def _allgemein_hinzufuegen(self, automatisch: bool = False) -> bool:
         """Text aus „Allgemeiner Wunsch“ als Wunsch ohne Stelle in die Liste (wie eine Markierung, 💬 „ganzes Modell“);
@@ -2283,7 +2303,7 @@ class Ansicht3DSeite(QWidget):
                 self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", e["vd"], standard=[]))
             ab = getattr(self.fenster, "seiten", {}).get("abnahme")
             if ab is not None and hasattr(ab, "neu"):
-                ab.neu()
+                getattr(ab, "daten_neu", ab.neu)()                # AB1: versteckt erst beim Zeigen
 
     def _marken_senden(self, extra: list | None = None):
         """Markierungen an die 3D-Ansicht; die aus einem anderen Zustand erscheinen blass (Klick stellt ihren Zustand ein).
@@ -2685,7 +2705,7 @@ class Ansicht3DSeite(QWidget):
         protokoll.log(f"Zustandsbild gespeichert: {pfad}")
         ab = getattr(self.fenster, "seiten", {}).get("abnahme")     # „Entscheiden“ zeigt es ab jetzt mit
         if ab is not None and hasattr(ab, "neu"):
-            ab.neu()
+            getattr(ab, "daten_neu", ab.neu)()                         # AB1: versteckt erst beim Zeigen (kein 7-s-Stocken)
 
     def _bild_speichern(self):
         k = self.kontext

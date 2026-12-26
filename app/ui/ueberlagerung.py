@@ -612,13 +612,37 @@ class Tour(_Ebene):
 
 
 # ---------------------------------------------------------------------------------------------- Erfolgs-Moment
-class Konfetti(QWidget):
-    """Kurzer Erfolgs-Moment: Knet-Krümel in Orange/Cyan/Magenta fliegen aus einem Punkt, dazu ein Leuchtring."""
+# AB1: Auf diesen Plattformen liegt das Konfetti als eigenes, durchsichtiges Fenster ÜBER dem Hauptfenster. Als Kind-Widget
+# lag es hinter der 3D-Ansicht (WebEngine/GPU wird extra zusammengesetzt): man sah nur halb verdeckte weiße Buchstaben.
+EIGENES_FENSTER = ("xcb", "windows", "cocoa", "offscreen", "minimal")
 
-    DAUER = 1.5
+
+def _als_fenster() -> bool:
+    from PySide6.QtGui import QGuiApplication
+    return QGuiApplication.platformName() in EIGENES_FENSTER
+
+
+class Konfetti(QWidget):
+    """Kurzer Erfolgs-Moment: Knet-Krümel in Orange/Cyan/Magenta fliegen aus einem Punkt, dazu ein Leuchtring und
+    ein gut lesbares Schild mit dem Text (dunkle Pille, weiße Schrift).
+
+    AB1: Wo möglich ein eigenes rahmenloses, durchsichtiges Fenster genau über ``eltern`` (für Klicks durchlässig,
+    nimmt keinen Fokus) – so liegt es auch über der 3D-Ansicht. Sonst (z. B. Wayland) ein Kind-Widget wie früher."""
+
+    DAUER = 2.4                      # gesamt; das Schild steht davon ~1,6 s voll da
+    TEXT_VOLL = 0.65                 # Anteil der Dauer, in dem das Schild voll sichtbar ist
 
     def __init__(self, eltern: QWidget):
-        super().__init__(eltern)
+        self.fenster_modus = _als_fenster()
+        if self.fenster_modus:
+            super().__init__(eltern, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+                             | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            self.setAttribute(Qt.WA_NoSystemBackground, True)
+        else:
+            super().__init__(eltern)
+        self._eltern = eltern
         self.hide()
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._teile = []
@@ -630,8 +654,12 @@ class Konfetti(QWidget):
         self._timer.timeout.connect(self._tick)
 
     def feuern(self, mitte: QPointF | None = None, text: str = ""):
-        e = self.parentWidget()
-        self.setGeometry(e.rect())
+        """``mitte`` in Koordinaten von ``eltern`` (Mitte, wenn None)."""
+        e = self._eltern
+        if self.fenster_modus:
+            self.setGeometry(QRect(e.mapToGlobal(e.rect().topLeft()), e.size()))
+        else:
+            self.setGeometry(e.rect())
         self._mitte = mitte if mitte is not None else QPointF(e.width() / 2, e.height() / 2)
         self.text = text
         rnd = random.Random()
@@ -681,14 +709,44 @@ class Konfetti(QWidget):
                 p.drawRect(QRectF(-r, -r * 0.45, 2 * r, r * 0.9))
             p.restore()
         if self.text:
-            p.setOpacity(max(0.0, min(1.0, 3 * (1 - k))))
-            f = QFont(self.font())
-            f.setFamilies(["Ubuntu", "Ubuntu Sans"])
-            f.setStretch(QFont.Condensed)
-            f.setWeight(QFont.ExtraBold)
-            f.setPixelSize(46)
-            p.setFont(f)
-            rr = QRectF(0, self._mitte.y() - 40 - 30 * k, self.width(), 70)
-            p.setPen(QPen(alpha(ORANGE, 0.5), 8))
-            p.setPen(QColor("#ffffff"))
-            p.drawText(rr, Qt.AlignCenter, self.text)
+            p.setOpacity(self.text_deckkraft(k))
+            self._schild(p, k)
+
+    @classmethod
+    def text_deckkraft(cls, k: float) -> float:
+        """Deckkraft des Schilds bei Fortschritt ``k`` (0…1): erst voll, im letzten Drittel ausblenden."""
+        if k <= cls.TEXT_VOLL:
+            return 1.0
+        return max(0.0, 1 - (k - cls.TEXT_VOLL) / (1 - cls.TEXT_VOLL))
+
+    def schild_rechteck(self, k: float = 0.0) -> QRectF:
+        """Wo das Schild steht: waagrecht mittig, über dem Startpunkt, ganz im Fenster."""
+        fm = self._schrift_metrik()
+        b = min(self.width() - 24, fm.horizontalAdvance(self.text) + 64)
+        h = fm.height() + 28
+        y = self._mitte.y() - 40 - h - 24 * k
+        y = max(12.0, min(y, self.height() - h - 12.0))
+        return QRectF((self.width() - b) / 2, y, b, h)
+
+    def _schrift(self) -> QFont:
+        f = QFont(self.font())
+        f.setFamilies(["Ubuntu", "Ubuntu Sans"])
+        f.setWeight(QFont.ExtraBold)
+        f.setPixelSize(34)
+        return f
+
+    def _schrift_metrik(self):
+        from PySide6.QtGui import QFontMetrics
+        return QFontMetrics(self._schrift())
+
+    def _schild(self, p: QPainter, k: float):
+        """Dunkle Pille mit orangem Rand, darauf weiße Schrift – lesbar über jedem Hintergrund (auch hellen Modellen)."""
+        rr = self.schild_rechteck(k)
+        pfad = QPainterPath()
+        pfad.addRoundedRect(rr, rr.height() / 2, rr.height() / 2)
+        p.setPen(QPen(alpha(ORANGE, 0.95), 3))
+        p.setBrush(alpha(QColor(FARBEN["bg"]), 0.92))
+        p.drawPath(pfad)
+        p.setFont(self._schrift())
+        p.setPen(QColor(FARBEN["text"]))
+        p.drawText(rr, Qt.AlignCenter, self.text)

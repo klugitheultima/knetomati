@@ -1198,8 +1198,9 @@ class Hauptfenster(QMainWindow):
         self.tour = Tour(self.centralWidget(), schritte)
         self.tour.oeffnen()
 
-    def feiern(self, text: str = "Abgenommen!", mitte: QPointF | None = None):
-        """Kurzer Erfolgs-Moment (Konfetti + Leuchtring), z. B. nach dem Abnehmen."""
+    def feiern(self, text: str = "✓ Abgenommen – Paket liegt bereit", mitte: QPointF | None = None):
+        """Kurzer Erfolgs-Moment (Konfetti + Leuchtring + lesbares Schild), z. B. nach dem Abnehmen.
+        Liegt als eigenes Fenster über allem, auch über der 3D-Ansicht (AB1)."""
         self.konfetti.feuern(mitte, text)
 
     def papierkorb_zeigen(self):

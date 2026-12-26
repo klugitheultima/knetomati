@@ -806,10 +806,10 @@ class TonDetail(QWidget):
                 return
             protokoll.log(f"Ton abgenommen {pid}/{tid} v{v}")
             self.fenster.melde(f"Abgenommen. Das Paket liegt in „{erg['lieferung']}“.", "ok")
-            if hasattr(self.fenster, "feiern"):
-                self.fenster.feiern("Abgenommen!")
             self.kontext.aktualisieren()
             self.oeffnen(tid, v)
+            if hasattr(self.fenster, "feiern"):                   # AB1: nach der Arbeit, dann läuft es flüssig
+                self.fenster.feiern("✓ Abgenommen – Paket liegt bereit")
         self.hg.starte(lambda: _ton().abnehmen(pid, tid, v), fertig=fertig)
 
     def verwerfen(self):

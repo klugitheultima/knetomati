@@ -154,4 +154,5 @@ def test_alles_entschieden_erklaert_den_naechsten_schritt(fenster, ws):
     for a in auftraege.liste(pid):
         auftraege.status_setzen(pid, a["id"], "verworfen", "weg")
     k.aktualisieren()
+    fenster.zeige("abnahme")                               # AB1: versteckt baut „Entscheiden“ erst beim Zeigen neu
     assert not leer.b_auftraege.isVisibleTo(e) and leer.status.text().startswith("Keine offenen Aufträge")

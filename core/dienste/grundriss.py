@@ -34,6 +34,7 @@ oder ``name``), ``ladders`` (``stops`` von unten nach oben, Fuß ohne Perch, ``a
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -1243,17 +1244,61 @@ def _begehbar_pruefen(netz: Netz, daten: dict) -> dict:
 
 
 _CACHE: dict = {}
+CACHE_MAX = 512                 # AB1: vorher 16 – bei > 16 Beilagen im Projekt wurde bei JEDEM Neuaufbau alles neu geprüft
+try:                            # Stand des Prüfcodes: ändert sich diese Datei, gelten gespeicherte Ergebnisse nicht mehr
+    _CODE_STAND = (Path(__file__).stat().st_mtime_ns, Path(__file__).stat().st_size)
+except OSError:
+    _CODE_STAND = (0, 0)
+
+
+def _platten_datei(schluessel: tuple) -> Path | None:
+    """AB1: Ergebnisse liegen zusätzlich in ``werkstatt/cache/grundriss_pruefung`` (je ~5 KB) – die Prüfung eines
+    Grundrisses dauert bis zu ~0,4 s, für ein Projekt mit ~50 Beilagen also Sekunden; so auch nicht nach jedem Start."""
+    try:
+        from core import pfade
+        h = hashlib.sha1(repr((schluessel, _CODE_STAND)).encode()).hexdigest()[:24]
+        return pfade.werkstatt() / "cache" / "grundriss_pruefung" / f"{h}.json"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _von_platte(schluessel: tuple) -> dict | None:
+    f = _platten_datei(schluessel)
+    try:
+        erg = json.loads(f.read_text(encoding="utf-8")) if f is not None and f.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return erg if isinstance(erg, dict) and "punkte" in erg else None
+
+
+def _auf_platte(schluessel: tuple, erg: dict) -> None:
+    f = _platten_datei(schluessel)
+    if f is None:
+        return
+    try:
+        text = json.dumps(erg, ensure_ascii=False)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(f)
+    except (OSError, TypeError, ValueError):
+        pass                                    # Zwischenspeicher ist nur eine Abkürzung – Fehler stören nie
 
 
 def _pruefen_version(vd: Path) -> dict:
-    """``pruefen`` für die Beilage einer Version, zwischengespeichert je (GLB, Beilage, Änderungszeit)."""
+    """``pruefen`` für die Beilage einer Version, zwischengespeichert je (GLB, Beilage, Änderungszeit) – im Speicher
+    und auf der Platte. Ist der Speicher voll, fliegt nur der älteste Eintrag (nicht alle)."""
     gp, mp = vd / "beilagen" / DATEI, vd / "modell.glb"
     sg, sm = gp.stat(), mp.stat()
     schluessel = (str(vd.resolve()), sg.st_mtime_ns, sg.st_size, sm.st_mtime_ns, sm.st_size)
     if schluessel not in _CACHE:
-        if len(_CACHE) > 16:
-            _CACHE.clear()
-        _CACHE[schluessel] = pruefen(mp, gp)
+        erg = _von_platte(schluessel)
+        if erg is None:
+            erg = pruefen(mp, gp)
+            _auf_platte(schluessel, erg)
+        while len(_CACHE) >= CACHE_MAX:
+            _CACHE.pop(next(iter(_CACHE)))
+        _CACHE[schluessel] = erg
     return _CACHE[schluessel]
 
 

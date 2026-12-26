@@ -11,7 +11,9 @@ from core.dienste import auftraege, lizenzen, projekte, versionen
 OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben")
 
 
-def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> Path:
+def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, paket: bool = True) -> Path:
+    """Lieferung anlegen. ``paket=False``: das ZIP daneben baut der Aufrufer selbst (``pakete.nach_bereitstellen``),
+    z. B. die Oberfläche im Hintergrund (AB1), damit „Passt so“ nicht auf die Kompression wartet."""
     vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
     man = versionen.manifest_lesen(vd)
     if man.get("status") != "abgenommen":
@@ -63,8 +65,9 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> P
     alt = credits.read_text(encoding="utf-8") if credits.is_file() else "# Credits\n\n"
     if zusatz not in alt:
         d.schreiben(credits, alt + zusatz)
-    from core.dienste import pakete       # PK1: ZIP-Paket daneben (Einstellung, Standard an); wirft nie
-    pakete.nach_bereitstellen(projekt_id, modell_id, n)
+    if paket:
+        from core.dienste import pakete       # PK1: ZIP-Paket daneben (Einstellung, Standard an); wirft nie
+        pakete.nach_bereitstellen(projekt_id, modell_id, n)
     return ziel
 
 
