@@ -37,6 +37,24 @@ def offscreen_test(fenster, app) -> int:
     return 0
 
 
+def _startbild(app, text: str):
+    """Kleiner Startbildschirm, solange das Hauptfenster aufgebaut wird (sonst sieht ein Start wie „nichts passiert“
+    aus und man startet ein zweites Mal)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QSplashScreen
+    bild = QPixmap(str(WURZEL / "daten" / "symbol" / "knetomati_256.png"))
+    if bild.isNull():
+        bild = QPixmap(256, 256)
+        bild.fill(Qt.GlobalColor.darkGray)
+    s = QSplashScreen(bild.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio,
+                                  Qt.TransformationMode.SmoothTransformation))
+    s.showMessage(text, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter, Qt.GlobalColor.white)
+    s.show()
+    app.processEvents()
+    return s
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     test = "--offscreen-test" in argv
@@ -78,6 +96,14 @@ def main(argv=None) -> int:
             print("Knet-O-MatI läuft schon – das Fenster wurde nach vorn geholt.")
             return 0
         alt = einzel.verwaist()
+        if alt and einzel.startet_noch(alt):        # das erste Knet-O-MatI baut sein Fenster noch auf: warten
+            warte = _startbild(app, "Knet-O-MatI startet schon –\nFenster kommt gleich …")
+            offen = einzel.warten_bis_offen(90, takt=app.processEvents)
+            warte.close()
+            if offen:
+                print("Knet-O-MatI läuft schon – das Fenster wurde nach vorn geholt.")
+                return 0
+            alt = einzel.verwaist()
         if alt:
             from PySide6.QtWidgets import QMessageBox
             frage = QMessageBox(QMessageBox.Question, "Knet-O-MatI",
@@ -86,14 +112,20 @@ def main(argv=None) -> int:
             frage.setInformativeText("Es reagiert nicht mehr und belegt vermutlich Rechenleistung. "
                                      "„Ja“ beendet es und startet dann neu.")
             frage.setDefaultButton(QMessageBox.Yes)
-            if frage.exec() == QMessageBox.Yes:
-                einzel.alten_beenden(alt)
+            if frage.exec() != QMessageBox.Yes:
+                return 0                            # „Nein“: kein zweites Knet-O-MatI auf derselben Werkstatt
+            einzel.alten_beenden(alt)
         einzel.starten()
+    start = None if test else _startbild(app, "Knet-O-MatI startet …")
     from app.hauptfenster import Hauptfenster
     fenster = Hauptfenster(autostart=not test)
+    if start is not None:
+        start.close()
     if einzel is not None:
         einzel.zeigen.connect(fenster.nach_vorn)
         einzel.beenden.connect(fenster.close)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, einzel.bereit)         # läuft erst in der Ereignisschleife: ab dann antworten wir
     if test:
         code = offscreen_test(fenster, app)
         fenster.close()

@@ -4,8 +4,10 @@ Ein zweiter Start mit derselben Werkstatt holt nur das schon offene Fenster nach
 Name aus dem gehashten Werkstattpfad). Test-Instanzen mit eigener KNETOMATI_WERKSTATT haben einen
 anderen Namen und bleiben unabhängig.
 
-Die Sperrdatei ``<werkstatt>/knetomati.pid`` merkt sich die PID. Antwortet der Server nicht, lebt der
-Prozess aber noch, ist es ein verwaistes altes Knet-O-MatI (z. B. unsichtbar hängen geblieben).
+Die Sperrdatei ``<werkstatt>/knetomati.pid`` merkt sich die PID und den Stand (``startet`` bis das Fenster steht,
+dann ``bereit``). Antwortet der Server nicht, lebt der Prozess aber noch, ist es entweder ein Knet-O-MatI, das gerade
+noch startet (Stand ``startet`` und jung – dann warten, siehe ``startet_noch``/``warten_bis_offen``), oder ein
+verwaistes altes Knet-O-MatI (z. B. unsichtbar hängen geblieben).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 BEFEHLE = (b"zeigen", b"beenden")
+START_HOECHSTENS_S = 180                             # so lange gilt ein „startet“ als Start und nicht als Hänger
 
 
 def name_fuer(werkstatt: Path) -> str:
@@ -52,6 +55,17 @@ def _ist_knetomati(pid: int) -> bool:
     return "main.py" in cmd or "knetomati" in cmd.lower() or "knet-o-mat" in cmd.lower()
 
 
+def alter_s(pid: int) -> float | None:
+    """Sekunden seit dem Start des Prozesses (Linux /proc), sonst None."""
+    try:
+        felder = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        start_ticks = int(felder[19])                # Feld 22 (starttime), nach „)“ ab Feld 3 gezählt
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        return max(0.0, uptime - start_ticks / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class Einzelinstanz(QObject):
     zeigen = Signal()
     beenden = Signal()
@@ -62,6 +76,8 @@ class Einzelinstanz(QObject):
         self.name = name_fuer(self.werkstatt)
         self.sperre = self.werkstatt / "knetomati.pid"
         self.server: QLocalServer | None = None
+        self._bereit = False                          # erst nach bereit(): „zeigen“ quittieren, Befehle ausführen
+        self._wartend: list[bytes] = []
 
     # ---------- zweiter Start ----------
     def senden(self, befehl: bytes = b"zeigen", warten_ms: int = 800) -> bool:
@@ -105,6 +121,39 @@ class Einzelinstanz(QObject):
                 time.sleep(0.1)
         return not _lebt(pid)
 
+    def stand(self) -> str:
+        """Stand aus der Sperrdatei: ``startet``, ``bereit`` oder ``""`` (alte Datei ohne Stand / keine Datei)."""
+        try:
+            teile = self.sperre.read_text().split()
+        except OSError:
+            return ""
+        return teile[1] if len(teile) > 1 else ""
+
+    def startet_noch(self, pid: int) -> bool:
+        """True, wenn das andere Knet-O-MatI gerade erst startet (Fenster noch im Aufbau) – dann nicht als Hänger
+        behandeln, sondern warten."""
+        if self.stand() == "bereit":
+            return False
+        a = alter_s(pid)
+        return a is not None and a < START_HOECHSTENS_S
+
+    def warten_bis_offen(self, sekunden: float = 90.0, takt=None) -> bool:
+        """Wiederholt „zeigen“, bis die andere Instanz antwortet (True) oder die Zeit um ist bzw. sie nicht mehr
+        startet (False). ``takt`` wird zwischendurch aufgerufen (z. B. processEvents für einen Startbildschirm)."""
+        ende = time.time() + sekunden
+        while time.time() < ende:
+            if self.senden(b"zeigen", warten_ms=500):
+                return True
+            pid = self.verwaist()
+            if pid is None:
+                return False                          # beendet: selbst starten
+            if self.stand() == "bereit" and not self.senden(b"zeigen", warten_ms=1500):
+                return False                          # fertig gestartet, antwortet trotzdem nicht: hängt
+            if takt is not None:
+                takt()
+            time.sleep(0.3)
+        return False
+
     # ---------- erste Instanz ----------
     def starten(self) -> bool:
         QLocalServer.removeServer(self.name)          # Rest eines abgestürzten Laufs
@@ -114,10 +163,23 @@ class Einzelinstanz(QObject):
         self.server.newConnection.connect(self._neu)
         try:
             self.werkstatt.mkdir(parents=True, exist_ok=True)
-            self.sperre.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            self.sperre.write_text(f"{os.getpid()} startet\n", encoding="utf-8")
         except OSError:
             pass
         return ok
+
+    def bereit(self):
+        """Fenster steht, Ereignisschleife läuft: ab jetzt antwortet diese Instanz (vorher gemerkte Befehle laufen
+        jetzt)."""
+        self._bereit = True
+        wartend, self._wartend = self._wartend, []
+        for b in wartend:
+            (self.zeigen if b == b"zeigen" else self.beenden).emit()
+        try:
+            if self.sperre.read_text().split()[0] == str(os.getpid()):
+                self.sperre.write_text(f"{os.getpid()} bereit\n", encoding="utf-8")
+        except (OSError, IndexError):
+            pass
 
     def _neu(self):
         while self.server is not None and self.server.hasPendingConnections():
@@ -130,18 +192,35 @@ class Einzelinstanz(QObject):
     def _lesen(self, c: QLocalSocket):
         for zeile in bytes(c.readAll()).split(b"\n"):
             befehl = zeile.strip()
-            if befehl in BEFEHLE:
-                c.write(b"ok\n")
+            if befehl not in BEFEHLE:
+                continue
+            if not self._bereit:
+                # Das Fenster wird noch gebaut (z. B. processEvents des Startbildschirms): „zeigen“ noch nicht
+                # quittieren – der zweite Start wartet dann weiter; „beenden“ merken und nach bereit() ausführen.
+                if befehl == b"beenden":
+                    self._wartend.append(befehl)
+                    c.write(b"ok\n")
+                else:
+                    c.write(b"startet\n")
                 c.flush()
-                (self.zeigen if befehl == b"zeigen" else self.beenden).emit()
+                continue
+            c.write(b"ok\n")
+            c.flush()
+            (self.zeigen if befehl == b"zeigen" else self.beenden).emit()
 
     def freigeben(self):
+        eigene = False
+        try:
+            eigene = self.sperre.read_text().split()[0] == str(os.getpid())
+        except (OSError, IndexError):
+            pass
         if self.server is not None:
             self.server.close()
             self.server = None
-            QLocalServer.removeServer(self.name)
-        try:
-            if self.sperre.read_text().split()[0] == str(os.getpid()):
+            if eigene:                                # nicht den Server einer anderen Instanz wegräumen
+                QLocalServer.removeServer(self.name)
+        if eigene:
+            try:
                 self.sperre.unlink()
-        except (OSError, IndexError):
-            pass
+            except OSError:
+                pass

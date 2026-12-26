@@ -147,3 +147,60 @@ def test_zweiter_start_holt_ersten_nach_vorn(tmp_path):
     finally:
         if erster.poll() is None:
             erster.kill()
+
+
+def test_startet_noch_und_bereit(tmp_path):
+    """Sperrdatei mit Stand: ein junges „startet“ ist kein Hänger, „bereit“ ohne Antwort schon."""
+    from app.einzelinstanz import Einzelinstanz, alter_s
+    jung = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "main.py"])
+    try:
+        ei = Einzelinstanz(tmp_path)
+        (tmp_path / "knetomati.pid").write_text(f"{jung.pid} startet\n")
+        assert ei.stand() == "startet" and ei.verwaist() == jung.pid
+        assert alter_s(jung.pid) is not None and alter_s(jung.pid) < 60
+        assert ei.startet_noch(jung.pid) is True
+        (tmp_path / "knetomati.pid").write_text(f"{jung.pid} bereit\n")
+        assert ei.startet_noch(jung.pid) is False
+        assert ei.warten_bis_offen(5) is False                      # bereit, antwortet aber nicht: hängt
+        (tmp_path / "knetomati.pid").write_text(f"{jung.pid}\n")      # alte Datei ohne Stand: nach Alter
+        assert ei.stand() == "" and ei.startet_noch(jung.pid) is True
+    finally:
+        jung.kill()
+        jung.wait(timeout=5)
+    assert ei.warten_bis_offen(5) is False                          # Prozess weg: selbst starten
+
+
+def test_freigeben_raeumt_fremde_sperre_nicht_weg(tmp_path):
+    from app.einzelinstanz import Einzelinstanz
+    ei = Einzelinstanz(tmp_path)
+    assert ei.starten()
+    assert (tmp_path / "knetomati.pid").read_text().split() == [str(os.getpid()), "startet"]
+    ei.bereit()
+    assert ei.stand() == "bereit"
+    (tmp_path / "knetomati.pid").write_text("999999 bereit\n")      # eine andere Instanz hat übernommen
+    ei.freigeben()
+    assert (tmp_path / "knetomati.pid").read_text().startswith("999999")
+
+
+def test_zweiter_start_waehrend_des_starts_wartet(tmp_path):
+    """Doppelstart: der zweite kommt, während der erste sein Fenster noch aufbaut – er wartet, holt den ersten nach
+    vorn und endet, statt „hängt“ zu melden oder ein zweites Knet-O-MatI zu öffnen."""
+    from app.einzelinstanz import Einzelinstanz
+    w = tmp_path / "werkstatt"
+    w.mkdir(exist_ok=True)
+    env = dict(os.environ, KNETOMATI_WERKSTATT=str(w), QT_QPA_PLATFORM="offscreen")
+    erster = subprocess.Popen([sys.executable, str(WURZEL / "main.py")], cwd=str(WURZEL), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        ende = time.time() + 60
+        while time.time() < ende and not (w / "knetomati.pid").exists():   # erster hat die Sperre, baut noch
+            time.sleep(0.05)
+        zweiter = subprocess.run([sys.executable, str(WURZEL / "main.py")], cwd=str(WURZEL), env=env,
+                                 capture_output=True, text=True, timeout=150)
+        assert zweiter.returncode == 0 and "läuft schon" in zweiter.stdout, zweiter.stdout + zweiter.stderr
+        assert erster.poll() is None
+        assert Einzelinstanz(w).senden(b"beenden")
+        assert erster.wait(timeout=40) == 0
+    finally:
+        if erster.poll() is None:
+            erster.kill()
