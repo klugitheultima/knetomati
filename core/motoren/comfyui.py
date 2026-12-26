@@ -92,8 +92,14 @@ def rueckfall_hinweis(gewuenscht: int, ist: int, rueckfall: list[dict]) -> str:
     return kopf + "Der Grafikspeicher reichte nicht, automatisch mit niedrigerer Stufe wiederholt."
 
 
+class KlartextFehler(RuntimeError):
+    """Fehler, dessen Text schon für Timo formuliert ist (z. B. Geräusch erzeugen)."""
+
+
 def klartext_fehler(e: BaseException) -> str:
     """Kurzer Satz für Timo; die Technik steht im Protokoll."""
+    if isinstance(e, KlartextFehler):
+        return str(e)
     if isinstance(e, ZeitgrenzeFehler) or ist_speichermangel(e):
         return "Die Grafikkarte hat für dieses Bild nicht genug Speicher, auch nicht in der kleinsten Stufe. Bitte ein einfacheres Bild versuchen."
     if isinstance(e, (FileNotFoundError, )):

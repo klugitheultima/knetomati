@@ -130,7 +130,14 @@ scannen(projekt_id) -> list[dict]                       # GLB im spielordner (nu
 uebernehmen(projekt_id, bereich_id, pfad) -> dict       # kopiert als neues Modell, Version v0, status "uebernommen"
 
 # versionen.py
-manifest_schreiben(version_dir, daten) ; manifest_lesen(version_dir) -> dict
+manifest_schreiben(version_dir, daten, *, ueberschreiben=False, grund="") ; manifest_lesen(version_dir) -> dict
+#   VS1: letzter Ablageschritt; danach sind die Datendateien schreibgeschützt (chmod a-w: *.glb, teile.json,
+#   materialzuordnung.json, vorschau/, beilagen/, teile/, texturen/). Ein zweites, neues Manifest → VersionGeschuetzt
+#   (PermissionError); Fortschreiben desselben Manifests (gleiches erstellt/version) und manifest_aendern bleiben erlaubt.
+#   ueberschreiben=True nur mit Sicherung im Papierkorb (Art "sicherung"), nie bei status "abgenommen".
+# versionsschutz.py: ersetzen_vorbereiten(vd, grund) (Sicherung, Schutz weg, Manifest weg – eigene, nicht abgenommene
+#   Version neu befüllen); nachtrag(*dateien) (Kontext: Beilage/Draufsicht nachträglich schreiben, Prüfsumme nachziehen);
+#   pruefen(vd) -> [Probleme] (Prüfliste „Version vollständig“); nur_unfertige_entfernen(vd); schuetzen/freigeben(vd)
 markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, punkt, kamera, arten=None, pose=None,
                                                              zustand=None, bild=None) -> dict
 # pruefstand.py: schaden_lesen(glb) -> {zustaende: [{name, dreiecke{lod0,lod1?,lod2?}, huelle, hoehe_max, unterkante,
@@ -266,3 +273,83 @@ Aufträge: `auftrag.json` optional `"ziel": "ton"`, `modell` = `"ton:<id>"`. Cha
 Pakete: `paket.json` hat bei Ton-Lieferungen einen Block `ton` (art, klasse, datei, messung …); Pflichtteil ist die
 Tondatei statt `modell.glb`. 3D-Beilage `beilagen/ton.json` format 1: `ton.beilage_pruefen/beilage_schreiben`.
 Hauptfenster: `welt` ("3d"|"ton", gemerkt), `welt_setzen(welt)`, `ton_oeffnen(id, version)`.
+
+## 9. Stimmen (AU2) – `core/dienste/stimmen.py`, `app/ui/ton/stimmen.py`, `werkzeuge/stimmen/qwen_sprechen.py`
+
+Zielstimmen für Stimmumwandlung (Seed-VC) und Sprachausgabe (Qwen3-TTS VoiceDesign). Beide laufen **nur als eigene
+Prozesse** in ihrer eigenen venv (Seed-VC ist GPL-3.0 und wird nie in die App importiert), mit `HF_HUB_OFFLINE=1`.
+```
+projekte/<id>/ton/stimmen/<sid>/{stimme.json, referenz.wav}   # Projektstimme, Verweis „<sid>“
+<werkstatt>/daten/stimmen/<sid>/{stimme.json, referenz.wav}    # globale Stimme, Verweis „global:<sid>“
+<werkstatt>/daten/ton_werkzeuge.json                           # {seedvc, qwentts, qwen_modell, deep_filter, entrauschen}
+<werkstatt>/logs/stimmen.log                                   # Ausgabe der Unterprozesse
+```
+`stimme.json`: `{id, name, art person|synthetisch, erstellt, beschreibung, sprache, referenz, referenz_laenge_s,
+referenz_sha256, kennzeichen "synthetisch" | einwilligung {person, datum, zweck, erteilt, nachweis?, widerrufen?},
+herkunft {werkzeug, modell, lizenz, instruct, text, seed}}`. Referenz 5–30 s (länger wird auf 30 s gekürzt), 48 kHz mono.
+- **Einwilligung:** Personenstimmen nur mit `einwilligung` (wer, wann, wofür, `erteilt: true`); ohne bzw. nach
+  `widerrufen` ist die Stimme gesperrt (`verwendbar` false) – in App, Kern und MCP. Dateien aus `seedvc/examples/` (echte
+  fremde Personen) werden über Pfad und SHA-256 abgelehnt und nie angeboten.
+- **Pfade:** Standard `<werkstatt>/audio/seedvc`, `<werkstatt>/audio/qwentts` (+ `modelle/Qwen3-TTS-12Hz-1.7B-VoiceDesign`),
+  `<werkstatt>/bin/deep-filter`; überschreibbar in `ton_werkzeuge.json` bzw. per `KNETOMATI_SEEDVC`, `KNETOMATI_QWENTTS`,
+  `KNETOMATI_QWEN_MODELL`, `KNETOMATI_DEEPFILTER`. `werkzeug_status()` meldet Fehlendes in Alltagssprache
+  (`WerkzeugFehlt` statt Absturz).
+- **GPU:** `GpuSperre(zweck, lauf)` wartet (abbrechbar, `Lauf.max_warten_s`), solange `/tmp/knetomati_gpu.lock`
+  (`KNETOMATI_GPU_SPERRE`) existiert, Port 8188 lauscht oder ein fremder Rechenprozess > 2 GB VRAM belegt; dann setzt sie
+  die Sperre `{"wer": "Knet-O-MatI …", "seit", "pid"}` und entfernt nur die eigene. Fremde Prozesse werden nie beendet.
+  Im Programm läuft höchstens ein Stimmen-Lauf (`aktiver_lauf()`).
+- **Funktionen:** `stimmen_liste(projekt)`, `stimme_lade`, `stimme_aus_datei(projekt, datei, name, einwilligung, ort)`,
+  `stimme_synthetisch(projekt, name, beschreibung, probetext, ort, sprache, lauf)`, `einwilligung_setzen`,
+  `stimme_loeschen`, `umwandeln(projekt, tid, stimme, version, diffusion_steps, cfg_rate, tonhoehe_hs, lauf)`,
+  `sprechen(projekt, stimme, text|tid|line_id, sprache, angleichen, lauf)`, `entrauschen(quelle, ziel)`,
+  `Lauf` (`text`, `anteil`, `abbrechen()`), `UMWANDLUNG_REGLER`.
+- **Versionen:** Umwandeln legt eine neue Version an (`quelle: "umwandlung"`, `basis` = Ausgangsversion, `umwandlung
+  {werkzeug, lizenz, parameter, …}`, `stimme_herkunft`, `zielstimme`); Sprechen `quelle: "tts"` mit `tts {…}`. Tonhöhe
+  wird nach Seed-VC mit rubberband verschoben (Formanten bleiben), weil das Tonhöhen-Modell von Seed-VC nicht geladen ist.
+  Prüfpunkt `zielstimme` (Einwilligung gilt noch?) blockiert das Abnehmen wie `freigabe`; bei Umwandlungen muss die
+  Freigabe der sprechenden Person `umwandlung: true` haben, bei `tts` ist keine Personen-Freigabe nötig. Die Lieferung
+  trägt `nutzungsrechte.zielstimme` und `herkunft.umwandlung|tts`.
+- **Aufnahme:** `ton.aufnahme_speichern(…, entrauschen=True)` nutzt deep-filter (nur Sprache) statt `afftdn`; fehlt es,
+  bleibt afftdn (Vermerk in `automatik`).
+- **Oberfläche:** Seite `ton_stimmen` („🎭 Stimmen“), Karte „Stimme umwandeln“ im Ton-Detail (nur Stimmen; „B: vorher“
+  vergleicht mit der Basis), Zielstimme + 🎭/🤖 je Zeile und „Entrauschen“ in der Aufnahme. Ein Läufer je Fenster
+  (`app/ui/ton/stimmen.laeufer(fenster)`) mit `LaufLeiste` (Fortschritt + Abbrechen).
+
+## 10. Geräusche erzeugen, Varianten, Ton zum Clip (AU3) – `core/dienste/geraeusche.py`, `core/dienste/ton_clip.py`, `app/ui/ton/erzeugen.py`
+
+- **Weg zur GPU:** `geraeusche.erzeugen(projekt, tid, prompt, dauer_s, varianten_, seed, steps, varianten_nr, basis,
+  beschreibung, comfy=None, lauf=None)` benutzt `core.motoren.comfyui.ComfyUI` (dieselbe Steuerung wie TRELLIS).
+  In der App läuft es als Job-Art **`ton`** der Warteschlange (`Warteschlange._job_ton`, Daten aus
+  `geraeusche.job_daten(projekt, tid, prompt, …, auftrag?)`) mit deren ComfyUI-Instanz – nacheinander mit dem Kneten;
+  die Warteschlange beendet ComfyUI, wenn keine KI-Arbeit (`KI_ARTEN = ("kneten", "ton")`) mehr wartet. Ohne `comfy`
+  (MCP): läuft ComfyUI auf `KNETOMATI_COMFY_PORT` (Standard 8188), geht der Graph in deren Warteschlange; sonst
+  `ComfyUI.starten()` und danach `stoppen()`. Abbrechen löscht den eigenen Graphen aus ComfyUIs Warteschlange bzw.
+  unterbricht nur, wenn er gerade rechnet.
+- **GPU-Sperre:** `/tmp/knetomati_gpu.lock` (`KNETOMATI_GPU_SPERRE`): fremde Sperre → warten (abbrechbar,
+  `Lauf.max_warten_s`); läuft ComfyUI nicht, auch fremde Rechenprozesse > 2 GB. Während des Erzeugens
+  `{"wer": "Knet-O-MatI Geräusche", "seit", "pid"}`; nur die eigene wird entfernt.
+- **Workflow:** `<werkstatt>/audio/workflows/sa3_small_sfx_api.json` (sonst der gleiche eingebaute Graph); Platzhalter
+  werden über die Knotentypen gefüllt (KSampler seed/steps, dessen positiver CLIPTextEncode, EmptyLatentAudio seconds,
+  SaveAudio* filename_prefix). Modelle: `comfyui/models/{checkpoints,text_encoders}` oder `<werkstatt>/modelle/…`;
+  `geraeusche.status()` meldet Fehlendes in Alltagssprache.
+- **Versionen/Varianten:** je Variante eine Version, Manifest `variante` (Lieferpfad `{nr}`, zweistellig; enthält die
+  Pfadvorlage kein `{nr}`, bekommt Variante ≥ 2 `_<nr>` angehängt), `quelle: "stable_audio_3_small_sfx"`,
+  `erzeugung {herkunft, modell, textencoder, prompt, beschreibung, dauer_s, seed, steps, cfg, sampler, scheduler,
+  workflow, comfyui}`, `lizenz` (`geraeusche.LIZENZ`). `ton.neue_version(basis=…)` übernimmt `variante`, `erzeugung` und
+  die Lizenz der Basis (Regler, Neu-Erzeugen). Die Lieferung trägt `herkunft.erzeugung`. `geraeusche.varianten(projekt,
+  tid)` → `{nr: [versionen]}`, `variante_anlegen` (gleiche Einstellungen, neuer Seed), `variante_aus_datei`.
+  `ton.liste` hat `varianten` (Anzahl). Prüfpunkt `spitze` nennt bei Abweichung den Wert für den Lautstärke-Regler.
+- **Ton zum Clip:** `ton_clip.ton_an_clip(projekt, bereich, modell, version, ton, clip, zeit_s, zustand, knoten, art,
+  loop_id, id, ereignisse, entfernen, nur_pruefen)` → `{pfad, version, daten, fehler, warnungen, geschrieben}`;
+  `ton_clip.gegen_modell(daten, modell_info(vd))` prüft Clip/Zeit/Knoten gegen `modell.glb`. Ereignisse tragen
+  zusätzlich `ton: "ton:<id>"`. Das Ton-Objekt bekommt `bezug {modell, bereich, clip|zustand}`.
+- **Zeilen:** `ton.zeilen_setzen` hält `line_id` je **Sprache** eindeutig (de/en mit gleicher ID);
+  `ton.zeile_ton_setzen(projekt, line_id, tid, sprache?)`, `ton.zeilen_ton_id(zeile)` (`<line_id>` bzw.
+  `<line_id>_<sprache>`). Stapel: `stimmen.sprechen_stapel(projekt, stimme, rolle?, line_ids?, sprache?, nur_ohne_ton,
+  angleichen, lauf)` → `{gesprochen, fehler, dauer_s, angeglichen}`, ein Qwen-Prozess für alle Zeilen.
+- **Oberfläche:** Übersicht „🎲 Geräusch erzeugen“ (und „🎲 Erzeugen …“ bei offenen Ton-Aufträgen), Detail
+  „🎲 Neu erzeugen …“ (gezeigte Variante neu, Basis = gezeigte Version) und „➕ Variante anlegen“, Versionsliste
+  „v<n> · Variante <k>“; Aufnahme „🤖 Alle Zeilen einer Figur …“ und „de | en nebeneinander“. `GeraeuschDialog`,
+  `erzeugen.einreihen(fenster, kontext, tid, prompt, …)`, `erzeugen.neu_erzeugen(fenster, kontext, daten, tid?, auftrag?)`.
+- **Später (3D-Welt, noch kein Knopf):** siehe AU3-Bericht – Knopf „🔊 Ton an Clip“ in der Clipleiste ruft
+  `ton_clip.ton_an_clip` und spielt den Ton synchron zum Clip.

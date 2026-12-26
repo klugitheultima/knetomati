@@ -41,6 +41,8 @@ class TonZeile(QFrame):
         t.setStyleSheet("font-size: 16px; font-weight: 700;")
         txt.addWidget(t)
         unter = [f"{e['bereich']}", f"v{e['version']}" if e.get("version") else "noch keine Version"]
+        if (e.get("varianten") or 0) > 1:
+            unter.append(f"{e['varianten']} Varianten")
         if e.get("rolle"):
             unter.append(e["rolle"])
         txt.addWidget(label(" · ".join(unter), "klein"))
@@ -89,7 +91,10 @@ class TonUebersicht(QWidget):
         l.addWidget(zeile(self.titel, "|", self.suche,
                           knopf("⬆ Datei übernehmen …", klick=self.datei_holen,
                                 tip=("Datei übernehmen", "WAV, OGG, MP3 oder FLAC als neues Ton-Objekt (v1). Ziehen ins Fenster geht auch.")),
-                          knopf("➕ Ton-Auftrag", "primaer", self.auftrag_neu,
+                          knopf("🎲 Geräusch erzeugen", "primaer", self.erzeugen,
+                                tip=("Geräusch erzeugen", "Beschreib das Geräusch – Stable Audio erzeugt es auf der "
+                                     "Grafikkarte, gleich mit mehreren Varianten.")),
+                          knopf("➕ Ton-Auftrag", None, self.auftrag_neu,
                                 tip=("Ton-Auftrag", "Beschreib, was du brauchst – die KI bekommt es wie einen 3D-Auftrag."))))
         l.addWidget(label("Geräusche, Stimmen, Musik und Ambiente deines Projekts. ▶ hört rein, „Öffnen“ zeigt Wellenform, "
                           "Regler und Wünsche.", "dim", wort=True))
@@ -108,7 +113,25 @@ class TonUebersicht(QWidget):
         l.addWidget(sc, 1)
         kontext.projekt_geaendert.connect(lambda _p: self.neu())
         kontext.daten_geaendert.connect(self.neu)
+        if hasattr(kontext, "job_ereignis"):
+            kontext.job_ereignis.connect(self._job)
         self.neu()
+
+    def _job(self, e: dict):
+        """Meldung, wenn „Geräusch erzeugen“ (AU3) fertig ist oder scheitert."""
+        j = (e or {}).get("job") or {}
+        if j.get("art") != "ton" or j.get("status") not in ("fertig", "fehler"):
+            return
+        if j.get("id") in getattr(self, "_gemeldet", set()):
+            return
+        self._gemeldet = getattr(self, "_gemeldet", set()) | {j.get("id")}
+        d = j.get("daten") or {}
+        if j["status"] == "fertig":
+            n = len((j.get("ergebnis") or {}).get("versionen") or [])
+            self.fenster.melde(f"🎲 „{d.get('name') or d.get('ton')}“: {n} Variante{'n' if n != 1 else ''} erzeugt – "
+                               "zum Anhören öffnen.", "ok")
+        else:
+            self.fenster.melde(f"Geräusch erzeugen ging nicht: {j.get('meldung', '')}", "warn")
 
     def anzahl(self) -> int:
         return len(self._zeilen)
@@ -137,8 +160,16 @@ class TonUebersicht(QWidget):
         if auftraege:
             c = karte()
             c.layout().addWidget(label(f"📋 {len(auftraege)} offene Ton-Aufträge", "h3"))
+            arten = {e["id"]: e["art"] for e in kern.wert("ton.liste", k.projekt, standard=[]) or []}
             for a in auftraege[:6]:
-                c.layout().addWidget(label(f"• {a['titel']} – {a['status']}", "text"))
+                tid = str(a.get("modell") or "")[4:]
+                if arten.get(tid) in ("sfx", "ambiente") and a.get("status") != "in_arbeit":
+                    c.layout().addWidget(zeile(label(f"• {a['titel']} – {a['status']}", "text"), "|",
+                                               knopf("🎲 Erzeugen …", "leise", lambda _=False, a=a: self.erzeugen(a),
+                                                     tip=("Erzeugen", "Das Geräusch dieses Auftrags mit Stable Audio "
+                                                          "erzeugen."))))
+                else:
+                    c.layout().addWidget(label(f"• {a['titel']} – {a['status']}", "text"))
             self.spalte.addWidget(c)
         for e in eintraege:
             vd = kern.wert("ton.version_pfad", k.projekt, e["id"], standard=None) if e.get("version") else None
@@ -184,6 +215,19 @@ class TonUebersicht(QWidget):
             z.b_spielen.setText("⏸" if an and z.b_spielen is self._spielt else "▶")
 
     # ---------- Anlegen
+    def erzeugen(self, auftrag: dict | None = None):
+        """🎲 Geräusch erzeugen: neues Ton-Objekt bzw. das Objekt eines Ton-Auftrags (AU3)."""
+        from app.ui.ton.erzeugen import GeraeuschDialog, neu_erzeugen
+        if projekt_fehlt(self.fenster):
+            return
+        a = auftrag or {}
+        tid = str(a.get("modell") or "")[4:] or None
+        dlg = GeraeuschDialog(self, "Geräusch erzeugen" + (f" – {a['titel']}" if a.get("titel") else ""),
+                              beschreibung=a.get("beschreibung") or a.get("titel", ""), name=None if tid else "")
+        if not dlg.exec():
+            return
+        neu_erzeugen(self.fenster, self.kontext, dlg.daten(), tid=tid, auftrag=a.get("id"))
+
     def auftrag_neu(self):
         if projekt_fehlt(self.fenster):
             return

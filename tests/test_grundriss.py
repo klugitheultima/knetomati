@@ -63,7 +63,7 @@ def _wand_kaesten(von, nach, dicke, y0, y1, loecher):
 
 
 def haus(pfad: Path, kiste_in_tuer=False, fenster_zu=False, dach_aus=False, ohne_clip=False,
-         obergeschoss=False, laden_zu=False) -> Path:
+         obergeschoss=False, laden_zu=False, laden_extras=None) -> Path:
     """Ein Raum 6 × 5 m (Achsen), Wände 0,3 m, lichte Höhe 2,6 m, Tür (Knoten „Tuer“ mit Clip) in Wand 0, Fenster mit
     Glas und Sprosse in Wand 2, Bodenplatte, Dach „Roof“ als Platte 2,6 … 2,8 m."""
     b = _Haus()
@@ -92,7 +92,8 @@ def haus(pfad: Path, kiste_in_tuer=False, fenster_zu=False, dach_aus=False, ohne
     knoten("Scheibe", [((-0.1, 0.9, 2.49), (1.1, 1.9, 2.51))], material=1)
     knoten("Sprosse", [((0.48, 0.9, 2.47), (0.52, 1.9, 2.53))])
     if laden_zu:                                      # geschlossener Klappladen vor dem Fenster (blickdicht)
-        knoten("Laden", [((-0.15, 0.85, 2.66), (1.15, 1.95, 2.70))])
+        knoten("Laden", [((-0.15, 0.85, 2.66), (1.15, 1.95, 2.70))],
+               **({"extras": laden_extras} if laden_extras else {}))
     # Türblatt (geschlossen im Lichtmaß, beweglich)
     knoten("Tuer", [((-1.68, 0.01, -2.52), (-0.32, 2.18, -2.48))])
     dach = {"extensions": {"KHR_node_visibility": {"visible": False}}} if dach_aus else {}

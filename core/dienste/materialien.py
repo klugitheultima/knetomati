@@ -420,7 +420,8 @@ def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, 
     try:
         erg = anwenden_auf_datei(projekt, glb_geo, vdir / "modell.glb", plaetze, optionen, katalog, oben, farben_aus=farben_aus)
     except BaseException:
-        shutil.rmtree(vdir, ignore_errors=True)   # keine halbe Version zurücklassen
+        from core.dienste import versionsschutz
+        versionsschutz.nur_unfertige_entfernen(vdir)   # keine halbe Version zurücklassen (nie eine abgelegte)
         raise
     warnungen = erg["warnungen"]
     try:
@@ -435,7 +436,7 @@ def materialien_anwenden(projekt: str, bereich: str, modell: str, version: int, 
     herkunft = f"auftrag {modell} v{n}"
     quelldatei = glb_ein.name if glb_ein.name != "modell.glb" else None
     if quelldatei:   # Farbkopie mitnehmen, damit auch diese Version weiter „Diese Fläche = …“ kann
-        shutil.copy2(glb_ein, vdir / quelldatei)
+        shutil.copyfile(glb_ein, vdir / quelldatei)
     ergebnis = {"version": n, "pfad": str(vdir), "quelle_version": int(q_version), "plaetze": plaetze,
                 "zuordnung": erg["zuordnung"], "cluster": erg["cluster"], "warnungen": warnungen,
                 "geglaettet": erg["geglaettet"], "bereiche": erg["bereiche"], "bereichsregeln": erg["bereichsregeln"],

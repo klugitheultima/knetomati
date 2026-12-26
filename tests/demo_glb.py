@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import math
 import struct
 from pathlib import Path
@@ -46,6 +47,8 @@ class _Bau:
         jb = json.dumps(j).encode()
         jb += b" " * (-len(jb) % 4)
         gesamt = 12 + 8 + len(jb) + 8 + len(self.bin)
+        if Path(pfad).is_file() and not os.access(pfad, os.W_OK):
+            Path(pfad).unlink()          # Testhelfer baut ein schon abgelegtes (schreibgeschütztes, VS1) Modell neu
         Path(pfad).write_bytes(struct.pack("<4sII", b"glTF", 2, gesamt) + struct.pack("<I4s", len(jb), b"JSON") + jb
                                + struct.pack("<I4s", len(self.bin), b"BIN\0") + bytes(self.bin))
 

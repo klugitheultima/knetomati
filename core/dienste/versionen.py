@@ -4,14 +4,34 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.dienste import _datei as d
-from core.dienste import glb, projekte
+from core.dienste import glb, projekte, versionsschutz
 
 _TOL = 0.10            # Maße: ±10 %, wenn der Auftrag nichts anderes sagt (Konzept; Maß- oder Auftragsfeld „toleranz“)
 _FAKTOR = {"m": 1.0, "cm": 0.01, "mm": 0.001}
 
 
-def manifest_schreiben(version_dir, daten: dict) -> None:
-    d.json_schreiben(Path(version_dir) / "manifest.json", daten)
+VersionGeschuetzt = versionsschutz.VersionGeschuetzt
+
+
+def manifest_schreiben(version_dir, daten: dict, *, ueberschreiben: bool = False, grund: str = "") -> None:
+    """Version ablegen: Manifest schreiben (immer der letzte Schritt) und danach die Datendateien schreibgeschützt
+    machen (VS1, ``versionsschutz``). Liegt schon ein Manifest da, ist die Version abgelegt: dann nur mit
+    ``ueberschreiben=True`` (vorher Sicherung der ganzen Version im Papierkorb, nicht bei abgenommenen Versionen).
+    Erlaubt bleibt das Fortschreiben desselben Manifests (gelesen, ergänzt, zurückgeschrieben: gleiches ``erstellt``
+    und gleiche ``version``) – wie ``manifest_aendern``, mit dem Felder einzeln geändert werden."""
+    vd = Path(version_dir)
+    if versionsschutz.ist_abgelegt(vd) and not versionsschutz.ist_fortschreibung(vd, daten):
+        if not ueberschreiben:
+            raise VersionGeschuetzt(
+                f"{vd.parent.parent.name} {vd.name} ist schon abgelegt (manifest.json vorhanden) und wird nicht "
+                "überschrieben. Lege eine neue Version an (projekte.neue_version) – oder, nur für eine eigene, noch "
+                "nicht abgenommene Version: versionsschutz.ersetzen_vorbereiten(vd, grund) bzw. "
+                "manifest_schreiben(…, ueberschreiben=True, grund=…) mit Sicherung im Papierkorb.")
+        if versionsschutz._status(vd) in versionsschutz.EINGEFROREN:
+            raise VersionGeschuetzt(f"{vd.parent.parent.name} {vd.name} ist abgenommen und damit eingefroren.")
+        versionsschutz.sichern(vd, grund or "Manifest überschrieben")
+    d.json_schreiben(vd / "manifest.json", daten)
+    versionsschutz.schuetzen(vd)
 
 
 def manifest_lesen(version_dir) -> dict:
@@ -19,9 +39,10 @@ def manifest_lesen(version_dir) -> dict:
 
 
 def manifest_aendern(version_dir, **felder) -> dict:
+    """Einzelne Felder ändern (Status, Abnahme, Anmerkung …) – manifest.json bleibt dafür beschreibbar."""
     m = manifest_lesen(version_dir)
     m.update(felder)
-    manifest_schreiben(version_dir, m)
+    d.json_schreiben(Path(version_dir) / "manifest.json", m)
     return m
 
 
@@ -320,6 +341,14 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
         out += grundriss.pruefpunkte(vd)
     except Exception as e:  # noqa: BLE001
         out.append({"punkt": "Grundriss", "ok": False, "text": f"Grundriss nicht prüfbar: {e}"})
+
+    # VS1: abgelegte Version noch vollständig? (leer trotz Manifest, Dateien fehlen oder geändert) – nur bei Befund
+    try:
+        punkt_vs = versionsschutz.pruefpunkt(vd)
+    except Exception as e:  # noqa: BLE001
+        punkt_vs = {"punkt": "Version vollständig", "ok": None, "text": f"nicht prüfbar: {e}"}
+    if punkt_vs:
+        out.append(punkt_vs)
 
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen

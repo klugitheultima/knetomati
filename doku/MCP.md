@@ -185,3 +185,51 @@ Regeln (Vorgaben der Spiel-Session): keine automatische Normalisierung bei SFX u
 `lautstaerke_db` angleichen, nur wenn es nötig ist. Ziele je Klasse: Sprache −16, Bewohner −20, Gewirr −26,
 Maschinenschleife −22, Atmo −26 LUFS-I (±2), kurze SFX Spitze −6 bis −3 dBFS, alles ≤ −1 dBTP. Musik bleibt original.
 Abnehmen kann nur Timo; Stimmen brauchen eine Freigabe der sprechenden Person.
+
+### Stimmen (AU2)
+
+Zielstimmen für Stimmumwandlung und Sprachausgabe. Die Werkzeuge laufen als eigene Prozesse auf der GPU; vorher wird
+gewartet, bis die GPU frei ist (Sperre `/tmp/knetomati_gpu.lock`, ComfyUI, fremde Prozesse) – höchstens `warten_s`
+Sekunden (Standard 120), dann kommt eine Meldung. Niemandem wird die GPU weggenommen.
+
+- `ton_stimmen(projekt)` – Zielstimmen (Projekt + global) mit `ref`, `art` (`person` | `synthetisch`), `verwendbar`,
+  `grund`, Beschreibung; dazu Werkzeugstatus, GPU-Zustand und die Umwandlungs-Regler mit Erklärung.
+- `ton_stimme_erfinden(projekt, name, beschreibung, probetext?, global?, sprache?)` – neue **synthetische** Stimme per
+  Qwen3-TTS VoiceDesign („rauer älterer Hafenarbeiter, tiefe Stimme“). Keine echten Personen nachbauen. Stimmen echter
+  Personen legt nur Timo in der App an – mit Einwilligung (wer, wann, wofür).
+- `ton_umwandeln(projekt, ton, stimme, version?, diffusion_steps?, cfg_rate?, tonhoehe_hs?)` – Seed-VC: Timos Aufnahme
+  bekommt die Klangfarbe der Zielstimme → neue Version (`quelle: "umwandlung"`, `basis` = Original, das erhalten bleibt).
+  `diffusion_steps` 4–60 (Standard 25; 10 zum Probehören), `cfg_rate` 0–1 (Nähe zur Zielstimme, 0,7),
+  `tonhoehe_hs` −12…12 (danach, Klangfarbe bleibt).
+- `ton_sprechen(projekt, stimme, line_id? | ton? | text?, sprache?, angleichen?)` – Qwen3-TTS spricht eine Zeile ohne
+  Aufnahme mit einer **synthetischen** Stimme → neue Version (`quelle: "tts"`); `angleichen` (Standard) gleicht per
+  Seed-VC an die Referenz an, damit alle Zeilen einer Figur gleich klingen.
+
+Gesperrte Stimmen (Einwilligung fehlt oder widerrufen, Seed-VC-Beispielstimmen) werden mit Grund abgelehnt. Fehlt ein
+Werkzeug, kommt eine Meldung mit dem Hinweis, wo der Pfad eingestellt wird.
+
+### Geräusche erzeugen und Ton an 3D-Clips (AU3)
+
+- `ton_erzeugen(projekt, prompt, beschreibung?, name?, ton?, auftrag?, dauer_s?, varianten?, varianten_nr?, seed?, steps?,
+  klasse?, art?, gruppe?, aktion?, bezug?, warten_s?)` – Stable Audio 3 Small SFX über ComfyUI. `prompt` auf **Englisch**
+  (das Modell versteht nur Englisch), `beschreibung` ist Timos deutscher Wunsch (fehlt `prompt`, wird grob über eine
+  Wortliste übersetzt – besser selbst einen guten englischen Prompt schreiben). Ohne `ton` entsteht ein neues Ton-Objekt
+  (art `sfx`, Lautheit `sfx_kurz`); mit `ton` bzw. `auftrag` (Ton-Auftrag, geht danach auf „abnahme“) kommen weitere
+  Varianten dazu, `varianten_nr=[2]` erzeugt Variante 2 neu. Standard: 3 Varianten à 3 s (0,5–20 s, 1–5 Varianten),
+  Seeds `seed`, `seed+1` … Jede Variante wird eine **Version** mit `variante` (= `{nr}` im Spielpfad),
+  `quelle: "stable_audio_3_small_sfx"`, `erzeugung {prompt, seed, dauer_s, steps, …}` und `lizenz` (Stability AI
+  Community License; Text-Encoder T5Gemma unter den Gemma-Bedingungen). Gemessen wird wie immer (kurze SFX: Spitze −6 bis
+  −3 dBFS, True Peak ≤ −1 dBTP); angleichen nur mit `ton_bearbeiten` (`lautstaerke_db`), nie automatisch.
+  Läuft ComfyUI schon (Port 8188), geht der Graph in deren Warteschlange; sonst startet ComfyUI wie beim Kneten und wird
+  danach beendet. Die GPU-Sperre wird beachtet (höchstens `warten_s` warten).
+- `ton_an_clip(projekt, bereich, modell, version?, ton?, clip?, zeit_s?, zustand?, knoten?, art?, loop_id?, id?,
+  ereignisse?, entfernen?, nur_pruefen?)` – schreibt bzw. prüft `beilagen/ton.json` (format 1) einer 3D-Version:
+  Mit `ton` wird ein Ereignis gebaut (`dateien` = Lieferpfade aller Varianten des Tons), gleiche `id` ersetzt,
+  `art` `einmal|start|stop` (Schleifen bekommen eine `loop_id`), `zustand` statt `clip`/`zeit_s` für Dauerbetrieb.
+  Rückgabe mit Formatfehlern (dann wird nicht geschrieben) und Warnungen gegen das Modell (Clip, Zeit im Clip, Knoten).
+- `ton_sprechen` mit `rolle` oder `line_ids` (+ `nur_ohne_ton`) spricht einen **Stapel**: Qwen3-TTS lädt das Modell nur
+  einmal, danach gleicht Seed-VC jede Zeile an. Zeilen gibt es je Sprache: gleiche `line_id` auf `de` und `en` ist erlaubt
+  (Ton-ID der englischen Zeile: `<line_id>_en`).
+
+Ablauf für einen Ton-Auftrag „Geräusch“: Auftrag lesen → englischen Prompt formulieren → `ton_erzeugen(auftrag=…)` →
+`ton_ansehen` je Variante (Spitze/True Peak prüfen, ggf. `ton_bearbeiten` mit `lautstaerke_db`) → Timo hört und nimmt ab.

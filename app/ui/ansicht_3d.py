@@ -1796,7 +1796,7 @@ class Ansicht3DSeite(QWidget):
             ziel = ziel.with_name(ziel.name + ".glb")
         try:
             ziel.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(vd / "modell.glb", ziel)
+            shutil.copyfile(vd / "modell.glb", ziel)
         except OSError as e:
             self._meld(f"Speichern hat nicht geklappt: {e}", False)
             return False

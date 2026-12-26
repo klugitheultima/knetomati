@@ -545,7 +545,8 @@ def _raster(poly: np.ndarray, schritt: float, abstand: float) -> np.ndarray:
 # Netz aus der GLB
 
 class Netz:
-    """Sichtbare Dreiecke eines GLB in Modellkoordinaten (ohne ausgeblendete Knoten und Kollisionskörper), je Dreieck
+    """Sichtbare Dreiecke eines GLB in Modellkoordinaten (ohne ausgeblendete Knoten, ohne Zustandsknoten nach den
+    Kennzeichen-Regeln des Projekts wie ``damage_only`` und ohne Kollisionskörper), je Dreieck
     der Knotenindex und ob das Material Glas ist; dazu Knotenpfade, Eltern und Clips."""
 
     def __init__(self, glb_pfad):
@@ -559,12 +560,14 @@ class Netz:
         mats = [(m.get("name") or "").lower() for m in self.j.get("materials", [])]
         tris, knoten, glas = [], [], []
         ident = np.eye(4)
+        from core.dienste import kennzeichen        # Zustandsknoten nach Projekt-Kennzeichen (z. B. Wrack) zählen nicht
+        regeln = kennzeichen.regeln(self.pfad)
 
         def gehe(i, m, tiefe=0):
             if tiefe > 64 or i >= len(self.nodes):
                 return
             n = self.nodes[i]
-            if glb_info.ausgeblendet(n) or gelenke.ist_kollision(n.get("name", ""), n.get("extras")) \
+            if glb_info.ausgeblendet(n, regeln) or gelenke.ist_kollision(n.get("name", ""), n.get("extras")) \
                     or glb_info.nur_kollision(n.get("name", "")):
                 return
             m = m @ np.array(glb_info._matrix(n), float).reshape(4, 4).T
@@ -1292,7 +1295,9 @@ def schreiben(version_dir, grundriss: dict) -> Path:
     grundriss = normalisieren(grundriss)
     ziel = Path(version_dir) / "beilagen" / DATEI
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    ziel.write_text(json.dumps(grundriss, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    from core.dienste import versionsschutz
+    with versionsschutz.nachtrag(ziel):              # VS1: Beilage ergänzen in einer abgelegten Version
+        ziel.write_text(json.dumps(grundriss, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return ziel
 
 
@@ -1676,7 +1681,9 @@ def draufsicht(grundriss, ergebnis: dict | None = None, ziel=None, px_pro_m: flo
     roh = puffer.getvalue()
     if ziel:
         Path(ziel).parent.mkdir(parents=True, exist_ok=True)
-        Path(ziel).write_bytes(roh)
+        from core.dienste import versionsschutz
+        with versionsschutz.nachtrag(ziel):          # VS1: z. B. vorschau/grundriss.png einer abgelegten Version
+            Path(ziel).write_bytes(roh)
     return roh
 
 

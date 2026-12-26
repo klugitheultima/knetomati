@@ -14,10 +14,11 @@ from pathlib import Path
 
 from core.dienste import lizenzen
 from . import blender, gpu
-from .comfyui import (STANDARD_AUFLOESUNG, Abgebrochen, ComfyFehler, ComfyUI, ZeitgrenzeFehler, klartext_fehler,
+from .comfyui import (STANDARD_AUFLOESUNG, Abgebrochen, ComfyFehler, ComfyUI, KlartextFehler, ZeitgrenzeFehler, klartext_fehler,
                       naechste_stufe, rueckfall_hinweis, sonde_stufen, waehle_stufe)
 
-ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau", "materialien", "baugruppe")
+ARTEN = ("kneten", "reduzieren", "anpassen", "vorschau", "materialien", "baugruppe", "ton")
+KI_ARTEN = ("kneten", "ton")   # brauchen ComfyUI (GPU)
 GPU_WARTE_S = 5
 STANDARD_DREIECKE = 50000
 FREMD_MB = 2048
@@ -178,7 +179,7 @@ class Warteschlange:
                 self._auftrag_status(job, "zurueck", text)
             finally:
                 with self._sperre:
-                    noch_ki = any(j["status"] == "wartend" and j["art"] == "kneten" for j in self._jobs.values())
+                    noch_ki = any(j["status"] == "wartend" and j["art"] in KI_ARTEN for j in self._jobs.values())
                 if not noch_ki and self.comfy.pid is not None:
                     self.comfy.stoppen()   # GPU wieder freigeben
 
@@ -293,6 +294,42 @@ class Warteschlange:
             pass
         return erg
 
+    def _job_ton(self, job):
+        """Geräusch erzeugen (AU3, Stable Audio 3 Small SFX) über dieselbe ComfyUI-Instanz wie das Kneten.
+        daten: siehe ``core.dienste.geraeusche.job_daten``. Abbrechen nimmt nur den eigenen Graphen zurück."""
+        from core.dienste import geraeusche, stimmen
+        d = job["daten"]
+        if d.get("auftrag"):
+            self._auftrag_status(job, "in_arbeit")
+
+        def melden(text, anteil):
+            self._aendere(job, meldung=text, anteil=round(float(anteil), 3))
+        lauf = stimmen.Lauf(beobachter=melden)
+        fertig = threading.Event()
+
+        def waechter():
+            while not fertig.wait(0.5):
+                if self._soll_abbrechen(job):
+                    lauf.abbrechen()
+                    return
+        threading.Thread(target=waechter, daemon=True).start()
+        try:
+            erg = geraeusche.job_ausfuehren(d, self.comfy, lauf)
+        except stimmen.Abgebrochen as e:
+            raise Abgebrochen("Abgebrochen") from e
+        except Exception as e:  # noqa: BLE001
+            self._protokoll(job, f"Geräusch erzeugen: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+            raise KlartextFehler(geraeusche.klartext(e)) from e
+        finally:
+            fertig.set()
+        try:
+            self.comfy.freigeben()   # Modelle aus der GPU entladen (ComfyUI selbst beendet der Arbeiter danach)
+        except Exception:  # noqa: BLE001
+            pass
+        if d.get("auftrag"):
+            self._auftrag_status(job, "abnahme", "Geräusch " + ", ".join(f"v{n}" for n in erg["versionen"]) + " zur Abnahme bereit")
+        return erg
+
     def _teile_der_kette(self, ds, d: dict) -> list:
         """Teile-Spec für die Kneten-Kette: `daten["teile"]`, sonst Feld `teile` des Auftrags."""
         if d.get("teile"):
@@ -326,7 +363,7 @@ class Warteschlange:
             erg = materialien.anwenden_auf_datei(d["projekt"], vdir / "modell.glb", tmp / "materialien.glb", plaetze, d.get("material_optionen"),
                                                  oben=oben)
             farben = vdir / materialien.QUELLE_DATEI   # Kopie mit Vertexfarben für „Diese Fläche = …“
-            shutil.copy2(vdir / "modell.glb", farben)
+            shutil.copyfile(vdir / "modell.glb", farben)
             os.replace(tmp / "materialien.glb", vdir / "modell.glb")
             namen = _glb_materialien(vdir / "modell.glb")
             felder = materialien.manifest_felder(erg, plaetze, n, namen, materialien.QUELLE_DATEI)

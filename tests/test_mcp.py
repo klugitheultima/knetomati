@@ -36,7 +36,9 @@ def test_initialize_und_liste():
                      "schaden_erzeugen", "zustaende_pruefen", "grundriss_pruefen",
                      "paket_bauen", "pakete_exportieren", "paket_pruefen",
                      "ki_anmelden", "chat_lesen", "chat_schreiben", "chat_offen", "chat_warten", "runde_lesen",
-                     "ton_liste", "ton_ansehen", "ton_bearbeiten", "ton_anlegen"}
+                     "ton_liste", "ton_ansehen", "ton_bearbeiten", "ton_anlegen",
+                     "ton_stimmen", "ton_stimme_erfinden", "ton_umwandeln", "ton_sprechen",
+                     "ton_erzeugen", "ton_an_clip"}
     assert not any("abnehm" in n for n in namen)
     assert "error" in rpc("quatsch")
 

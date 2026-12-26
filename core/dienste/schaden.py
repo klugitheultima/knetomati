@@ -455,9 +455,13 @@ def messen(lods: dict[str, Path], uebergaenge: list[dict] | None = None, vorlage
 
 
 def json_schreiben(ziel, daten: dict) -> Path:
+    """Beilage schreiben. In einer schon abgelegten Version als Nachtrag (VS1: Schutz kurz aufheben, Prüfsumme im
+    Manifest nachziehen; abgenommene Versionen verweigern)."""
+    from core.dienste import versionsschutz
     ziel = Path(ziel)
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    ziel.write_text(json.dumps(daten, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with versionsschutz.nachtrag(ziel):
+        ziel.write_text(json.dumps(daten, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return ziel
 
 
@@ -1067,7 +1071,8 @@ def erzeugen(projekt: str, bereich: str, modell: str, spec: dict, quell_version:
         _vorschau(vdir / "modell.glb", st, vdir / "vorschau", oben)
         pr = version_pruefen(vdir, spec.get("budget"))
     except BaseException:
-        shutil.rmtree(vdir, ignore_errors=True)
+        from core.dienste import versionsschutz
+        versionsschutz.nur_unfertige_entfernen(vdir)   # VS1: nie eine schon abgelegte Version löschen
         raise
     gi = glb_info.info(vdir / "modell.glb")
     man = {k: v for k, v in qman.items() if k not in ("dateien", "status", "erstellt", "version", "hinweise")}

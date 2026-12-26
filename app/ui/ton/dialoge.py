@@ -74,8 +74,9 @@ class AuftragDialog(_Basis):
         self.form.addRow("Beschreibung", mit_mikro(self.text))
         self.form.addRow("Gehört zu Modell", self.modell)
         self.form.addRow("Clip", self.clip)
-        self.lay.addWidget(label("Der Auftrag landet bei der KI wie beim 3D-Modell. Erzeugen aus Text kommt in Phase 2; "
-                                 "bis dahin kann die KI eine Datei liefern oder du nimmst selbst etwas auf.", "klein", wort=True))
+        self.lay.addWidget(label("Der Auftrag landet bei der KI wie beim 3D-Modell. Geräusche und Ambiente kann sie mit "
+                                 "Stable Audio erzeugen – oder du klickst in der Übersicht beim Auftrag auf „🎲 Erzeugen“.",
+                                 "klein", wort=True))
         self._knoepfe("Auftrag anlegen")
 
     def _pruefen(self):

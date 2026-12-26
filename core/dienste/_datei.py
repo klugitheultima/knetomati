@@ -33,9 +33,18 @@ def jetzt() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def schreibschutz_beachten(pfad: Path) -> None:
+    """Atomares Ersetzen (os.replace) ginge auch über schreibgeschützte Dateien hinweg. Datendateien abgelegter
+    Versionen sind schreibgeschützt (VS1, ``versionsschutz``) – sie werden hier wie bei ``open(…, "w")`` verweigert."""
+    if pfad.is_file() and not os.access(pfad, os.W_OK):
+        raise PermissionError(f"{pfad.name} ist schreibgeschützt (Datei einer abgelegten Version?) – nicht ersetzt: "
+                              f"{pfad}")
+
+
 def schreiben(pfad: Path, inhalt: str | bytes) -> Path:
-    """Atomar schreiben (tmp-Datei + os.replace)."""
+    """Atomar schreiben (tmp-Datei + os.replace). Schreibgeschützte Ziele werden nicht ersetzt."""
     pfad = Path(pfad)
+    schreibschutz_beachten(pfad)
     pfad.parent.mkdir(parents=True, exist_ok=True)
     daten = inhalt.encode("utf-8") if isinstance(inhalt, str) else inhalt
     fd, tmp = tempfile.mkstemp(dir=pfad.parent, prefix=".tmp_", suffix=pfad.suffix)
@@ -74,8 +83,9 @@ def sha256_datei(pfad: Path) -> str:
 
 
 def kopieren(quelle: Path, ziel: Path) -> Path:
-    """Datei atomar kopieren."""
+    """Datei atomar kopieren (ohne Rechte zu übernehmen). Schreibgeschützte Ziele werden nicht ersetzt."""
     ziel = Path(ziel)
+    schreibschutz_beachten(ziel)
     ziel.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=ziel.parent, prefix=".tmp_", suffix=ziel.suffix)
     os.close(fd)

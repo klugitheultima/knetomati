@@ -24,6 +24,7 @@ ART = {   # Symbol, Wort im Satz, Wort als Etikett
     "bereich": ("🧱", "den Bereich", "Bereich"),
     "modell": ("🧊", "das Modell", "Modell"),
     "version": ("🕘", "die Version", "Version"),
+    "sicherung": ("💾", "die Sicherung", "Sicherung"),   # VS1: Kopie vor bewusstem Überschreiben einer Version
 }
 
 
@@ -42,7 +43,7 @@ def umfang_text(info: dict) -> str:
     teile = []
     if info.get("art") in ("projekt", "bereich") and info.get("modelle"):
         teile.append(_mehrzahl(info["modelle"], "Modell", "Modelle"))
-    if info.get("art") != "version":
+    if info.get("art") not in ("version", "sicherung"):
         teile.append(_mehrzahl(info.get("versionen", 0), "Version", "Versionen"))
     teile.append(pk.groesse_text(info.get("groesse_bytes", 0)) if pk else "")
     return ", ".join(t for t in teile if t)

@@ -782,7 +782,8 @@ def baugruppe_bauen(projekt: str, bereich: str, modell: str, quell_version: int 
         blender.vorschau(vdir / "modell.glb", vdir / "vorschau" / "ansicht", oben=oben)
         info = blender.messen(vdir / "modell.glb", oben)
     except BaseException:
-        shutil.rmtree(vdir, ignore_errors=True)   # keine halbe Version stehen lassen
+        from core.dienste import versionsschutz
+        versionsschutz.nur_unfertige_entfernen(vdir)   # keine halbe Version zurücklassen (nie eine abgelegte)
         raise
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

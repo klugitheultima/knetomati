@@ -474,7 +474,7 @@ def speichern(projekt: str, tid: str, **felder) -> dict:
 
 def liste(projekt: str, art: str | None = None) -> list[dict]:
     """Alle Ton-Objekte des Projekts (kurz): [{id, schluessel, name, bereich, art, klasse, status, versionen, laenge_s,
-    lufs, true_peak_dbtp, version}]"""
+    lufs, true_peak_dbtp, version, varianten (Anzahl), …}]"""
     out = []
     for td in _alle_dirs(projekt):
         t = d.json_lesen(td / "ton.json", {})
@@ -483,11 +483,13 @@ def liste(projekt: str, art: str | None = None) -> list[dict]:
         vs = versionen_liste(td)
         man = manifest_lesen(td / "versionen" / f"v{vs[-1]}") if vs else {}
         m = man.get("messung") or {}
+        nrn = {int(manifest_lesen(td / "versionen" / f"v{n}").get("variante") or 1) for n in vs}   # AU3: Varianten
         out.append({"id": td.name, "schluessel": schluessel(td.name), "name": t.get("name", td.name),
                     "bereich": td.parent.name, "art": t.get("art", "sfx"), "klasse": t.get("klasse", ""),
                     "status": man.get("status") or t.get("status", "neu"), "versionen": vs,
                     "version": vs[-1] if vs else None, "laenge_s": m.get("laenge_s"), "lufs": m.get("lufs"),
                     "true_peak_dbtp": m.get("true_peak_dbtp"), "rolle": t.get("rolle", ""), "line_id": t.get("line_id", ""),
+                    "sprache": t.get("sprache", ""), "varianten": len(nrn),
                     "erstellt": t.get("erstellt", "")})
     return out
 
@@ -518,7 +520,7 @@ def anlegen(projekt: str, name: str, art: str = "sfx", bereich: str | None = Non
         for k in ZUSATZ:
             if k in felder and felder[k] not in (None, "") and k != "klasse":
                 t[k] = felder[k]
-        if art == "stimme":                            # vorbereitet für die Stimmumwandlung (Phase 3)
+        if art == "stimme":                            # Zielstimme der Stimmumwandlung (AU2, core/dienste/stimmen.py)
             t.setdefault("zielstimme", "")
         d.json_schreiben(td / "ton.json", t)
     if datei is not None:
@@ -551,7 +553,7 @@ def neue_version(projekt: str, tid: str, wav, regler: dict | None = None, quelle
                  extra: dict | None = None, status: str = "abnahme") -> dict:
     """Legt v<n+1> an: ``wav`` → Master ton.wav (optional mit ``filter_``), misst, Wellenform, Manifest.
 
-    Manifest: {ton, version, art, klasse, quelle (ki|hand|aufnahme|fremd), erstellt, status, basis, regler,
+    Manifest: {ton, version, art, klasse, quelle (ki|hand|aufnahme|fremd|umwandlung|tts), erstellt, status, basis, regler,
     nur_vorschau, kette, messung {laenge_s, lufs, true_peak_dbtp, spitze_dbfs, lra, abtastrate, kanaele},
     master {format, abtastrate, bits}, lizenz, freigabe, bezug, Zusatzfelder (rolle, text, line_id …), dateien {sha256}}."""
     td = ton_pfad(projekt, tid)
@@ -574,6 +576,13 @@ def neue_version(projekt: str, tid: str, wav, regler: dict | None = None, quelle
     for k in ZUSATZ:
         if k in t and k not in ("klasse",):
             man[k] = t[k]
+    if basis is not None:                              # AU3: Variante und Erzeugung der Basis gelten weiter
+        bman = manifest_lesen(td / "versionen" / f"v{int(basis)}")
+        for k in ("variante", "erzeugung"):
+            if bman.get(k) is not None:
+                man[k] = bman[k]
+        if isinstance(bman.get("lizenz"), dict) and (bman.get("erzeugung") or not man.get("lizenz")):
+            man["lizenz"] = bman["lizenz"]
     if extra:
         man.update(extra)
     man["pruefung"] = pruefung(projekt, man)
@@ -632,8 +641,11 @@ def pruefung(projekt: str | None, man: dict) -> list[dict]:
     sp = m.get("spitze_dbfs")
     if k.get("spitze") and sp is not None:
         lo, hi = k["spitze"]
-        out.append({"punkt": "spitze", "ok": lo - 0.5 <= sp <= hi + 0.5,
-                    "text": f"Spitze {sp:.1f} dBFS – Richtwert {lo:g} bis {hi:g} dBFS".replace(".", ",")})
+        ok_sp = lo - 0.5 <= sp <= hi + 0.5
+        out.append({"punkt": "spitze", "ok": ok_sp,
+                    "text": (f"Spitze {sp:.1f} dBFS – Richtwert {lo:g} bis {hi:g} dBFS"
+                             + ("" if ok_sp else f"; mit dem Lautstärke-Regler um {(lo + hi) / 2 - sp:+.1f} dB angleichen")
+                             ).replace(".", ",")})
     tp = m.get("true_peak_dbtp")
     grenze = profil(projekt)["true_peak_max"] if projekt else TRUE_PEAK_MAX
     if tp is not None:
@@ -646,9 +658,20 @@ def pruefung(projekt: str | None, man: dict) -> list[dict]:
     if art == "stimme":
         fr = man.get("freigabe") or {}
         ok = freigabe_ok(fr)
-        out.append({"punkt": "freigabe", "ok": ok,
-                    "text": (f"Freigabe von {fr.get('person')}: " + ", ".join(fr.get("verwendung") or []) if ok
-                             else "Freigabe der sprechenden Person fehlt (Pflicht für die Lieferung)")})
+        if man.get("quelle") == "tts":                 # AU2: synthetisch gesprochen – keine sprechende Person
+            out.append({"punkt": "freigabe", "ok": True,
+                        "text": "Synthetisch gesprochen (Qwen3-TTS) – keine sprechende Person, keine Freigabe nötig"})
+        elif ok and man.get("umwandlung") and not fr.get("umwandlung"):
+            out.append({"punkt": "freigabe", "ok": False,
+                        "text": f"{fr.get('person')} hat der Umwandlung der Stimme nicht zugestimmt (Freigabe ergänzen)"})
+        else:
+            out.append({"punkt": "freigabe", "ok": ok,
+                        "text": (f"Freigabe von {fr.get('person')}: " + ", ".join(fr.get("verwendung") or []) if ok
+                                 else "Freigabe der sprechenden Person fehlt (Pflicht für die Lieferung)")})
+        if man.get("stimme_herkunft"):                 # AU2: Einwilligung bzw. Kennzeichen der Zielstimme
+            from core.dienste import stimmen
+            zok, ztext = stimmen.zielstimme_pruefen(projekt, man["stimme_herkunft"])
+            out.append({"punkt": "zielstimme", "ok": zok, "text": ztext})
         if man.get("nur_vorschau"):
             out.append({"punkt": "trocken", "ok": True, "text": "Geliefert wird trocken: " + ", ".join(
                 REGLER[k_][0] for k_ in man["nur_vorschau"]) + " nur im Vorhören (macht das Spiel)"})
@@ -791,7 +814,7 @@ def abnehmen(projekt: str, tid: str, version: int | None = None, notiz: str = ""
     Stimmen, Lizenz bei Musik), wird nicht abgenommen (PermissionError)."""
     vd = version_pfad(projekt, tid, version)
     man = manifest_lesen(vd)
-    fehlt = [p["text"] for p in pruefung(projekt, man) if p["punkt"] in ("freigabe", "lizenz") and p["ok"] is False]
+    fehlt = [p["text"] for p in pruefung(projekt, man) if p["punkt"] in ("freigabe", "lizenz", "zielstimme") and p["ok"] is False]
     if fehlt:
         raise PermissionError("Abnehmen geht noch nicht: " + "; ".join(fehlt))
     vorher = man.get("status", "abnahme")
@@ -834,6 +857,9 @@ def lieferpfad(projekt: str | None, man: dict, endung: str, t: dict | None = Non
     if not werte.get("sprache"):
         werte["sprache"] = "de"
     rel = vorlage.format_map(werte)
+    if "{nr}" not in vorlage and int(man.get("variante") or 1) > 1:   # AU3: Varianten dürfen sich nicht überschreiben
+        stamm, punkt, end = rel.rpartition(".")
+        rel = f"{stamm}_{werte['nr']}.{end}" if punkt else f"{rel}_{werte['nr']}"
     rel = re.sub(r"/{2,}", "/", rel).strip("/")
     teile = [x for x in rel.split("/") if x not in ("", ".", "..")]
     return "/".join(teile)
@@ -889,7 +915,8 @@ def bereitstellen(projekt: str, tid: str, n: int) -> Path:
     lman = {k: v for k, v in man.items() if k not in ("dateien", "pruefung")}
     lman.update({"lieferung": {"datei": rel, **{k: lief.get(k) for k in ("format", "abtastrate", "kanaele", "qualitaet", "bits")},
                                "messung": nach, "trocken": bool(man.get("nur_vorschau"))},
-                 "herkunft": {"quelle": man.get("quelle"), "eingaben": man.get("eingaben", []), "programm": "Knet-O-MatI"},
+                 "herkunft": {"quelle": man.get("quelle"), "eingaben": man.get("eingaben", []), "programm": "Knet-O-MatI",
+                              **{k: man[k] for k in ("umwandlung", "tts", "erzeugung") if man.get(k)}},
                  "nutzungsrechte": _lizenz_block(man), "bezug": man.get("bezug")})
     tp = nach.get("true_peak_dbtp")
     if tp is not None and tp > profil(projekt)["true_peak_max"]:
@@ -917,9 +944,12 @@ def _lizenz_block(man: dict) -> dict:
     elif lic:
         out = {"art": str(lic)}
     else:
-        out = {"art": "eigen" if man.get("quelle") in ("aufnahme", "hand", "ki") and man.get("art") != "musik" else "unklar"}
+        out = {"art": "eigen" if man.get("quelle") in ("aufnahme", "hand", "ki", "umwandlung", "tts")
+               and man.get("art") != "musik" else "unklar"}
     if man.get("art") == "stimme":
         out["freigabe"] = man.get("freigabe") or None
+        if man.get("stimme_herkunft"):                 # AU2: Zielstimme (Einwilligung bzw. „synthetisch“)
+            out["zielstimme"] = man["stimme_herkunft"]
     return out
 
 
@@ -1002,12 +1032,19 @@ AUFNAHME_KETTE = ("silenceremove=start_periods=1:start_threshold=-50dB:start_sil
                   "highpass=f=70,afftdn=nr=10:nf=-45")
 
 
+# Mit deep-filter (AU2) entfällt afftdn – deep-filter ist die stärkere Rauschminderung, nur für Sprache gedacht.
+AUFNAHME_KETTE_DF = ("silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,"
+                     "areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.15,areverse,"
+                     "highpass=f=70")
+
+
 def aufnahme_speichern(projekt: str, roh_wav, zeile: dict, freigabe: dict | None = None, tid: str | None = None,
-                       erkannt: str | None = None) -> dict:
+                       erkannt: str | None = None, entrauschen: bool = False) -> dict:
     """Rohaufnahme einer Textzeile → Ton-Objekt der Art „stimme“ (neu oder neue Version von ``tid``).
 
-    ``zeile`` = {line_id, rolle, sprache, text, untertitel, klasse?}. Rolle, Text usw. stehen im Manifest; „zielstimme“
-    ist vorbereitet (Stimmumwandlung kommt in Phase 3). ``erkannt``: was Whisper verstanden hat (mit Abweichung)."""
+    ``zeile`` = {line_id, rolle, sprache, text, untertitel, klasse?, zielstimme?}. Rolle, Text usw. stehen im Manifest.
+    ``erkannt``: was Whisper verstanden hat (mit Abweichung). ``entrauschen``: deep-filter statt afftdn (falls
+    eingerichtet; sonst bleibt es bei afftdn und das steht in „automatik“)."""
     felder = {k: zeile.get(k) for k in ("line_id", "rolle", "sprache", "text", "untertitel") if zeile.get(k)}
     felder["zielstimme"] = zeile.get("zielstimme") or ""
     if freigabe:
@@ -1018,8 +1055,7 @@ def aufnahme_speichern(projekt: str, roh_wav, zeile: dict, freigabe: dict | None
         text = str(zeile.get("text") or "").strip()
         kurz = text if len(text) <= 40 else text[:38].rstrip() + " …"
         name = (f"{zeile['rolle']}: {kurz}" if zeile.get("rolle") else kurz) or zeile.get("line_id") or "Aufnahme"
-        t = anlegen(projekt, name, "stimme", bereich=zeile.get("bereich") or "stimmen",
-                    id=zeile.get("line_id") or None, **felder)
+        t = anlegen(projekt, name, "stimme", bereich=zeile.get("bereich") or "stimmen", id=zeilen_ton_id(zeile), **felder)
         tid = t["id"]
     else:
         felder_setzen(projekt, tid, **felder)
@@ -1029,11 +1065,32 @@ def aufnahme_speichern(projekt: str, roh_wav, zeile: dict, freigabe: dict | None
     extra = {}
     if erkannt is not None:
         extra["erkannt"] = {"text": erkannt, **text_vergleich(zeile.get("text", ""), erkannt)}
+    kette, quelle_ = AUFNAHME_KETTE, roh_ziel
     extra["automatik"] = "Stille getrimmt, Rauschminderung leicht (afftdn), keine Lautheits-Normalisierung"
-    erg = neue_version(projekt, tid, roh_ziel, quelle_art="aufnahme", notiz="Aufnahme", filter_=AUFNAHME_KETTE,
-                       eingaben=[f"quellen/{roh_ziel.name}"], extra=extra)
-    zeile_ton_setzen(projekt, zeile.get("line_id") or "", tid)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="knetomati_auf_") as tmp:
+        if entrauschen:
+            from core.dienste import stimmen
+            try:
+                quelle_ = stimmen.entrauschen(roh_ziel, Path(tmp) / "entrauscht.wav")
+                kette = AUFNAHME_KETTE_DF
+                extra["automatik"] = ("Stille getrimmt, entrauscht mit DeepFilterNet (deep-filter), "
+                                      "keine Lautheits-Normalisierung")
+            except Exception as e:  # noqa: BLE001 – Werkzeug fehlt o. ä.: afftdn bleibt
+                extra["automatik"] += f"; deep-filter nicht genutzt: {str(e)[:160]}"
+        erg = neue_version(projekt, tid, quelle_, quelle_art="aufnahme", notiz="Aufnahme", filter_=kette,
+                           eingaben=[f"quellen/{roh_ziel.name}"], extra=extra)
+    zeile_ton_setzen(projekt, zeile.get("line_id") or "", tid, zeile.get("sprache") or None)
     return {"ton": tid, **erg}
+
+
+def zeilen_ton_id(zeile: dict | None) -> str | None:
+    """Wunsch-ID des Ton-Objekts einer Zeile: line_id, bei anderen Sprachen als Deutsch mit „_<sprache>“."""
+    lid = str((zeile or {}).get("line_id") or "").strip()
+    if not lid:
+        return None
+    spr = str((zeile or {}).get("sprache") or "de").strip()
+    return lid if spr in ("", "de") else f"{lid}_{spr}"
 
 
 def _woerter(t: str) -> list[str]:
@@ -1093,10 +1150,11 @@ def zeilen_setzen(projekt: str, liste_: list[dict]) -> list[dict]:
     for i, z in enumerate(liste_ or [], 1):
         if not isinstance(z, dict) or not str(z.get("text") or "").strip():
             continue
+        spr = str(z.get("sprache") or "de").strip() or "de"
         lid = str(z.get("line_id") or "").strip() or f"{d.slug(z.get('rolle') or 'zeile')}.{i:02d}"
-        lid = d.eindeutig(lid, lambda k: k in gesehen)
-        gesehen.add(lid)
-        e = {"line_id": lid, "rolle": str(z.get("rolle") or "").strip(), "sprache": str(z.get("sprache") or "de").strip(),
+        lid = d.eindeutig(lid, lambda k: (k, spr) in gesehen)     # gleiche line_id je Sprache einmal (de/en)
+        gesehen.add((lid, spr))
+        e = {"line_id": lid, "rolle": str(z.get("rolle") or "").strip(), "sprache": spr,
              "text": str(z["text"]).strip(), "untertitel": str(z.get("untertitel") or z["text"]).strip()}
         for k in ("ton", "klasse", "zielstimme"):
             if z.get(k):
@@ -1113,12 +1171,13 @@ def zeile_hinzu(projekt: str, text: str, rolle: str = "", line_id: str = "", spr
     return zeilen_setzen(projekt, z)[-1]
 
 
-def zeile_ton_setzen(projekt: str, line_id: str, tid: str) -> None:
+def zeile_ton_setzen(projekt: str, line_id: str, tid: str, sprache: str | None = None) -> None:
+    """Ton-Objekt an die Zeile hängen. Mit ``sprache`` nur an die Zeile dieser Sprache (de/en mit gleicher line_id)."""
     if not line_id:
         return
     z = zeilen(projekt)
     for e in z:
-        if e.get("line_id") == line_id:
+        if e.get("line_id") == line_id and (not sprache or (e.get("sprache") or "de") == sprache):
             e["ton"] = ton_id(tid)
     d.json_schreiben(_zeilen_pfad(projekt), z)
 

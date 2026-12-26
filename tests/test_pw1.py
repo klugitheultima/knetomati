@@ -374,3 +374,18 @@ def test_geschlossene_laeden_zaehlen_nicht_als_hindernis(tmp_path):
     assert _p(gr.pruefen(glb, pl))["Grundriss: Öffnungen frei"]["ok"] is True
     pl["geschosse"][0]["oeffnungen"][1]["knoten_laeden"] = "Laden"
     assert any("knoten_laeden" in f for f in gr.schema_pruefen(pl)["fehler"])
+
+
+def test_zustandsknoten_nach_kennzeichen_zaehlen_nicht(tmp_path):
+    """Ein Wrack-Knoten (extras.damage_only nach den Projekt-Kennzeichen) ist im Grundzustand nicht da und versperrt
+    darum auch keine Öffnung."""
+    from core.dienste import kennzeichen
+    glb = haus(tmp_path / "h.glb", laden_zu=True, laden_extras={"damage_only": True})
+    pl = plan()
+    kennzeichen.regeln_setzen(None)
+    assert _p(gr.pruefen(glb, pl))["Grundriss: Öffnungen frei"]["ok"] is False      # ohne Regeln: Hindernis
+    kennzeichen.regeln_setzen([{"id": "wrack", "extras": "damage_only", "art": "schaden", "zustand": "zerstoert"}])
+    try:
+        assert _p(gr.pruefen(glb, pl))["Grundriss: Öffnungen frei"]["ok"] is True
+    finally:
+        kennzeichen.regeln_setzen(None)

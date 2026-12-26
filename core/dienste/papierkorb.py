@@ -144,6 +144,40 @@ def loeschen(projekt: str, bereich=None, modell=None, version=None, jobs=None) -
     return meta
 
 
+def sicherung_anlegen(version_dir: Path, grund: str = "") -> dict:
+    """Kopie einer Version in den Papierkorb (Art „sicherung“), bevor sie bewusst überschrieben wird (VS1).
+
+    Das Original bleibt liegen. ``wiederherstellen`` klappt erst, wenn am alten Platz nichts mehr liegt (Version vorher
+    selbst in den Papierkorb legen); ``endgueltig_leeren`` räumt die Sicherung wie jeden Eintrag weg."""
+    p = Path(version_dir)
+    if not p.is_dir():
+        raise FileNotFoundError(f"Version nicht gefunden: {p}")
+    modell_dir = p.parent.parent
+    try:
+        original = str(p.relative_to(pfade.daten()))
+    except ValueError:
+        original = str(p)
+    teile = Path(original).parts
+    projekt = teile[1] if len(teile) > 1 and teile[0] == "projekte" else None
+    bereich = teile[3] if len(teile) > 3 and teile[2] == "bereiche" else None
+    stempel = datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = f"{modell_dir.name} {p.name}"
+    eintrag = d.eindeutig(f"{stempel}_sicherung_{d.slug(name)}", lambda k: (wurzel() / k).exists())
+    ed = wurzel() / eintrag
+    ed.mkdir(parents=True)
+    try:
+        shutil.copytree(p, ed / "inhalt", symlinks=True)
+    except Exception:
+        shutil.rmtree(ed, ignore_errors=True)
+        raise
+    meta = {"eintrag": eintrag, "art": "sicherung", "name": name, "projekt": projekt, "bereich": bereich,
+            "modell": modell_dir.name, "version": int(p.name[1:]) if p.name[1:].isdigit() else None,
+            "original": original, "geloescht": d.jetzt(), "grund": str(grund or ""),
+            "groesse_bytes": _groesse(ed / "inhalt"), "versionen": 1, "modelle": 0, "auftraege": []}
+    d.json_schreiben(ed / "meta.json", meta)
+    return meta
+
+
 def liste() -> list[dict]:
     """Alle Einträge, neueste zuerst."""
     w = wurzel()

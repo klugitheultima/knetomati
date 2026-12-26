@@ -13,7 +13,8 @@ AKTIV = ("wartend", "laeuft", "wartet_gpu")
 def job_titel(job: dict) -> str:
     d = job.get("daten", {})
     return {"kneten": "Kneten", "reduzieren": "Reduzieren", "anpassen": "Anpassen", "materialien": "Materialien",
-            "vorschau": "Vorschau"}.get(job.get("art"), job.get("art", "Auftrag")) + (f" – {d['modell']}" if d.get("modell") else "")
+            "vorschau": "Vorschau", "ton": "Geräusch erzeugen"}.get(job.get("art"), job.get("art", "Auftrag")) + (
+        f" – {d.get('name') or d['modell']}" if d.get("modell") else "")
 
 
 class JobAnzeige(Flaeche):

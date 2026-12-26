@@ -18,11 +18,12 @@ from app.ui.panel_stil import Hinweiskarte, ampel_zeile
 from app.ui.ton import ART_SYMBOL, status_farbe_text, zeit
 from app.ui.ton.dialoge import FreigabeDialog
 from app.ui.ton.spieler import Spieler
+from app.ui.ton.stimmen import LaufLeiste, StimmWahl, UmwandlungsRegler, laeufer
 from app.ui.ton.wellenform import Wellenform
 
 ENTPRELLEN_MS = 300
 PUNKTE = {"laenge": "Länge", "lautheit": "Lautheit", "spitze": "Spitze", "true_peak": "True Peak", "lizenz": "Lizenz",
-          "freigabe": "Freigabe", "trocken": "Trocken geliefert"}
+          "freigabe": "Freigabe", "trocken": "Trocken geliefert", "zielstimme": "Zielstimme"}
 
 
 def _ton():
@@ -102,6 +103,8 @@ class TonDetail(QWidget):
         self.spieler.position.connect(self._pos)
         self.spieler.laeuft_geaendert.connect(lambda an: self.b_spielen.setText("⏸ Pause" if an else "▶ Abspielen"))
         kontext.projekt_geaendert.connect(lambda _p: self.oeffnen(None))
+        if hasattr(kontext, "job_ereignis"):
+            kontext.job_ereignis.connect(self._job)
         self.oeffnen(None)
 
     # ---------- Aufbau
@@ -113,10 +116,19 @@ class TonDetail(QWidget):
         self.chip_art = label("")
         self.chip_status = label("")
         self.v_combo = QComboBox()
-        self.v_combo.setToolTip("Version")
+        self.v_combo.setToolTip("Version (bei Geräuschen mit Varianten: „v… · Variante …“)")
+        self.v_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.v_combo.activated.connect(lambda _i: self.oeffnen(self.tid, self.v_combo.currentData()))
+        self.b_erzeugen = knopf("🎲 Neu erzeugen …", klick=self.erzeugen,
+                                tip=("Neu erzeugen", "Diese Variante noch einmal mit Stable Audio erzeugen (Prompt, Dauer "
+                                     "und Seed änderbar). Ergebnis: neue Version derselben Variante."))
+        self.b_variante = knopf("➕ Variante anlegen", klick=self.variante_anlegen,
+                                tip=("Variante anlegen", "Noch eine Variante dieses Geräuschs (nächste Nummer {nr} im "
+                                     "Spielpfad) – erzeugt mit denselben Einstellungen und neuem Seed, bei Dateien aus "
+                                     "einer weiteren Datei."))
         self.kopf = zeile(knopf("← Übersicht", "leise", lambda: self.fenster.zeige("ton_uebersicht")), self.titel,
-                          self.chip_art, self.chip_status, "|", label("Version", "dim"), self.v_combo)
+                          self.chip_art, self.chip_status, "|", self.b_erzeugen, self.b_variante, label("Version", "dim"),
+                          self.v_combo)
         l.addWidget(self.kopf)
         self.leer = Hinweiskarte("🔊", "Kein Ton gewählt", "Öffne einen Ton in der Übersicht – oder sprich unter „Aufnahme“ etwas ein.",
                                  "🔊 Zur Übersicht", lambda: self.fenster.zeige("ton_uebersicht"))
@@ -183,6 +195,7 @@ class TonDetail(QWidget):
         rechts.setWidget(rinnen)
         unten.addWidget(rechts, 4)
         self.k_mess = karte()
+        self._baue_umwandeln()
         wk = karte()
         wk.layout().addWidget(label("Wünsche", "h3"))
         self.l_stelle = label("Klick in die Wellenform, um eine Stelle zu markieren – oder schreib einen allgemeinen Wunsch.",
@@ -215,6 +228,100 @@ class TonDetail(QWidget):
         self.k_info = karte()
         self.rspalte.addWidget(self.k_info)
 
+    def _baue_umwandeln(self):
+        """AU2: Karte „Stimme umwandeln“ (Seed-VC) und „Sprechen lassen“ (Qwen3-TTS) – nur bei Stimmen."""
+        self.k_umw = karte()
+        ul = self.k_umw.layout()
+        ul.addWidget(label("🎭 Stimme umwandeln", "h3"))
+        self.l_umw = label("Deine Aufnahme bekommt die Klangfarbe einer Zielstimme. Betonung und Pausen bleiben, "
+                           "das Ergebnis wird eine neue Version – mit „B: vorher“ hörst du das Original.", "klein", wort=True)
+        ul.addWidget(self.l_umw)
+        self.stimm_wahl = StimmWahl()
+        ul.addWidget(zeile(label("Zielstimme", "dim"), self.stimm_wahl, "|",
+                           knopf("🎭 Stimmen …", "leise", lambda: self.fenster.zeige("ton_stimmen"))))
+        self.umw_regler = UmwandlungsRegler()
+        ul.addWidget(self.umw_regler)
+        self.b_umw = knopf("🎭 Umwandeln", "primaer", self.umwandeln,
+                           tip=("Umwandeln", "Seed-VC rechnet im Hintergrund (eigener Prozess, Grafikkarte). "
+                                "Ist die GPU belegt, wartet es – Abbrechen geht jederzeit."))
+        self.b_tts = knopf("🤖 Text sprechen lassen", klick=self.sprechen_lassen,
+                           tip=("Sprechen lassen", "Qwen3-TTS spricht den Text dieser Zeile mit einer synthetischen "
+                                "Stimme – ohne Aufnahme. Ergebnis: neue Version mit Herkunft „tts“."))
+        ul.addWidget(zeile(self.b_tts, "|", self.b_umw))
+        self.umw_leiste = LaufLeiste(self.fenster)
+        ul.addWidget(self.umw_leiste)
+        self.l_umw_fehlt = label("", "warn", wort=True)
+        ul.addWidget(self.l_umw_fehlt)
+        self.stimm_wahl.currentIndexChanged.connect(lambda _i: self._umw_knoepfe())
+        laeufer(self.fenster).gestartet.connect(lambda _t: self._umw_knoepfe())
+        laeufer(self.fenster).fertig.connect(lambda *_: self._umw_knoepfe())
+        self.rspalte.addWidget(self.k_umw)
+
+    def _umw_zeigen(self):
+        ist_stimme = bool(self.tid) and self.t.get("art") == "stimme"
+        self.k_umw.setVisible(ist_stimme)
+        if not ist_stimme:
+            return
+        from core.dienste import stimmen
+        self.stimm_wahl.neu(self.kontext.projekt, self.t.get("zielstimme") or None)
+        ws = stimmen.werkzeug_status()
+        fehlt = [w["text"] for k, w in ws.items() if k in ("seedvc", "qwentts") and not w["ok"]]
+        self.l_umw_fehlt.setText(" ".join(fehlt))
+        self.l_umw_fehlt.setVisible(bool(fehlt))
+        self._umw_knoepfe()
+
+    def _umw_knoepfe(self):
+        if not hasattr(self, "b_umw"):
+            return
+        from core.dienste import stimmen
+        ws = stimmen.werkzeug_status()
+        frei = not laeufer(self.fenster).laeuft()
+        s = self.stimm_wahl.gewaehlt()
+        hat = bool(self.tid and self.t.get("versionen"))
+        self.b_umw.setEnabled(frei and hat and s is not None and ws["seedvc"]["ok"])
+        self.b_tts.setEnabled(frei and bool(self.tid) and bool(self.t.get("text")) and s is not None
+                              and s.get("art") == "synthetisch" and ws["qwentts"]["ok"])
+
+    def umwandeln(self):
+        s = self.stimm_wahl.gewaehlt()
+        if not self.tid or s is None:
+            self.fenster.melde("Wähl erst eine Zielstimme.", "info")
+            return
+        from core.dienste import stimmen
+        pid, tid, v, w = self.kontext.projekt, self.tid, self.version, self.umw_regler.werte()
+
+        def nachher(ok, erg):
+            if not ok:
+                self.fenster.melde(f"Umwandeln ging nicht: {erg}", "warn")
+                return
+            self.fenster.melde(f"v{erg['version']} klingt jetzt nach „{s['name']}“. Vergleich mit „B: vorher“.", "ok")
+            self.kontext.aktualisieren()
+            if self.tid == tid:
+                self.oeffnen(tid, erg["version"])
+        if not laeufer(self.fenster).starte(f"Umwandeln auf „{s['name']}“", stimmen.umwandeln, pid, tid, s["ref"], v,
+                                            w["diffusion_steps"], w["cfg_rate"], w["tonhoehe_hs"], nachher=nachher):
+            self.fenster.melde("Es läuft schon eine Umwandlung – erst warten oder abbrechen.", "info")
+
+    def sprechen_lassen(self):
+        s = self.stimm_wahl.gewaehlt()
+        if not self.tid or s is None or s.get("art") != "synthetisch":
+            self.fenster.melde("Wähl eine synthetische Stimme (✨).", "info")
+            return
+        from core.dienste import stimmen
+        pid, tid = self.kontext.projekt, self.tid
+
+        def nachher(ok, erg):
+            if not ok:
+                self.fenster.melde(f"Sprechen ging nicht: {erg}", "warn")
+                return
+            self.fenster.melde(f"v{erg['version']} gesprochen von „{s['name']}“.", "ok")
+            self.kontext.aktualisieren()
+            if self.tid == tid:
+                self.oeffnen(tid, erg["version"])
+        if not laeufer(self.fenster).starte(f"„{s['name']}“ spricht", stimmen.sprechen, pid, s["ref"], None, tid,
+                                            nachher=nachher):
+            self.fenster.melde("Es läuft schon etwas – erst warten oder abbrechen.", "info")
+
     def meldungs_zeile(self):
         return self.kopf, self.kopf.rect()
 
@@ -234,17 +341,36 @@ class TonDetail(QWidget):
         has = bool(self.tid and self.t.get("versionen"))
         self.leer.setVisible(not self.tid)
         self.inhalt.setVisible(bool(self.tid))
+        self._umw_zeigen()
         for w in (self.chip_art, self.chip_status, self.v_combo):
             w.setVisible(bool(self.tid))
+        self._erzeugen_knoepfe()
         if not self.tid:
             self.titel.setText("Ton")
             self.welle.setze(None, 0)
             return
         vs = self.t.get("versionen") or []
+        if not vs:                                  # AU2: nur Text (z. B. zum Sprechenlassen) – keine Wellenform
+            self.version = None
+            self.v_combo.clear()
+            self.titel.setText(self.t.get("name", self.tid))
+            self.man = {}
+            self.chip_art.setText(f"{ART_SYMBOL.get(self.t.get('art'), '')} {t.ART_TEXT.get(self.t.get('art'), '')}")
+            farbe, st = status_farbe_text(self.t.get("status"))
+            self.chip_status.setText(st)
+            self.chip_status.setStyleSheet(etikett_stil(farbe))
+            for b in (self.b_spielen, self.b_schleife, self.b_speichern, self.b_nach, self.b_ab, self.b_weg):
+                b.setEnabled(False)
+            self.b_freigabe.setVisible(self.t.get("art") == "stimme")
+            self.welle.setze(None, 0)
+            self._rechts()
+            self._umw_knoepfe()
+            return
         self.version = version if version in vs else (vs[-1] if vs else None)
         self.v_combo.clear()
+        nr_von = self._varianten_je_version()
         for n in reversed(vs):
-            self.v_combo.addItem(f"v{n}", n)
+            self.v_combo.addItem(f"v{n} · Variante {nr_von[n]}" if len(set(nr_von.values())) > 1 else f"v{n}", n)
         self.v_combo.setCurrentIndex(max(0, self.v_combo.findData(self.version)))
         self.titel.setText(self.t.get("name", self.tid))
         art = self.t.get("art", "sfx")
@@ -259,6 +385,7 @@ class TonDetail(QWidget):
                                      "(den Funk macht das Spiel)." if trocken else
                                      "Die Regler wirken sofort hörbar (kurz rechnen). Gespeichert wird erst mit „Als neue Version speichern“.")
         self.zuruecksetzen(still=True)          # Basis ist die fertige Datei der Version: Regler starten bei Standard
+        self._umw_knoepfe()
         self.ab.setze(0)
         self.ab.knoepfe[1].setEnabled(self._vorversion() is not None)
         for b in (self.b_spielen, self.b_schleife, self.b_speichern, self.b_nach, self.b_ab, self.b_weg):
@@ -268,13 +395,100 @@ class TonDetail(QWidget):
         self._quelle_laden()
         self._rechts()
 
+    # ---------- Erzeugen und Varianten (AU3)
+    def _varianten_je_version(self) -> dict:
+        if not self.tid:
+            return {}
+        from core.dienste import geraeusche
+        try:
+            return {n: nr for nr, vs in geraeusche.varianten(self.kontext.projekt, self.tid).items() for n in vs}
+        except FileNotFoundError:
+            return {}
+
+    def _erzeugen_knoepfe(self):
+        ok = bool(self.tid) and self.t.get("art") in ("sfx", "ambiente")
+        self.b_erzeugen.setVisible(ok)
+        self.b_variante.setVisible(ok)
+        if ok:
+            hat = bool(self.t.get("versionen"))
+            self.b_erzeugen.setText("🎲 Neu erzeugen …" if hat else "🎲 Erzeugen …")
+            self.b_variante.setEnabled(hat)
+
+    def erzeugen(self):
+        """Leeres Objekt: Varianten 1 … n erzeugen. Sonst: die gezeigte Variante neu erzeugen (neue Version, Basis = gezeigte)."""
+        if not self.tid:
+            return
+        from app.ui.ton.erzeugen import GeraeuschDialog, einreihen
+        from core.dienste import geraeusche
+        pid, tid = self.kontext.projekt, self.tid
+        e = geraeusche.letzte_erzeugung(pid, tid) or {}
+        hat = bool(self.t.get("versionen"))
+        nr = int((self.man or {}).get("variante") or 1)
+        dlg = GeraeuschDialog(self, f"Variante {nr} neu erzeugen" if hat else "Geräusch erzeugen",
+                              beschreibung=e.get("beschreibung") or self.t.get("beschreibung", ""), prompt=e.get("prompt", ""),
+                              name=None, dauer_s=e.get("dauer_s"), varianten=1 if hat else None, varianten_fest=hat,
+                              hinweis=(f"Ergebnis: neue Version von Variante {nr}; mit „B: vorher“ hörst du die alte."
+                                       if hat else ""))
+        if not dlg.exec():
+            return
+        dd = dlg.daten()
+        kw = {"varianten_nr": [nr], "basis": self.version} if hat else {"varianten": dd["varianten"]}
+        einreihen(self.fenster, self.kontext, tid, dd["prompt"], self.t.get("name", ""), dauer_s=dd["dauer_s"],
+                  seed=dd["seed"], beschreibung=dd["beschreibung"], **kw)
+
+    def variante_anlegen(self):
+        """Noch eine Variante: erzeugt (gleiche Einstellungen, neuer Seed) oder – bei Dateien – aus einer Datei."""
+        if not self.tid:
+            return
+        from app.ui.ton.erzeugen import einreihen
+        from core.dienste import geraeusche
+        pid, tid = self.kontext.projekt, self.tid
+        e = geraeusche.letzte_erzeugung(pid, tid)
+        if e:
+            einreihen(self.fenster, self.kontext, tid, e["prompt"], self.t.get("name", ""), dauer_s=e.get("dauer_s"),
+                      varianten=1, steps=e.get("steps"), beschreibung=e.get("beschreibung", ""))
+            return
+        from PySide6.QtWidgets import QFileDialog
+        pf, _ = QFileDialog.getOpenFileName(self, "Datei für die neue Variante", str(Path.home()),
+                                            "Ton (*.wav *.ogg *.mp3 *.flac *.opus);;Alle Dateien (*)")
+        if pf:
+            self.variante_aus_datei(pf)
+
+    def variante_aus_datei(self, pfad):
+        from core.dienste import geraeusche
+        pid, tid = self.kontext.projekt, self.tid
+
+        def fertig(ok, erg):
+            if not ok:
+                self.fenster.melde(f"Variante anlegen ging nicht: {erg}", "fehler")
+                return
+            self.fenster.melde(f"Variante {erg['manifest'].get('variante')} angelegt (v{erg['version']}).", "ok")
+            self.kontext.aktualisieren()
+            if self.tid == tid:
+                self.oeffnen(tid, erg["version"])
+        self.hg.starte(geraeusche.variante_aus_datei, pid, tid, pfad, fertig=fertig)
+
+    def _job(self, e: dict):
+        j = (e or {}).get("job") or {}
+        if j.get("art") != "ton" or j.get("status") != "fertig":
+            return
+        d = j.get("daten") or {}
+        if self.tid and d.get("ton") == self.tid and d.get("projekt") == self.kontext.projekt:
+            vs = (j.get("ergebnis") or {}).get("versionen") or []
+            self.oeffnen(self.tid, vs[0] if vs else None)
+
     def _vd(self, n=None) -> Path | None:
         if not self.tid:
             return None
         return kern.wert("ton.version_pfad", self.kontext.projekt, self.tid, n if n is not None else self.version, standard=None)
 
     def _vorversion(self) -> int | None:
-        vs = [n for n in (self.t.get("versionen") or []) if self.version is not None and n < self.version]
+        """Vergleichsversion für „B: vorher“: die Basis (z. B. das Original vor der Umwandlung), sonst die vorige."""
+        alle = self.t.get("versionen") or []
+        basis = (self.man or {}).get("basis")
+        if isinstance(basis, int) and basis in alle and self.version is not None and basis != self.version:
+            return basis
+        vs = [n for n in alle if self.version is not None and n < self.version]
         return vs[-1] if vs else None
 
     def _welle_laden(self):
@@ -514,7 +728,11 @@ class TonDetail(QWidget):
                   ("Sprache", self.t.get("sprache")), ("Lizenz", t._lizenz_text(self.t.get("lizenz"))),
                   ("Gruppe", self.t.get("gruppe")), ("Aktion", self.t.get("aktion")),
                   ("Bezug", " · ".join(f"{k}: {v}" for k, v in (self.t.get("bezug") or {}).items())),
-                  ("Quelle", self.man.get("quelle")), ("Regler", ", ".join(f"{t.REGLER[k][0]} {v:g}" for k, v in
+                  ("Quelle", self.man.get("quelle")), ("Zielstimme", (self.man.get("stimme_herkunft") or {}).get("name")),
+                  ("Variante", self.man.get("variante")),
+                  ("Prompt", (self.man.get("erzeugung") or {}).get("prompt")),
+                  ("Seed", (self.man.get("erzeugung") or {}).get("seed")),
+                  ("Regler", ", ".join(f"{t.REGLER[k][0]} {v:g}" for k, v in
                                                                           (self.man.get("regler") or {}).items() if k in t.REGLER))]
         for a, b in felder:
             if b:
