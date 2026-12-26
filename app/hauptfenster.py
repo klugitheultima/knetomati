@@ -24,7 +24,7 @@ from app.ui.ansicht_einstellungen import EinstellungenAnsicht
 from app.ui.ansicht_sonstige import BibliothekAnsicht, WissenAnsicht
 from app.ui.chat import LEISTE_SEITEN, ChatAnsicht, ChatLeiste
 from app.ui.ansicht_werkstatt import WerkstattAnsicht
-from app.ui.bausteine import Pille, Schalter, knopf, label
+from app.ui.bausteine import Pille, Schalter, Segment, knopf, label
 from app.ui.deko import (CYAN, Flaeche, LogoWidget, MAGENTA, MeshHintergrund, ORANGE, alpha, glow, male_icon, organisch)
 from app.ui import hovercard
 from app.ui.dialoge import FeedbackDialog, ImportDialog
@@ -32,8 +32,9 @@ from app.ui.jobanzeige import AKTIV, job_titel
 from app.ui.projektbaum import Projektbaum
 from app.ui.toast import ToastStapel, art_aus_text
 from app.ui.ueberlagerung import AblageEbene, Befehlspalette, Konfetti, KuerzelUebersicht, Tour
+from app.ui.ton import TON_ANSICHTEN, TON_LEISTE, TON_SEITEN_TEXT, seiten_bauen as ton_seiten_bauen   # AU1: Welt „Ton kneten“
 
-ANSICHTEN = [("auftraege", "📋", "Aufträge"), ("werkstatt", "🖐️", "Werkstatt"), ("ansicht", "🧊", "3D-Ansicht"),
+ANSICHTEN =[("auftraege", "📋", "Aufträge"), ("werkstatt", "🖐️", "Werkstatt"), ("ansicht", "🧊", "3D-Ansicht"),
              ("abnahme", "✅", "Entscheiden"), ("projekt", "📁", "Projekt &\nDateien"), ("bibliothek", "📦", "Bibliothek"),
              ("wissen", "🧠", "Wissen"), ("chat", "💭", "Chat")]
 # Unten in der Navigation, abgesetzt: Einstellungen (KI-Verbindung)
@@ -42,6 +43,11 @@ SEITEN_TEXT = {"auftraege": "Alle Aufträge als Tafel", "werkstatt": "Bild vorbe
                "abnahme": "Fertige Modelle annehmen oder nachbessern", "projekt": "Projektordner, Spiel verbinden, neues Projekt",
                "bibliothek": "Alle Modelle als Kacheln", "wissen": "Notizen und Projektwissen durchsuchen", "chat": "Werkstatt-Chat mit der Modellbau-KI",
                "einstellungen": "KI-Verbindung einrichten, Oberfläche (Schriftgröße / Zoom)"}
+
+# AU1: zwei Welten. Gemeinsam (in beiden Navigationen): Chat und Einstellungen.
+WELTEN = {"3d": [k for k, _s, _t in ANSICHTEN], "ton": [k for k, _s, _t in TON_ANSICHTEN] + ["chat"]}
+WELT_START = {"3d": "auftraege", "ton": "ton_uebersicht"}
+SEITEN_TEXT.update(TON_SEITEN_TEXT)
 
 MIN_BREITE = 1184          # Navigation 84 + Seiteninhalt mind. 1064 + Ränder; Projektbaum klappt darunter von selbst zu
 BAUM_AB = 1500
@@ -96,7 +102,13 @@ class NavKnopf(QToolButton):
             p.drawPath(pill)
         p.setOpacity(0.45 if self.spaeter else 1.0)
         farbe = QColor(FARBEN["auf_akzent"]) if an else (CYAN if hover else QColor("#d4ccf5"))
-        male_icon(p, self.schluessel, QPointF(self.width() / 2, 23), 22, farbe, leuchten=False)
+        if self.schluessel.startswith("ton_"):                          # AU1: Ton-Welt mit Symbolen statt Linien-Icons
+            fs = QFont(self.font())
+            fs.setPixelSize(22)
+            p.setFont(fs)
+            p.drawText(QRectF(0, 8, self.width(), 30), Qt.AlignCenter, self.symbol)
+        else:
+            male_icon(p, self.schluessel, QPointF(self.width() / 2, 23), 22, farbe, leuchten=False)
         f = QFont(self.font())
         f.setPixelSize(GROESSE["mini"])
         f.setBold(True)
@@ -350,6 +362,8 @@ class Hauptfenster(QMainWindow):
         self._projekte_laden(erste=True)
         self._chat_einrichten()
         self._fusszeile()
+        if merker.wert("welt", "3d") == "ton":          # AU1: zuletzt gewählte Welt
+            self.welt_setzen("ton")
         from app import nachtbetrieb
         self.nachtbetrieb = nachtbetrieb.einrichten(self, autostart)
         scr = QApplication.primaryScreen()
@@ -400,6 +414,13 @@ class Hauptfenster(QMainWindow):
         self.b_baum.setFixedSize(40, 38)
         self.b_baum.setChecked(True)
         h.insertWidget(1, self.b_baum)
+        self.welt = "3d"                                   # AU1: „🧊 3D kneten“ / „🔊 Ton kneten“
+        self._welt_seite = dict(WELT_START)                # zuletzt gezeigte Seite je Welt
+        self.welt_schalter = Segment(["🧊 3D kneten", "🔊 Ton kneten"],
+                                     tips=["3D-Modelle aus Bildern kneten", "Geräusche, Stimmen und Musik kneten"])
+        self.welt_schalter.setObjectName("weltschalter")
+        self.welt_schalter.geaendert.connect(lambda i: self.welt_setzen("ton" if i == 1 else "3d"))
+        h.addWidget(self.welt_schalter)
         h.addWidget(self.combo)
         self.b_suche = SuchKnopf()
         self.b_suche.clicked.connect(lambda: self.befehle_oeffnen())
@@ -446,6 +467,14 @@ class Hauptfenster(QMainWindow):
         nl.setSpacing(2)
         self.nav = {}
         for i, (key, sym, text) in enumerate(ANSICHTEN):
+            if key == "chat":                          # AU1: Navigation der Ton-Welt (versteckt in der 3D-Welt), vor dem Chat
+                for j, (tk, ts, tt) in enumerate(TON_ANSICHTEN):
+                    tb = NavKnopf(tk, ts, tt)
+                    tb.clicked.connect(lambda _=False, k=tk: self.zeige(k))
+                    hovercard.karte(tb, tt.replace("\n", " "), SEITEN_TEXT.get(tk, ""), f"Strg+{j + 1}")
+                    tb.hide()
+                    nl.addWidget(tb)
+                    self.nav[tk] = tb
             b = NavKnopf(key, sym, text)
             b.clicked.connect(lambda _=False, k=key: self.zeige(k))
             tasten = f"Strg+{i + 1}" if i < 7 else ""
@@ -472,6 +501,7 @@ class Hauptfenster(QMainWindow):
             "projekt": ProjektAnsicht(self, self.kontext), "bibliothek": BibliothekAnsicht(self, self.kontext),
             "wissen": WissenAnsicht(self, self.kontext), "chat": ChatAnsicht(self, self.kontext),
             "einstellungen": EinstellungenAnsicht(self, self.kontext)}
+        self.seiten.update(ton_seiten_bauen(self, self.kontext))          # AU1: Seiten der Ton-Welt
         for k, w in self.seiten.items():
             self.stapel.addWidget(w)
         self.seiten["auftraege"].ergebnis_ansehen.connect(self._ergebnis_ansehen)
@@ -542,8 +572,8 @@ class Hauptfenster(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_F1), self, activated=self.kuerzel_zeigen)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=lambda: (self.b_baum.toggle(), self._baum_knopf(self.b_baum.isChecked())))
         QShortcut(QKeySequence("Ctrl+I"), self, activated=self._bild_holen)
-        for i, (key, _, _) in enumerate(ANSICHTEN[:7]):
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda k=key: self.zeige(k))
+        for i in range(7):                     # AU1: Strg+1…7 gelten für die Navigation der aktiven Welt
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self._strg_zahl(i))
         # „?“ öffnet die Kürzel-Übersicht. Textfelder beanspruchen druckbare Tasten selbst (ShortcutOverride),
         # beim Tippen in ein Feld passiert also nichts.
         QShortcut(QKeySequence("?"), self, activated=self._fragezeichen)
@@ -608,7 +638,8 @@ class Hauptfenster(QMainWindow):
         w = e.size().width()
         if not hasattr(self, "pille_mcp"):
             return
-        if not getattr(self, "_baum_manuell", False) and self.aktuelle_ansicht() != "ansicht":   # schmal: Projektbaum automatisch einklappen
+        if not getattr(self, "_baum_manuell", False) and self.aktuelle_ansicht() != "ansicht" \
+                and getattr(self, "welt", "3d") == "3d":   # schmal: Projektbaum automatisch einklappen (Ton-Welt: nie)
             sichtbar = w >= BAUM_AB
             self.baum.setVisible(sichtbar)
             self.b_baum.setChecked(sichtbar)
@@ -627,6 +658,9 @@ class Hauptfenster(QMainWindow):
         self.b_feedback.setToolTip("Feedback geben" if stufe >= 3 else "")
         self.pille_gpu.setze(self._gpu_texte[1 if stufe >= 4 else 0], self._gpu_farbe)
         self.combo.setMinimumWidth(190 if stufe < 5 else 120)
+        kurz = stufe >= 3                                          # AU1: Welt-Umschalter kürzer
+        self.welt_schalter.knoepfe[0].setText("🧊 3D" if kurz else "🧊 3D kneten")
+        self.welt_schalter.knoepfe[1].setText("🔊 Ton" if kurz else "🔊 Ton kneten")
         self._kopf.layout().invalidate()
         self._kopf.layout().activate()
 
@@ -721,7 +755,8 @@ class Hauptfenster(QMainWindow):
                                   if rest else "")
             self.fuss.setze_lauf(kneten, stufe_von(a))
         else:
-            self.f_job.setText("nichts in Arbeit – zieh ein Bild ins Fenster, dann knetet es los")
+            self.f_job.setText("nichts in Arbeit" + (" – zieh ein Bild ins Fenster, dann knetet es los"
+                                                     if getattr(self, "welt", "3d") == "3d" else ""))
             self.f_balken.hide()
             self.f_stufen.hide()
             self.f_rest.setText("")
@@ -796,14 +831,72 @@ class Hauptfenster(QMainWindow):
         w = self.seiten.get(key)
         if w is None:
             return
+        welt = self._welt_von(key)                     # AU1: Seite der anderen Welt → Welt wechselt mit
+        if welt and welt != self.welt:
+            self.welt_setzen(welt, seite=key)
+            return
         self.stapel.setCurrentWidget(w)
         self.nav[key].setChecked(True)
         self.navleiste.gehe_zu(self.nav[key])
         self._baum_fuer_seite(key)
         if hasattr(self, "chat_leiste"):
-            self.chat_leiste.setVisible(key in LEISTE_SEITEN)
+            self.chat_leiste.setVisible(key in LEISTE_SEITEN or key in TON_LEISTE)
             self.chat_leiste.aktualisieren()
+        if key in WELTEN[self.welt]:
+            self._welt_seite[self.welt] = key
         protokoll.log(f"Ansicht: {key}")
+
+    # ---------- Zwei Welten (AU1): „🧊 3D kneten“ / „🔊 Ton kneten“ ----------
+    @staticmethod
+    def _welt_von(key: str) -> str | None:
+        """Zu welcher Welt gehört eine Seite? None = gemeinsam (Chat, Einstellungen)."""
+        if key in ("chat", "einstellungen"):
+            return None
+        return "ton" if key.startswith("ton_") else "3d"
+
+    def welt_setzen(self, welt: str, seite: str | None = None):
+        """Zwischen 3D und Ton umschalten: eigene Navigation und Seiten je Welt; der Zustand wird gemerkt."""
+        welt = "ton" if welt == "ton" else "3d"
+        if not hasattr(self, "_welt_seite"):
+            self._welt_seite = dict(WELT_START)
+        wechsel = welt != self.welt
+        self.welt = welt
+        for k, b in self.nav.items():
+            if k in ("chat", "einstellungen"):
+                continue
+            b.setVisible(k in WELTEN[welt])
+        self.welt_schalter.blockSignals(True)
+        self.welt_schalter.setze(1 if welt == "ton" else 0)
+        self.welt_schalter.blockSignals(False)
+        ton = welt == "ton"
+        if wechsel and ton:                            # Projektbaum zeigt 3D-Modelle: in der Ton-Welt weg
+            self._baum_vor_ton = not self.baum.isHidden()
+            self.baum.hide()
+        elif wechsel and getattr(self, "_baum_vor_ton", None) is not None:
+            self.baum.setVisible(self._baum_vor_ton)
+            self.b_baum.setChecked(self._baum_vor_ton)
+            self._baum_vor_ton = None
+        self.b_baum.setVisible(not ton)
+        merker.setze("welt", welt)
+        ziel = seite or self._welt_seite.get(welt) or WELT_START[welt]
+        if ziel not in self.seiten or (self._welt_von(ziel) not in (None, welt)):
+            ziel = WELT_START[welt]
+        self.zeige(ziel)
+        QTimer.singleShot(0, lambda: self.navleiste.gehe_zu(self.nav[self.aktuelle_ansicht()])
+                          if self.aktuelle_ansicht() in self.nav else None)
+        self._fusszeile()
+
+    def _strg_zahl(self, i: int):
+        """Strg+1…7: i-te Seite der Navigation der aktiven Welt."""
+        liste = WELTEN[self.welt]
+        if i < len(liste):
+            self.zeige(liste[i])
+
+    def ton_oeffnen(self, tid: str, version: int | None = None):
+        """Ton-Objekt im Detail öffnen (auch „ton:<id>“, z. B. aus Chat oder Auftrag)."""
+        from core.dienste.ton import ton_id
+        self.zeige("ton_detail")
+        self.seiten["ton_detail"].oeffnen(ton_id(tid), version)
 
     def _baum_fuer_seite(self, key: str):
         """In der 3D-Ansicht ist der Projektbaum standardmäßig zu: Dort ist „Wartet auf dich“ oben der Hauptweg,
@@ -846,6 +939,9 @@ class Hauptfenster(QMainWindow):
     def auftrag_in_werkstatt(self, bereich: str, modell: str, auftrag_id: str = "") -> bool:
         """Auftrag in der Werkstatt öffnen: Modell wählen (fehlt es noch, wird es leer angelegt), Auftrag und Anhänge daneben zeigen."""
         k = self.kontext
+        if str(modell).startswith("ton:"):             # AU1: Auftrag für ein Ton-Objekt → Ton-Welt
+            self.ton_oeffnen(modell)
+            return True
         ok, md = kern.rufe("projekte.modell_pfad", k.projekt, bereich, modell)
         if not ok:
             kern.rufe("projekte.bereich_anlegen", k.projekt, bereich)
@@ -959,6 +1055,9 @@ class Hauptfenster(QMainWindow):
             g = getattr(self.seiten["abnahme"], "_gewaehlt", None)
             if g:
                 return (g[0], g[1], None)
+        if getattr(self, "welt", "3d") == "ton":       # AU1: in der Ton-Welt das gezeigte Ton-Objekt („ton:<id>“)
+            d = self.seiten.get("ton_detail")
+            return ("ton", "ton:" + d.tid, d.version) if d is not None and d.tid else None
         return (k.bereich, k.modell, k.version) if k.modell else None
 
     def _chat_gesendet(self, bezug: dict):
@@ -974,6 +1073,9 @@ class Hauptfenster(QMainWindow):
         if bezug.get("projekt") and bezug["projekt"] != k.projekt:
             k.setze_projekt(bezug["projekt"])
         mo = bezug.get("modell")
+        if str(mo or "").startswith("ton:"):           # AU1: Schild eines Ton-Objekts → Ton-Detail
+            self.ton_oeffnen(mo, bezug.get("version"))
+            return
         treffer = [(b, m) for b, _bn, mid, m in k.modelle_flach() if mid == mo and (not bezug.get("bereich") or b == bezug["bereich"])]
         if not treffer:
             self._meldung(f"Das Modell „{mo}“ gibt es (in diesem Projekt) nicht mehr.")
@@ -983,6 +1085,9 @@ class Hauptfenster(QMainWindow):
         n = bezug.get("version") if bezug.get("version") in vs else (vs[-1] if vs else None)
         k.waehle(b, mo, n)
         self.zeige("ansicht" if n is not None else "werkstatt")
+        s = self.seiten.get("ansicht") if n is not None else None
+        if bezug.get("markierung") and s is not None and hasattr(s, "zu_markierung"):
+            s.zu_markierung(bezug["markierung"])            # CL1: Wunsch aus dem Chat – an die Stelle, in seiner Pose
 
     # ---------- Befehlspalette, Kürzel, Tour, Erfolg ----------
     def _befehle(self) -> list[dict]:
@@ -996,6 +1101,13 @@ class Hauptfenster(QMainWindow):
                                      "projekt": "ordner spiel godot neues projekt", "chat": "nachrichten ki fragen antworten",
                                      "einstellungen": "ki verbindung mcp claude codex startauftrag oberfläche schrift "
                                                       "zoom größe"}.get(key, "")})
+        for i, (key, sym, text) in enumerate(TON_ANSICHTEN):          # AU1: Seiten der Ton-Welt
+            b.append({"id": f"seite:{key}", "titel": "Ton: " + text.replace("\n", " "), "unter": SEITEN_TEXT.get(key, ""),
+                      "symbol": sym, "art": "Seite", "kuerzel": "", "aktion": lambda k=key: self.zeige(k),
+                      "stichworte": "ton sound audio geräusch stimme musik aufnahme mikrofon"})
+        b.append({"id": "aktion:welt", "titel": "Welt wechseln: 3D ↔ Ton", "unter": "Zwischen „3D kneten“ und „Ton kneten“",
+                  "symbol": "🔀", "art": "Aktion", "kuerzel": "",
+                  "aktion": lambda: self.welt_setzen("3d" if self.welt == "ton" else "ton"), "stichworte": "ton 3d welt umschalten"})
         aktionen = [
             ("neues_modell", "🖼️", "Bild hineinholen – neues Modell", "Bild auswählen und daraus ein Modell kneten", "Strg+I",
              self._bild_holen, "import datei bild neu kneten"),
@@ -1185,7 +1297,10 @@ class Hauptfenster(QMainWindow):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
             n = len(e.mimeData().urls())
-            if self._offene_werkbank() is not None:
+            if getattr(self, "welt", "3d") == "ton":       # AU1
+                self.ablage_ebene.zeigen("Loslassen – Musik übernehmen" if self.aktuelle_ansicht() == "ton_musik"
+                                         else "Loslassen – daraus wird ein neuer Ton")
+            elif self._offene_werkbank() is not None:
                 self.ablage_ebene.zeigen(f"Loslassen – kommt in die Eingaben von „{self.kontext.modell}“")
             else:
                 self.ablage_ebene.zeigen("Loslassen – daraus wird ein neues Modell" if n == 1 else f"Loslassen – {n} Dateien übernehmen")
@@ -1197,7 +1312,10 @@ class Hauptfenster(QMainWindow):
         self.ablage_ebene.verstecken()
         pf = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         wb = self._offene_werkbank()
-        if pf and wb is not None:
+        if pf and getattr(self, "welt", "3d") == "ton":   # AU1: Tondateien in die Ton-Welt
+            ziel = self.seiten["ton_musik" if self.aktuelle_ansicht() == "ton_musik" else "ton_uebersicht"]
+            ziel.ablegen(pf)
+        elif pf and wb is not None:
             wb.ablegen(pf)                       # Werkstatt mit Modell: Anhänge direkt übernehmen, eigene Bilder in die Eingaben
         elif pf:
             self.importieren(pf, self.kontext.bereich, self.kontext.modell)

@@ -357,7 +357,7 @@ def test_pruefliste_in_3d_springt_und_hakt_ab(fenster, ws):
     warte(sek=0.3)
     pl = s.pruefliste
     assert not pl.isHidden() and len(pl.karten) == 3
-    assert "3 zu prüfen" in s.kacheln["wuensche"].info.text() or "zu prüfen" in s.kacheln["wuensche"].info.text()
+    assert "3 zu prüfen" in s.pruef_kachel.info_text()          # PL1: eigene Kachel „✔ Zu prüfen“ statt Zeile in „Deine Wünsche“
     # Klick auf einen Eintrag: Kamera der Markierung, Zielring an der Stelle
     gesprungen = []
     s.ansicht.kamera_setzen = lambda pos, ziel: gesprungen.append((pos, ziel))

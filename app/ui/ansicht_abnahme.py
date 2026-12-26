@@ -875,6 +875,9 @@ class AbnahmeAnsicht(QWidget):
         kopf.addLayout(fl, 0)
         aussen.addLayout(kopf)
         self._kopf_layout = kopf
+        from app.ui.runden_leiste import RundenLeiste        # RU1: laufende Bewertungsrunde mit „Runde fertig – an die KI“
+        self.rundenleiste = RundenLeiste(kontext)
+        aussen.addWidget(self.rundenleiste)
         mitte = QHBoxLayout()
         mitte.setSpacing(14)
         aussen.addLayout(mitte, 1)
@@ -924,6 +927,7 @@ class AbnahmeAnsicht(QWidget):
         self.vorschau.verwerfen.connect(self._verwerfen)
         self.vorschau.pruefliste.gewaehlt.connect(self._pruef_oeffnen)
         self.vorschau.pruefliste.abhaken.connect(self._pruef_abhaken)
+        self.vorschau.pruefliste.nicht_umgesetzt.connect(lambda e: self._pruef_oeffnen(e, nachhaken=True))   # PL1
         self._gezeigt = None                                   # gerade groß gezeigte Version (int) oder "eingabe"
         # PF2: Das Panel mit gewählter Karte braucht je nach Inhalt (Versionen, Prüfampel, Prüfliste) bis etwa 980 px
         # Höhe; auf kleinen Bildschirmen mit Zoom (z. B. 1368 px bei 150 % = 912 logisch) wird es scrollbar, statt das
@@ -1124,15 +1128,17 @@ class AbnahmeAnsicht(QWidget):
         v = self._finde(bereich, modell)
         self._pruefliste_zeigen(v, aufklappen=True)
 
-    def _pruef_oeffnen(self, e: dict):
-        """Eintrag angeklickt: Modell in 3D öffnen und an die Stelle springen (Kamera, Zustand, Pose)."""
+    def _pruef_oeffnen(self, e: dict, nachhaken: bool = False):
+        """Eintrag angeklickt: Modell in 3D öffnen und an die Stelle springen (Kamera, Zustand, Pose).
+        ``nachhaken`` („✗ Noch nicht umgesetzt“): dort zusätzlich das Wunschfeld mit Bezug öffnen."""
         v = self._finde(*self._gewaehlt) if self._gewaehlt else None
         if v is None:
             return
         self.oeffne(v)
         s3 = getattr(self.fenster, "seiten", {}).get("ansicht") if hasattr(self, "fenster") else None
         if s3 is not None and hasattr(s3, "_pruef_springe"):
-            QTimer.singleShot(0, lambda: s3._pruef_springe(e))
+            ziel = s3._pruef_nicht_umgesetzt if nachhaken and hasattr(s3, "_pruef_nicht_umgesetzt") else s3._pruef_springe
+            QTimer.singleShot(0, lambda: ziel(e))
 
     def _pruef_abhaken(self, e: dict, an: bool):
         if entscheidung.pruef_abhaken(e, an):

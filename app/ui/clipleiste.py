@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSlider, QVBo
 from app.theme import FARBEN, GROESSE
 from app.ui.bausteine import knopf, label
 from app.ui.hovercard import karte
+from app.ui.listenwahl import ListenWahl, schoen, viele
 
 GELENK_DAUER = 1.4            # s: so lange fährt ein Gelenk-Zustand ohne Clip von Ruhe in den Zustand
 ZWEI_ZEILEN_UNTER = 700       # px: schmaler als das, steht der Spieler in einer zweiten Zeile
@@ -35,6 +36,7 @@ class ClipLeiste(QWidget):
     beendet = Signal(str)        # einmal abgespielt und am Ende angekommen
     angehalten = Signal()        # vom Nutzer gestoppt/neu gewählt
     zweizeilig = Signal(bool)    # schmale Bühne: Spieler in der zweiten Zeile (die Seite spart dann die Hilfezeile ein)
+    pose_geaendert = Signal()    # CL1: angehaltene Stelle (Clip + Zeit) hat sich geändert – Marker neu einfärben
 
     def __init__(self, ansicht):
         super().__init__()
@@ -98,8 +100,12 @@ class ClipLeiste(QWidget):
         self.wahl.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.wahl.setMinimumWidth(90)
         self.wahl.activated.connect(lambda _i: self.spielen(neu=True))
+        self.wahl.currentIndexChanged.connect(self._liste_nachziehen)
         karte(self.wahl, "Bewegung wählen", "Wählt einen Clip (oder eine Gelenk-Bewegung) und spielt ihn ab.")
         sl.addWidget(self.wahl)
+        self._sl = sl
+        self.wahl_liste: ListenWahl | None = None    # CL1: bei vielen Clips Liste mit vollen Namen statt Ausklappfeld
+        self._pose_schluessel = None
         self.b_play = knopf("▶", "werkzeug", lambda: self.umschalten(),
                             ("Abspielen / Pause", "Spielt die gewählte Bewegung ab. Nochmal klicken hält sie an der Stelle an."))
         self.b_play.setObjectName("clip_play")
@@ -143,6 +149,7 @@ class ClipLeiste(QWidget):
         for e in self.eintraege:
             self.wahl.addItem(f"{e['name']}  ·  {_sek(e['dauer'])} s" if e["art"] == "clip" else e["name"], e["name"])
         self.wahl.blockSignals(False)
+        self._liste_bauen()
         self.spieler.setVisible(bool(self.eintraege))
         self._anzeigen(0.0, self.eintraege[0]["dauer"] if self.eintraege else 0.0, False)
         self.setVisible(bool(self.eintraege) or len(zd.get("zustaende", [])) >= 2)
@@ -180,6 +187,81 @@ class ClipLeiste(QWidget):
         self.stopp(still=True)
         self.regler.setEnabled(not an)
         self.b_schleife.setEnabled(not an)
+
+    # ---------- Viele Clips: Liste statt Ausklappfeld (CL1) ----------
+    def _liste_bauen(self):
+        if self.wahl_liste is not None:
+            self.wahl_liste.setParent(None)
+            self.wahl_liste.deleteLater()
+            self.wahl_liste = None
+        if not viele(len(self.eintraege)):
+            self.wahl.show()
+            return
+        eintr = [{"text": schoen(e["name"]) if e["art"] == "clip" else e["name"], "schluessel": e["name"],
+                  "detail": (f"Clip „{e['name']}“ · {_sek(e['dauer'])} s" if e["art"] == "clip" else "Gelenk-Bewegung")}
+                 for e in self.eintraege]
+        self.wahl_liste = ListenWahl(eintr, max(self.wahl.currentIndex(), 0), "Bewegung wählen", "clipliste")
+        self.wahl_liste.geaendert.connect(self._aus_liste)
+        self._sl.insertWidget(self._sl.indexOf(self.wahl) + 1, self.wahl_liste)
+        self.wahl.hide()
+
+    def _aus_liste(self, i: int):
+        self.wahl.setCurrentIndex(i)
+        self.spielen(neu=True)
+
+    def _liste_nachziehen(self, i: int):
+        if self.wahl_liste is not None:
+            self.wahl_liste.setze(i)
+
+    # ---------- Pose für Markierungen (CL1) ----------
+    def pose(self) -> dict | None:
+        """Die Stelle, an der der Spieler gerade steht: {art: clip, clip, zeit, name: „Gehen @ 0,8 s“} bzw. bei
+        Gelenk-Bewegungen die Zwischenstellung. None, wenn kein Clip an einer Stelle steht (dann gilt der Zustand)."""
+        if self._vergleich:
+            return None
+        e = self.eintrag()
+        if e is None:
+            return None
+        if e["art"] == "gelenke":
+            k = self._g_k
+            if not (0.0 < k < 1.0):
+                return None
+            z = e["zustand"]
+            gel = {n: round(float(w) * k, 4) for n, w in (z.get("gelenke") or {}).items()}
+            return {"art": "gelenke", "gelenke": gel, "quelle": "clip",
+                    "name": f"{z.get('name', '')} @ {_sek(k * e['dauer'])} s"} if gel else None
+        name = self._stand.get("name")
+        if not name or self._beendet_bei:
+            return None
+        zeit = round(float(self._stand.get("zeit") or 0.0), 3)
+        return {"art": "clip", "clip": name, "zeit": zeit, "quelle": "clip", "name": f"{schoen(name)} @ {_sek(zeit)} s"}
+
+    def an_stelle(self, name: str, zeit: float) -> bool:
+        """Clip wählen und an der Stelle ``zeit`` anhalten (Sprung zu einer Markierung)."""
+        i = next((i for i, e in enumerate(self.eintraege) if e["art"] == "clip" and e["name"] == name), -1)
+        if i < 0:
+            return False
+        self._g_takt.stop()
+        self._beendet_bei = None
+        self.wahl.setCurrentIndex(i)
+        e = self.eintraege[i]
+        t = max(0.0, min(float(zeit or 0.0), e["dauer"] or float(zeit or 0.0)))
+        self.ansicht.clip_schleife(self.schleife())
+        self.ansicht.clip_zeit(t, name)
+        self._stand = {"name": name, "zeit": t, "dauer": e["dauer"], "laeuft": False}
+        self._anzeigen(t, e["dauer"], False)
+        self._pose_pruefen()
+        return True
+
+    def _pose_pruefen(self):
+        if self._stand.get("laeuft") or self._g_takt.isActive():
+            s = ("laeuft",)                            # während des Abspielens nur einmal melden
+        else:
+            p = self.pose()
+            s = None if p is None else (p.get("clip"), p.get("zeit"), str(p.get("gelenke")))
+        if s != self._pose_schluessel:
+            self._pose_schluessel = s
+            self.pose_geaendert.emit()
 
     # ---------- Bedienung ----------
     def umschalten(self):
@@ -226,7 +308,9 @@ class ClipLeiste(QWidget):
             self._g_takt.stop()
         elif e is not None and e["art"] == "clip" and not self._vergleich:
             self.ansicht.clip_pause(True)
+            self._stand["laeuft"] = False
         self._play_knopf(False)
+        self._pose_pruefen()
 
     def stopp(self, still: bool = False):
         """Bewegung beenden. ``still``: ohne Signal (die Seite stellt den Zustand danach selbst ein)."""
@@ -240,6 +324,7 @@ class ClipLeiste(QWidget):
         self._stand = {"name": "", "zeit": 0.0, "dauer": 0.0, "laeuft": False}
         e = self.eintrag()
         self._anzeigen(0.0, e["dauer"] if e else 0.0, False)
+        self._pose_pruefen()
         if was and not still:
             self.angehalten.emit()
 
@@ -259,6 +344,7 @@ class ClipLeiste(QWidget):
             self._g_k = k
             self.ansicht.zustand_anteil(e["zustand"], k)
             self._anzeigen(k * e["dauer"], e["dauer"], False)
+            self._pose_pruefen()
             return
         self.ansicht.clip_schleife(self.schleife())
         self.ansicht.clip_zeit(k * e["dauer"], e["name"])
@@ -285,6 +371,7 @@ class ClipLeiste(QWidget):
         if st.get("ende") and name:
             self._beendet_bei = name
             self.beendet.emit(name)
+        self._pose_pruefen()
 
     def _zustand_stand(self, st: dict):
         if self._vgl_spielt and not st.get("laeuft"):
@@ -312,6 +399,7 @@ class ClipLeiste(QWidget):
         if fertig:
             self._g_takt.stop()
             self._play_knopf(False)
+            self._pose_pruefen()
             self.beendet.emit(e["zustand"]["id"])
 
     # ---------- Anzeige ----------

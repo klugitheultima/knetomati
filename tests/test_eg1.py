@@ -160,7 +160,7 @@ def test_ohne_kollisionskoerper_prallt_man_an_der_sichtbaren_form_ab(fenster, ws
     t = s.ego_text.text()
     for wort in ("W A S D", "Esc", "<b>C</b>", "<b>K</b>: Kollisionskörper zeigen", "ins Bild klicken"):
         assert wort in t
-    assert "C = Kollision/Fliegen" in s.info.text() or s.info.isHidden()
+    assert "C = Fliegen (E/Q hoch/runter)" in s.info.text() or s.info.isHidden()
     e = _js(a3, "JSON.stringify(viewer.egoInfo())")
     assert e["kollision"] and e["quelle"] == "sichtbar" and e["koerper"] == 0
     assert e["radius"] == pytest.approx(0.3) and e["hoehe"] == pytest.approx(1.8) and e["stufe"] == pytest.approx(0.35)

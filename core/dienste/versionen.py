@@ -63,6 +63,8 @@ def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None
         eintrag["bild"] = str(bild)
     liste.append(eintrag)
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
+    from core.dienste import runden
+    runden.bei_markierung(version_dir)         # RU1: Markieren hält eine laufende Bewertungsrunde offen
     return eintrag
 
 

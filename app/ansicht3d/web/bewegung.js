@@ -42,6 +42,25 @@ export function findeKnoten(modell, name) {
   modell.traverse(o => { if (!tr && (o.name === s || o.name === name)) tr = o; });
   return tr;
 }
+// Treffer auf die Stellung, die man gerade sieht (CL1): three.js prüft geskinnte Netze erst gegen ihre Hüllbox/-kugel –
+// und die stammen aus der Ruhe-/Bindepose (beim Laden bzw. ersten Strahl einmal berechnet). In einer anderen Pose
+// (liegen, Arm gehoben, Laufschritt) fiel der Strahl dadurch an allem vorbei, was außerhalb der Ruhe-Hülle liegt.
+// Hier: Knochen und Hüllen für den Strahl auf die aktuelle Pose bringen, danach die alten Hüllen zurück (Einpassen
+// der Kamera bleibt wie gehabt).
+export function posierteTreffer(strahl, modell) {
+  if (!modell) return [];
+  const gemerkt = [];
+  modell.updateWorldMatrix(true, true);
+  modell.traverse(o => {
+    if (!o.isSkinnedMesh) return;
+    if (o.skeleton) o.skeleton.update();
+    gemerkt.push([o, o.boundingBox, o.boundingSphere]);
+    o.boundingBox = null; o.boundingSphere = null;
+    o.computeBoundingBox(); o.computeBoundingSphere();
+  });
+  try { return strahl.intersectObject(modell, true); }
+  finally { gemerkt.forEach(([o, box, kugel]) => { o.boundingBox = box; o.boundingSphere = kugel; }); }
+}
 function linie(punkte, mat) {
   const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(punkte), mat); l.renderOrder = 11; return l;
 }

@@ -171,3 +171,39 @@ def test_holz_schwelle_textur_nahtlos_und_dunkel():
     # Fasern entlang u: längs (Bildbreite) ruhiger als quer
     assert np.abs(np.diff(t["rgb"].mean(2), axis=1)).mean() < np.abs(np.diff(t["rgb"].mean(2), axis=0)).mean()
     assert bg.OBERFLAECHE_TEXTUREN["Wood"] == "holz"
+
+
+def test_schotter_textur_nahtlos_bunt_und_oelband():
+    """Neue Schottertextur: nahtlos, mehr Farbe als die bisherige, Ölband (wenn gewünscht) dunkler in Gleismitte."""
+    t = bg.schotter_textur(256, seed=5)
+    assert t["rgb"].shape == (256, 256, 3) and 0.0 <= t["rgb"].min() and t["rgb"].max() <= 1.0
+    for k in ("rgb", "hoehe", "rauheit"):
+        nx, ny = _naht(t[k])
+        assert nx < 2.5 and ny < 2.5, (k, nx, ny)
+    alt = dt.schotter(256, 5.0, seed=5)
+    buntheit = lambda b: float(np.std(b["rgb"] - b["rgb"].mean(2, keepdims=True)))  # noqa: E731
+    assert buntheit(t) > buntheit(alt)
+    # ohne Bänder: keine Längsspur (Spaltenmittel quer gleichmäßig), mit Ölband: Mitte dunkler
+    hell = t["rgb"].mean(axis=(0, 2))
+    assert hell.max() - hell.min() < 0.12
+    mo = bg.schotter_textur(256, seed=5, baender=bg.schotter_baender(oel=1.0))["rgb"].mean(axis=(0, 2))
+    spalte = lambda x: int(round((x % 5.0) / 5.0 * 256)) % 256  # noqa: E731
+    mitte = mo[[spalte(x) for x in np.linspace(-0.2, 0.2, 9)]].mean()
+    schulter = mo[[spalte(x) for x in np.linspace(1.6, 1.9, 9)]].mean()
+    assert mitte < 0.8 * schulter
+
+
+def test_holz_verwittert_nahtlos_rost_und_standard_unveraendert():
+    t0 = bg.holz_schwelle_textur(128, seed=3)
+    t0b = bg.holz_schwelle_textur(128, seed=3, verwittert=0.0)
+    assert np.array_equal(t0["rgb"], t0b["rgb"])            # Standard bleibt (Bahnübergang, Brücke, Prellbock)
+    t = bg.holz_schwelle_textur(256, seed=3, verwittert=1.0)
+    for k in ("rgb", "rauheit", "hoehe"):
+        nx, ny = _naht(t[k])
+        assert nx < 2.5 and ny < 2.5, (k, nx, ny)
+    assert not np.allclose(t["rgb"], bg.holz_schwelle_textur(256, seed=3)["rgb"])
+    # Rost unter den Befestigungen (u = 0,5 ± spur_mitte/3): röter als zwischen den Schienen
+    rgb = t["rgb"]
+    spalte = lambda x: int(round((x / 3.0 + 0.5) * 256)) % 256  # noqa: E731
+    rot = lambda s: float((rgb[:, s, 0] - rgb[:, s, 2]).mean())  # noqa: E731
+    assert rot(spalte(0.836)) > rot(spalte(0.0)) + 0.01

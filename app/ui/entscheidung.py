@@ -530,6 +530,19 @@ def uebergabe_notiz(k) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- Entscheidungen
+_runde_erfasst = False                 # RU1: hat der laufende Vorgang sein Urteil schon in die Runde geschrieben?
+
+
+def runde_urteil(k, urteil: str) -> None:
+    """RU1: Urteil in die Bewertungsrunde eintragen (core/dienste/runden.py) – startet sie, falls keine läuft.
+    Fehler dort stören die Entscheidung nie (kern.rufe)."""
+    global _runde_erfasst
+    _runde_erfasst = True
+    a = auftrag_zum_modell(k)
+    titel = (kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) or {}).get("name") or k.modell
+    kern.rufe("runden.urteil", k.projekt, urteil, k.bereich, k.modell, k.version, a["id"] if a else None, titel)
+
+
 def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "") -> bool:
     """„Passt so“: fragt bei offenen Wünschen nach, setzt abgenommen und stellt bereit."""
     vd = k.version_dir()
@@ -551,6 +564,7 @@ def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "") -> bool:
         meld(f"Abnehmen hat nicht geklappt: {p}", False)
         return False
     protokoll.log(f"Abgenommen {k.projekt}/{k.modell} v{k.version}")
+    runde_urteil(k, "abgenommen")
     k.aktualisieren()
     meld(f"Abgenommen. Das Paket liegt in „{p.name}“.", True)
     return True
@@ -587,6 +601,7 @@ def verwerfen(k, bestaetigen, meld, notiz: str = "") -> bool:
     a = auftrag_zum_modell(k)
     if a:
         kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "verworfen", notiz.strip() or "in der 3D-Ansicht verworfen")
+    runde_urteil(k, "verworfen")
     k.aktualisieren()
     meld("Verworfen.", True)
     return True
@@ -627,6 +642,7 @@ def wuensche_in_chat(k, weg: str, text: str = "", arten=None, wuensche: dict | N
     global _gepostet
     _gepostet = True
     from app.ui.aenderung_chips import normal
+    kern.rufe("runden.lebenszeichen", k.projekt, True)    # RU1: Nachbessern beginnt (bzw. verlängert) die Bewertungsrunde
     w = wuensche or {}
     a = auftrag_zum_modell(k)
     basis = {"bereich": k.bereich, "modell": k.modell, "auftrag": a["id"] if a else None}
@@ -713,6 +729,7 @@ def ki_beauftragen(k, meld, text: str, arten=None, wuensche: dict | None = None)
             return False
         aid = neu["id"]
     protokoll.log(f"Nachbessern per KI: {k.projekt}/{aid}")
+    runde_urteil(k, "zurueck")
     merke_weggeschickt(k)
     k.aktualisieren()
     st = kern.wert("ki_verbindung.status", standard={}) or {}
@@ -833,12 +850,14 @@ def knet_werte(k, man: dict) -> dict:
 def neu_kneten(k, meld, text: str, arten=None, wuensche: dict | None = None) -> bool:
     """Wie ``_neu_kneten`` (siehe dort); bei Erfolg wartet die Version nicht mehr auf Timo (merke_weggeschickt).
     Die Wünsche stehen danach im Werkstatt-Chat (ohne KI-Antwort nötig, außer der Weg führt doch zur KI)."""
-    global _gepostet
+    global _gepostet, _runde_erfasst
     from app.ui.aenderung_chips import nur_oberflaeche
-    _gepostet = False
+    _gepostet = _runde_erfasst = False
     ok = _neu_kneten(k, meld, text, arten, wuensche)
     if ok and not _gepostet:
         wuensche_in_chat(k, "farben" if nur_oberflaeche(arten) else "neu_kneten", text, arten, wuensche)
+    if ok and not _runde_erfasst:          # (Teile einer Baugruppe gehen über ki_beauftragen – dort schon erfasst)
+        runde_urteil(k, "farben" if nur_oberflaeche(arten) else "neu_kneten")
     if ok:
         merke_weggeschickt(k)
         _alte_abnahmen_zusammenfuehren(k)

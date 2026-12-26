@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
-import { erstelleBewegung, findeKnoten } from './bewegung.js';
+import { erstelleBewegung, findeKnoten, posierteTreffer } from './bewegung.js';
 import { erstelleZustaende } from './zustaende.js';
 import { erstellePruefstand } from './pruefstand.js';
 import { erstelleEgo } from './ego.js';
@@ -236,7 +236,7 @@ const api = {
       if (!m.punkt) return;                        // allgemeiner Wunsch ohne Stelle: kein Marker am Modell
       const el = document.createElement('div'); el.className = 'm3d' + (m.erledigt ? ' erledigt' : '') + (m.andere ? ' anderePose' : '');
       el.innerHTML = '<b>' + m.nr + '</b><span></span>';
-      el.querySelector('span').textContent = m.nr + ' · ' + (m.text || '') + (m.pose_name ? '  (Zustand: ' + m.pose_name + ')' : '');
+      el.querySelector('span').textContent = m.nr + ' · ' + (m.text || '') + (m.pose_name ? (m.pose_name.indexOf(' @ ') >= 0 ? '  (in: ' : '  (Zustand: ') + m.pose_name + ')' : '');  // PL1: Clip-Pose „in: Gehen @ 0,8 s“
       el.onclick = () => sende('markierungGewaehlt', m.nr);
       host.appendChild(el); marken.push({ el, punkt: new THREE.Vector3(...m.punkt) });
     }); },
@@ -440,7 +440,7 @@ if (renderer) {
     if (x > b.breite) return;
     const nd = new THREE.Vector2((x / b.breite) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     strahl.setFromCamera(nd, kamera);
-    const t = strahl.intersectObject(modell, true).filter(h => !h.object.userData.istKollision && !istGlas(h.object));
+    const t = posierteTreffer(strahl, modell).filter(h => !h.object.userData.istKollision && !istGlas(h.object));  // CL1: in jeder Pose
     if (!t.length) return;
     if (waehlModus) { sende('flaecheGewaehlt', JSON.stringify({ punkt: t[0].point.toArray() })); return; }
     sende('markiert', JSON.stringify({ punkt: t[0].point.toArray(),

@@ -220,30 +220,75 @@ def test_weiche_anschluesse():
     assert set(y["anschluesse"]) == {"Anschluss_A", "Anschluss_B_L", "Anschluss_C_R"}
 
 
-def _zungen_abstaende(teile, hub):
-    z = tris(teile["Zungen"])
+def _zungen_abstaende(teile, hub, info=None):
+    """Abstand der Zungenköpfe (ohne Wurzel) zu den festen Schienenköpfen in Ruhe und in der Endlage des ersten Clips
+    (``hub`` = Verschiebung). Mit ``info`` (Weichen-Info) in der echten Stellung (drehende Zungen), sonst die Zungen
+    quer verschoben (Bewegung „schieben“)."""
     fest = np.concatenate([tris(teile["Gleis"], m) for m in ("Rust", "SteelWorn")])
     fest = fest[fest[:, :, 1].min(1) > -0.06]                      # Kopfbereich
-    z = z[(z[:, :, 1].min(1) > -0.06) & (z[:, :, 2].min(1) > 7.9)]  # ohne Wurzel (Stoß zur Zwischenschiene)
     out = {}
     for pose, dx in (("ruhe", 0.0), ("clip", hub)):
-        t = z + np.array([dx, 0.0, 0.0])
+        if info is not None:
+            t = tris(bg.zungen_pose(teile, info["zungen"], dx))
+        else:
+            t = tris(teile["Zungen"]) + np.array([dx, 0.0, 0.0])
+        t = t[(t[:, :, 1].min(1) > -0.06) & (t[:, :, 2].min(1) > 7.9)]  # ohne Wurzel (Stoß zur Zwischenschiene)
         for seite, m in (("L", t[:, :, 0].mean(1) < 0), ("R", t[:, :, 0].mean(1) >= 0)):
             out[pose + seite] = fl.abstand(t[m], fest, grenze=0.3)
     return out
 
 
 @pytest.mark.parametrize("art,hub", [("links", -0.12), ("rechts", 0.12), ("y", -0.12)])
-def test_zungen_liegen_an_und_stehen_ab(art, hub):
-    teile, _ = bg.weiche({"art": art})
-    a = _zungen_abstaende(teile, hub)
+@pytest.mark.parametrize("detail", ["voll", "mittel", "einfach"])
+def test_zungen_liegen_an_und_stehen_ab(art, hub, detail):
+    """Drehende Zungen: je Stellung liegt eine Zunge spaltfrei an (< 1 mm, auch am gebogenen Backenstrang), die
+    andere lässt eine freie Spurrille (≥ 5,5 cm an der engsten Stelle, Spitze 12 cm)."""
+    teile, info = bg.weiche({"art": art, "detail": detail})
+    assert info["zungen"]["bewegung"] == "drehen"
+    a = _zungen_abstaende(teile, hub, info)
     for k, r in a.items():
         assert not r["schnitt"], (k, r)
     werte = {k: r["abstand_m"] for k, r in a.items()}
-    # je Stellung eine Zunge anliegend (< 2 cm), die andere offen (>= 11 cm)
+    for pose in ("ruhe", "clip"):
+        paar = sorted([werte[pose + "L"], werte[pose + "R"]])
+        assert paar[0] < 0.001 and paar[1] >= 0.055, (pose, werte)
+
+
+@pytest.mark.parametrize("art,hub", [("links", -0.12), ("rechts", 0.12)])
+def test_zungen_schieben_wie_bisher(art, hub):
+    teile, info = bg.weiche({"art": art, "zungen_bewegung": "schieben"})
+    assert set(teile) == {"Gleis", "Zungen", "Antrieb", "Weichensignal", "Zerstoert"}
+    a = _zungen_abstaende(teile, hub)
+    werte = {k: r["abstand_m"] for k, r in a.items()}
     for pose in ("ruhe", "clip"):
         paar = sorted([werte[pose + "L"], werte[pose + "R"]])
         assert paar[0] < 0.02 and paar[1] >= 0.11, (pose, werte)
+
+
+@pytest.mark.parametrize("art", ["links", "rechts", "y"])
+def test_zungen_wurzel_fest_ohne_luecke(art):
+    """Die Zunge dreht um ihre Wurzel: in jeder Stellung schließt das Wurzelende an die Zwischenschiene an (keine
+    Lücke im Gleis), die Spitze wandert um den Hub."""
+    teile, info = bg.weiche({"art": art})
+    zi = info["zungen"]
+    for k in ("L", "R"):
+        for v in (0.0, zi["versatz_clip_m"], zi["versatz_clip_m"] / 2):
+            st = bg.zungen_stellung(zi, v)
+            w = bg._drehen_xz(zi["wurzel_" + k], zi["wurzel_" + k], st[k])
+            assert w == pytest.approx(zi["wurzel_" + k], abs=1e-12)
+        spitzen = [bg._drehen_xz(zi["spitze_" + k], zi["wurzel_" + k], bg.zungen_stellung(zi, v)[k])[0]
+                   for v in (0.0, zi["versatz_clip_m"])]
+        assert abs(spitzen[1] - spitzen[0]) == pytest.approx(0.12, abs=1e-9)
+    # Wurzelende der Zunge (Ruhe) trifft den Anfang der Zwischenschiene: kleinster Abstand der Köpfe < 1 mm
+    gl = tris(teile["Gleis"])
+    for k in ("L", "R"):
+        z = tris(teile["Zunge_" + k])
+        wx, wz = zi["wurzel_" + k]
+        nah = z[np.abs(z[:, :, 2].mean(1) - wz) < 0.6]
+        g = gl[(gl[:, :, 2].min(1) < wz + 0.6) & (gl[:, :, 2].max(1) > wz - 0.6) & (gl[:, :, 1].min(1) > -0.2)
+               & (np.abs(gl[:, :, 0].mean(1) - wx) < 0.3)]
+        r = fl.abstand(nah, g, grenze=0.1)
+        assert r["abstand_m"] is not None and r["abstand_m"] < 0.001, (k, r)
 
 
 @pytest.mark.parametrize("art", ["links", "rechts", "y"])
@@ -394,9 +439,9 @@ def test_y_ruhelage_links():
     teile, info = bg.weiche({"art": "y"})
     assert info["zungen"]["anliegend_in_ruhe"] == "rechts"
     assert info["zungen"]["versatz_clip_m"] == pytest.approx(-0.12)
-    a = _zungen_abstaende(teile, -0.12)
-    assert a["ruheR"]["abstand_m"] < 0.02 and a["ruheL"]["abstand_m"] >= 0.11
-    assert a["clipL"]["abstand_m"] < 0.02 and a["clipR"]["abstand_m"] >= 0.11
+    a = _zungen_abstaende(teile, -0.12, info)
+    assert a["ruheR"]["abstand_m"] < 0.001 and a["ruheL"]["abstand_m"] >= 0.055
+    assert a["clipL"]["abstand_m"] < 0.001 and a["clipR"]["abstand_m"] >= 0.055
 
 
 @pytest.mark.parametrize("art,budgets", [("links", (2200, 1700, 1350)), ("y", (2200, 1800, 1450))])
@@ -602,3 +647,139 @@ def test_zerstoert_signal_liegt_auf(art):
     gelaende = bg.SCHOTTER_PROFIL[1][1]
     auf = [p for p in v if abs(p[1] - (max(_hoehe_ueber(boden, p[0], p[2]), gelaende) - 0.005)) < 1e-4]
     assert len(auf) >= 4
+
+
+# --- organischer Schotter, alte Holzschwelle, drehende Zungen (26.12.) ---
+
+def _querschnitt(t, z, tol=1e-6):
+    """Punkte (x, y) des Netzes auf der Ebene z (gerundet, sortiert)."""
+    p = t.reshape(-1, 3)
+    sel = p[np.abs(p[:, 2] - z) < tol]
+    return sorted({(round(float(x), 5), round(float(y), 5)) for x, y, _ in sel})
+
+
+@pytest.mark.parametrize("profil", [bg.SCHOTTER_PROFIL_RUND, bg.SCHOTTER_PROFIL_RUND_FERN])
+def test_schotter_organisch_enden_wie_grundprofil(profil):
+    """Stoßfähig: an beiden Modulenden genau das Grundprofil, dazwischen unregelmäßig (Höhe und Rand)."""
+    w = bg.Weg(25.0)
+    t = tris(bg.schotterbett(w, 2.5, profil=profil, zusatz=(), seed=3))
+    soll = sorted((round(u, 5), round(v, 5)) for u, v in profil)
+    for z in (12.5, -12.5):
+        assert _querschnitt(t, z) == soll
+    p = t.reshape(-1, 3)
+    assert np.allclose(p.min(0)[:2], [-2.6, -0.74]) and np.allclose(p.max(0)[:2], [2.6, -0.23])
+    assert np.isclose(p[:, 2].min(), -12.5) and np.isclose(p[:, 2].max(), 12.5)
+    # innen: Schulterhöhe streut, Geländelinie (v ≈ −0,63) franst quer aus
+    schulter = p[(np.abs(p[:, 0]) > 1.6) & (np.abs(p[:, 0]) < 2.2) & (np.abs(p[:, 2]) < 10)]
+    assert schulter[:, 1].std() > 0.03
+    rand = p[(p[:, 1] < -0.55) & (p[:, 1] > -0.7) & (np.abs(p[:, 2]) < 10)]
+    assert np.ptp(np.abs(rand[:, 0])) > 0.05
+
+
+def test_schotter_organisch_ohne_ueberhang_und_abschaltbar():
+    w = bg.Weg(25.0)
+    for seed in range(4):
+        b = bg.schotterbett(w, 2.5, profil=bg.SCHOTTER_PROFIL_RUND, zusatz=(), seed=seed)
+        ringe = {}
+        for x, y, z in b.verts:
+            ringe.setdefault(round(z, 6), []).append((x, y))
+        for ring in ringe.values():
+            # in Profilreihenfolge streng von links nach rechts (kein Überhang), Füße auf −0,74, Rest darüber
+            xs = [x for x, _ in ring]
+            assert all(xs[i] < xs[i + 1] for i in range(len(xs) - 1)), xs
+            ys = [y for _, y in ring]
+            assert ys[0] == pytest.approx(-0.74) and ys[-1] == pytest.approx(-0.74)
+            assert max(ys) <= -0.23 + 1e-9 and min(ys[1:-1]) > -0.74
+    # rauschen=0 und eckig: glatt wie das Grundprofil
+    glatt = tris(bg.schotterbett(w, 2.5, profil=bg.SCHOTTER_PROFIL_RUND, zusatz=(), rauschen=0.0))
+    assert set(np.round(glatt[:, :, 1].ravel(), 5)) <= {round(v, 5) for _, v in bg.SCHOTTER_PROFIL_RUND}
+    eckig = bg.schotterbett(w, 2.5, form="eckig")
+    ringe = {}
+    for x, y, z in eckig.verts:                               # eckig: jede Station derselbe Querschnitt
+        ringe.setdefault(round(z, 6), []).append((round(x, 6), round(y, 6)))
+    assert len({tuple(r) for r in ringe.values()}) == 1
+
+
+def test_netz_hoehe_genau():
+    w = bg.Weg(25.0)
+    b = bg.schotterbett(w, 2.5, profil=bg.SCHOTTER_PROFIL_RUND, zusatz=(), seed=2)
+    h = bg.netz_hoehe(b)
+    assert h(0.0, 12.5) == pytest.approx(-0.23, abs=1e-6)
+    assert h(9.0, 0.0) == -math.inf
+    t = tris(b)
+    # Schwerpunkt jedes Dreiecks liegt genau auf der Höhe (Oberfläche ohne Überhang)
+    for d in t[::17]:
+        c = d.mean(0)
+        assert h(c[0], c[2]) >= c[1] - 1e-6
+
+
+def test_gleis_organisch_im_budget_und_stoss():
+    for detail, budget in (("voll", 1500), ("mittel", 1200), ("einfach", 840)):
+        teile, _ = bg.gleis(detail=detail, seed=1, schotter_oel=0.0)
+        assert sum(n.dreiecke() for n in teile.values()) <= budget
+        t = np.concatenate([tris(n) for n in teile.values()])
+        assert gp.stoss(t, t, gp.bogen_ende(0.0))["ok"]
+
+
+@pytest.mark.parametrize("detail,budget,platten", [("voll", 100, "voll"), ("mittel", 64, "mittel"),
+                                                   ("einfach", 32, "flach")])
+def test_holzschwelle_verwittert(detail, budget, platten):
+    """Alter Balken: im Budget, Hülle wie der Bestand (2,6 × 0,25, Oberkante −0,14 bzw. Schraubenköpfe),
+    Oberseite eben, Querschnitt nicht mehr rechteckig (gerundete Kanten), Enden ausgefranst; Standard unverändert."""
+    n = bg.schwelle("holz", detail, seed=1, platten=platten, platten_material="SteelDark", stirnseiten=True,
+                    verwittert=1.0)
+    assert n.dreiecke() <= budget
+    mn, mx = n.bbox()
+    assert np.allclose([mx[0] - mn[0], mx[2] - mn[2]], [2.6, 0.25], atol=1e-6)
+    assert mn[1] == pytest.approx(-0.34) and mx[1] <= -0.14 + 0.065
+    holz = tris(n, "Wood")
+    assert holz[:, :, 1].max() == pytest.approx(-0.18)
+    ys = np.round(holz[:, :, 1].ravel(), 4)
+    assert len(set(ys.tolist())) > 2                        # Fasen an den Oberkanten
+    enden = holz.reshape(-1, 3)
+    enden = enden[np.abs(enden[:, 0]) > 1.2]
+    assert np.ptp(np.abs(enden[:, 0])) > 0.003              # Stirnseiten nicht eben abgeschnitten
+    alt = bg.schwelle("holz", detail, seed=1, platten=platten, platten_material="SteelDark", stirnseiten=True)
+    alt2 = bg.schwelle("holz", detail, seed=1, platten=platten, platten_material="SteelDark", stirnseiten=True,
+                       verwittert=0.0)
+    assert alt.verts == alt2.verts
+
+
+@mit_blender
+def test_weiche_glb_ohne_vorlage_drehende_zungen_und_clips(tmp_path):
+    """Ohne Vorlage: Knoten Zunge_L/Zunge_R/Zungen_Stange unter Weiche/Zungen, Clips 2 s, erstes Bild = Gegenlage,
+    letztes Bild = benannte Lage; Weichensignal im selben Clip."""
+    from core.dienste import glb_skin as gs
+    ziel = tmp_path / "w.glb"
+    spec = {"art": "weiche", "parameter": {"art": "links", "detail": "einfach", "seed": 1}, "ausgabe": str(ziel)}
+    sp = tmp_path / "s.json"
+    sp.write_text(json.dumps(spec))
+    import subprocess
+    r = subprocess.run([blender.blender_bin(), "-b", "--factory-startup", "--python",
+                        str(PROG / "werkzeuge/blender/bausteine_gleis.py"), "--", str(sp)],
+                       capture_output=True, text=True, timeout=600)
+    assert ziel.exists(), r.stdout[-2000:] + r.stderr[-2000:]
+    g = gs.Glb.lesen(ziel)
+    pf = {v: k for k, v in g.pfade().items()}
+    for k in ("Weiche/Zungen/Zunge_L", "Weiche/Zungen/Zunge_R", "Weiche/Zungen/Zungen_Stange"):
+        assert k in pf
+    anim = {a["name"]: a for a in g.j["animations"]}
+    assert set(anim) == {"Weiche_Gerade", "Weiche_Abzweig"}
+    ruhe_l = g.j["nodes"][pf["Weiche/Zungen/Zunge_L"]]["rotation"]
+    ende = {}
+    for name, a in anim.items():
+        e = {}
+        for c in a["channels"]:
+            s = a["samplers"][c["sampler"]]
+            v, t = g.wert(s["output"]), g.wert(s["input"]).reshape(-1)
+            assert t.max() == pytest.approx(2.0)
+            e[g.j["nodes"][c["target"]["node"]]["name"] + "_" + c["target"]["path"]] = (v[0], v[-1])
+        assert {"Weichensignal_rotation", "Zunge_L_rotation", "Zunge_R_rotation",
+                "Zungen_Stange_translation"} <= set(e)
+        ende[name] = e
+    for kanal in ende["Weiche_Gerade"]:
+        a0, a1 = ende["Weiche_Gerade"][kanal]
+        b0, b1 = ende["Weiche_Abzweig"][kanal]
+        assert np.allclose(a0, b1, atol=1e-5) and np.allclose(a1, b0, atol=1e-5)
+    # Grundstellung Abzweig: Ruhe = Ende von Weiche_Abzweig
+    assert np.allclose(ende["Weiche_Abzweig"]["Zunge_L_rotation"][1], ruhe_l, atol=1e-5)

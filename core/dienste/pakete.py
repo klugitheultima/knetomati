@@ -31,6 +31,7 @@ PROGRAMM = "Knet-O-MatI"
 ZIP_ZEIT = (1980, 1, 1, 0, 0, 0)          # fester Zeitstempel aller Einträge (frühester, den ZIP kennt)
 ZIP_RECHTE = 0o100644 << 16               # normale Datei, rw-r--r--
 BILD = (".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".exr", ".tga", ".bmp")
+TON = (".wav", ".ogg", ".mp3", ".flac", ".opus")
 _GLB = re.compile(r"^modell(?:_(?P<var>(?!lod\d+\.glb$).+?))?(?:_lod(?P<lod>\d+))?\.glb$")
 _NAME = re.compile(r"^(?P<modell>.+)_v(?P<n>\d+)$")
 
@@ -106,6 +107,8 @@ def datei_art(rel: str) -> dict:
         if low.endswith(BILD):
             return {"art": "vorschau" if "vorschau" in low else "textur"}
         return {"art": "beilage"}
+    if low.endswith(TON):                     # AU1: Tondatei einer Ton-Lieferung (Pfad aus dem Projektprofil)
+        return {"art": "ton"}
     if low.endswith(BILD):
         return {"art": "textur"}
     return {"art": "sonstiges"}
@@ -225,7 +228,14 @@ def beschreibung(projekt: str, modell: str, version: int) -> dict:
         zd = d.json_lesen(z, {}) or {}
         out["zustaende"] = {"format": zd.get("format"),
                             "namen": [s.get("name") for s in zd.get("zustaende", []) if isinstance(s, dict)]}
-    out["lizenz"] = _lizenz(projekt, man, bereich, modell)
+    if man.get("ton") and isinstance(man.get("lieferung"), dict):      # AU1: Ton-Lieferung (core/dienste/ton.py)
+        out["ton"] = {k: man.get(k) for k in ("ton", "art", "klasse", "rolle", "line_id", "sprache", "untertitel",
+                                              "titel", "bpm", "schleife", "bezug") if man.get(k) not in (None, "")}
+        out["ton"]["datei"] = man["lieferung"].get("datei")
+        out["ton"]["messung"] = man["lieferung"].get("messung")
+        out["lizenz"] = dict(man.get("nutzungsrechte") or {"art": "unklar"})
+    else:
+        out["lizenz"] = _lizenz(projekt, man, bereich, modell)
     out["credits"] = _credits(projekt, modell, version)
     out["dateien"] = dateien
     out["summe"] = {"dateien": len(dateien), "bytes": sum(e["groesse"] for e in dateien)}
@@ -528,7 +538,8 @@ def _pruefe_eines(zf: zipfile.ZipFile, namen: set, ordner: str) -> dict:
         if e.get("sha256") != sha:
             out["fehler"].append(f"Prüfsumme stimmt nicht: {rel}")
     out["dateien"] = len(b.get("dateien", []))
-    for pflicht in ("modell.glb", "manifest.json"):
+    ton_datei = (b.get("ton") or {}).get("datei")             # AU1: Ton-Paket – Pflicht ist die Tondatei statt modell.glb
+    for pflicht in (ton_datei or "modell.glb", "manifest.json"):
         if pflicht not in shas and not any(f"Fehlt: {pflicht}" == f for f in out["fehler"]):
             out["fehler"].append(f"Pflichtteil fehlt: {pflicht}")
     if "pruefsummen.sha256" in shas:                    # die Prüfsummenliste der Lieferung muss zum Inhalt passen

@@ -12,7 +12,11 @@ Quellen (die erste, die etwas hergibt):
    Türen, Tore und Durchgänge bleiben frei, Fenster sind zu (Scheibe = Wand). Öffnungen mit ``knoten`` (Tür, Tor)
    bekommen Flügel-Prüfkörper aus den Netzen dieses Knotens (``fluegel``), die sich mit ihm bewegen.
 
-Begehbare Flächen aus grundriss.json (Räume mit ``begehbar``, ``buehne``) zählen als Boden auf ihrer Höhe (``boeden``).
+Begehbare Flächen aus grundriss.json (Räume mit ``begehbar``, ``buehne``) zählen als Boden auf ihrer Höhe (``boeden``),
+dazu Türschwellen quer durch die Wand (``schwellen``).
+EG3: Treppen (``ladders`` mit ``art: "treppe"`` zwischen ihren Stops, ``geschosse[].treppen`` von/nach) werden begehbare
+Rampen (``treppen``, Breite aus den Daten, sonst 0,9 m); Leitern (``art: "leiter"`` bzw. ohne art) kann man im Ego-Modus
+hinaufklettern (``leitern``). Beide gelten auch ohne Prüfkörper (an der sichtbaren Form bzw. an Kollisionsknoten).
 Schnittstelle: ``lesen(version_dir, zustand=None)``.
 """
 from __future__ import annotations
@@ -142,6 +146,39 @@ def boeden(grundriss: dict) -> list[dict]:
     return out
 
 
+SCHWELLE_UEBERSTAND = 0.3              # m: Türschwelle reicht so weit vor die Wand (Anschluss an Podest/Raum)
+
+
+def schwellen(grundriss: dict) -> list[dict]:
+    """Türschwellen als Boden: je Tür/Tor/Durchgang ohne Brüstung ein Streifen in Öffnungsbreite quer durch die Wand
+    (Dicke + je ``SCHWELLE_UEBERSTAND``), damit man von Podest oder Raum ohne Lücke hindurchgeht."""
+    out = []
+    for g in grundriss.get("geschosse") or []:
+        if not isinstance(g, dict):
+            continue
+        waende = g.get("waende") or []
+        for o in g.get("oeffnungen") or []:
+            if not isinstance(o, dict) or o.get("art") not in OFFEN or _zahl(o.get("bruestung")) > LICHT_MIN:
+                continue
+            try:
+                w = waende[o["wand"]]
+                (ax, az), (bx, bz) = w["von"], w["nach"]
+                mx, mz = o["mitte"]
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            L = math.hypot(bx - ax, bz - az)
+            if L < 1e-6:
+                continue
+            ux, uz = (bx - ax) / L, (bz - az) / L
+            b2 = _zahl(o.get("breite"), 1.0) / 2
+            t2 = _zahl(w.get("dicke"), 0.2) / 2 + SCHWELLE_UEBERSTAND
+            poly = [[round(mx + ux * a - uz * t, 4), round(mz + uz * a + ux * t, 4)]
+                    for a, t in ((-b2, -t2), (b2, -t2), (b2, t2), (-b2, t2))]
+            out.append({"name": f"{g.get('name') or 'Geschoss'}/Schwelle", "boden_y": _zahl(g.get("boden_y")),
+                        "polygon": poly, "schwelle": True})
+    return out
+
+
 def fluegel(grundriss: dict) -> list[dict]:
     """Bewegliche Öffnungen (Tür, Tor mit ``knoten``): Flügel-Prüfkörper aus den Netzen des Knotens."""
     out = []
@@ -152,19 +189,96 @@ def fluegel(grundriss: dict) -> list[dict]:
     return out
 
 
+TREPPE_BREITE = 0.9                     # m, wenn die Daten keine Breite nennen
+LEITER_ABSTAND = 0.45                   # m: Fuß (Standpunkt) vor den Sprossen, wenn leiter_xz fehlt
+
+
+def _stops(L: dict) -> list[list[float]]:
+    out = []
+    for st in L.get("stops") or []:
+        try:
+            x, z = st["pos"]
+            out.append([_zahl(x), _zahl(st.get("height_m")), _zahl(z)])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(out, key=lambda p: p[1])
+
+
+def _marker(L: dict) -> dict:
+    m = L.get("marker")
+    if isinstance(m, dict):
+        return {k: v for k, v in (("unten", m.get("bottom")), ("oben", m.get("top"))) if isinstance(v, str) and v}
+    return {}
+
+
+def aufstiege(grundriss: dict) -> tuple[list[dict], list[dict]]:
+    """(treppen, leitern) aus grundriss.json.
+
+    Treppe: {id, von: [x, y, z], nach: [x, y, z], breite, marker?} – eine gerade Rampe von unten nach oben (bei
+    mehreren Stops je Abschnitt eine). Leiter: {id, unten: [x, y, z], oben: [x, y, z], achse: [x, z], halte, marker?} –
+    ``unten``/``oben`` sind die Standpunkte (Fuß, oberster Halt), ``halte`` alle Stops von unten nach oben (man steigt
+    an jedem aus), ``achse`` die Lage der Sprossen."""
+    treppen, leitern = [], []
+    for i, L in enumerate(grundriss.get("ladders") or []):
+        if not isinstance(L, dict):
+            continue
+        st = _stops(L)
+        if len(st) < 2:
+            continue
+        lid = str(L.get("id") or L.get("name") or f"Leiter_{i}")
+        mk = _marker(L)
+        if L.get("art") == "treppe":
+            br = _zahl(L.get("breite"), TREPPE_BREITE) or TREPPE_BREITE
+            for k, (a, b) in enumerate(zip(st, st[1:])):
+                e = {"id": lid if len(st) == 2 else f"{lid}_{k}", "von": a, "nach": b, "breite": br}
+                m = {**({"unten": mk["unten"]} if k == 0 and "unten" in mk else {}),
+                     **({"oben": mk["oben"]} if k == len(st) - 2 and "oben" in mk else {})}
+                if m:
+                    e["marker"] = m
+                treppen.append(e)
+            continue
+        a, b = st[0], st[-1]
+        lx = L.get("leiter_xz")
+        if isinstance(lx, list) and len(lx) == 2:
+            achse = [_zahl(lx[0]), _zahl(lx[1])]
+        else:
+            dx, dz = b[0] - a[0], b[2] - a[2]
+            d = math.hypot(dx, dz)
+            achse = [a[0] + dx / d * LEITER_ABSTAND, a[2] + dz / d * LEITER_ABSTAND] if d > 1e-6 else [a[0], a[2]]
+        e = {"id": lid, "unten": a, "oben": b, "achse": achse, "halte": st}
+        if mk:
+            e["marker"] = mk
+        leitern.append(e)
+    for g in grundriss.get("geschosse") or []:
+        for k, t in enumerate((g.get("treppen") or []) if isinstance(g, dict) else []):
+            try:
+                von = [_zahl(x) for x in t["von"]]
+                nach = [_zahl(x) for x in t["nach"]]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if len(von) == 3 and len(nach) == 3:
+                a, b = sorted((von, nach), key=lambda p: p[1])
+                treppen.append({"id": f"{g.get('name') or 'Geschoss'}/Treppe_{k}", "von": a, "nach": b,
+                                "breite": _zahl(t.get("breite"), TREPPE_BREITE) or TREPPE_BREITE})
+    return treppen, leitern
+
+
 def lesen(version_dir, zustand: str | None = None) -> dict:
     """Prüfkörper einer Version: {quelle: beilage|grundriss|None, zustand, boxen, fluegel, boeden, text}.
 
     ``quelle`` None heißt: keine Beilagen-Boxen – der Viewer nimmt Kollisionsknoten im GLB (Altbestand) oder die
     sichtbare Form. ``boeden`` kommen aus grundriss.json, sobald es eine Quelle gibt."""
     vd = Path(version_dir) if version_dir else None
-    leer = {"quelle": None, "zustand": None, "boxen": [], "fluegel": [], "boeden": [], "text": ""}
+    leer = {"quelle": None, "zustand": None, "boxen": [], "fluegel": [], "boeden": [], "schwellen": [], "text": "",
+            "treppen": [], "leitern": []}
     if vd is None:
         return leer
     bl = vd / "beilagen"
     zd = _json(bl / "zustaende.json")
     gd = _json(bl / "grundriss.json")
     name, boxen = boxen_aus_zustaenden(zd, zustand) if zd else (None, [])
+    if gd:
+        leer["treppen"], leer["leitern"] = aufstiege(gd)
     fl: list[dict] = []
     if boxen:
         quelle = "beilage"
@@ -183,4 +297,5 @@ def lesen(version_dir, zustand: str | None = None) -> dict:
     else:
         return leer
     return {"quelle": quelle, "zustand": name, "boxen": boxen, "fluegel": fl,
-            "boeden": boeden(gd) if gd else [], "text": text}
+            "boeden": boeden(gd) if gd else [], "schwellen": schwellen(gd) if gd else [], "text": text,
+            "treppen": leer["treppen"], "leitern": leer["leitern"]}

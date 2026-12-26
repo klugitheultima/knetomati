@@ -28,6 +28,7 @@ from app.ui.dialoge import _Dialog
 from app.ui.diktat_knopf import wache
 from app.ui.material_panel import MaterialAbschnitt
 from app.ui.hovercard import karte
+from app.ui.listenwahl import ListenWahl, viele as viele_eintraege
 from app.theme import FARBEN, GROESSE
 from app.ui.versionsvergleich import kennzahlen, kennzahlen_zeilen, unterschiede, vergleichstext
 from app.ui.panel_stil import (BildFeld, Abschnitt, AktionsKnopf, FaltAbschnitt, GrosserKnopf, HauptKachel, Schublade, ampel_zeile,
@@ -237,6 +238,9 @@ class Ansicht3DSeite(QWidget):
         self.warteleiste.setObjectName("warteleiste")
         self.warteleiste.hide()
         raster.addWidget(self.warteleiste)
+        from app.ui.runden_leiste import RundenLeiste        # RU1: laufende Bewertungsrunde mit „Runde fertig – an die KI“
+        self.rundenleiste = RundenLeiste(kontext)
+        raster.addWidget(self.rundenleiste)
         hl = QHBoxLayout()
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(10)
@@ -362,6 +366,8 @@ class Ansicht3DSeite(QWidget):
         self.ansicht.ansicht_gewaehlt.connect(self._ansicht_gewaehlt)
         self.ansicht.zustand_stand.connect(self._zustand_stand)
         self.ansicht.geladen.connect(self._zustand_vorschau_planen)
+        self._sprung_nr = None                                      # CL1: Chat → nach dem Laden zur Markierung springen
+        self.ansicht.geladen.connect(lambda _n: QTimer.singleShot(200, self._sprung_jetzt))
         buehne = rahmen("buehne", "v", 4, (0, 0, 0, 0))            # organischer Rahmen um das WebGL-Feld
         self.eingabe_ansicht = _Eingabeansicht()                   # Eingabebild groß (statt 3D), mit „zurück zum Modell“
         self.eingabe_ansicht.zurueck.connect(self._eingabe_schliessen)
@@ -377,8 +383,9 @@ class Ansicht3DSeite(QWidget):
         eh.setContentsMargins(12, 5, 8, 5)
         eh.setSpacing(10)
         self.ego_text = label("👣 <b>Begehen</b> · <b>W A S D</b> / Pfeile laufen · <b>Umschalt</b> schneller · "
-                              "<b>Maus ziehen</b> umsehen · <b>C</b> Kollision ↔ Fliegen (<b>E</b>/<b>Q</b> hoch/runter) · "
-                              "<b>K</b>: Kollisionskörper zeigen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
+                              "<b>Maus ziehen</b> umsehen · <b>Leertaste</b> springen · "
+                              "<b>C</b> = Fliegen (<b>E</b>/<b>Q</b> hoch/runter) · <b>W</b>/<b>E</b> an Leitern klettern · "
+                              "<b>F</b> Tür auf/zu · <b>K</b>: Kollisionskörper zeigen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
                               "text", wort=True)
         self.ego_text.setTextFormat(Qt.RichText)
         self.ego_text.setObjectName("ego_text")
@@ -414,6 +421,7 @@ class Ansicht3DSeite(QWidget):
         self.clipleiste.gestartet.connect(self._clip_gestartet)
         self.clipleiste.beendet.connect(self._clip_beendet)
         self.clipleiste.zweizeilig.connect(lambda _z: self._hilfe_sichtbar())
+        self.clipleiste.pose_geaendert.connect(lambda: self._marken_senden())    # CL1: Marker dieser Clip-Stelle voll zeigen
         cl = QHBoxLayout()
         cl.setContentsMargins(8, 2, 8, 0)
         cl.addWidget(self.clipleiste)
@@ -501,6 +509,10 @@ class Ansicht3DSeite(QWidget):
             karte(kach, t, _u, "", "Klick öffnet die Bearbeitung daneben – die 3D-Ansicht bleibt sichtbar.")
             self.kacheln[k_] = kach
             rl.addWidget(kach)
+            if k_ == "wuensche":                     # PL1: eigene Kachel „✔ Zu prüfen“ direkt unter den Wünschen
+                from app.ui.pruefliste import PruefKachel
+                self.pruef_kachel = PruefKachel(lambda _=False: self.schublade_umschalten("pruefen"))
+                rl.addWidget(self.pruef_kachel)
         rl.addStretch(1)
         self.entscheid_karte = rahmen("seiter", "v", 8, (12, 14, 12, 14))
         self.entscheid_karte.setObjectName("entscheiden")
@@ -543,22 +555,31 @@ class Ansicht3DSeite(QWidget):
 
         # Seite 2: Deine Wünsche
         m2 = sm["wuensche"]
-        # Prüfliste (UI13): Wünsche zu früheren Versionen – oben, damit man beim Prüfen einer neuen Version sofort sieht,
-        # was man damals wollte (Klick springt an die Stelle, Haken = von Timo geprüft). Gleiche Daten wie „Anmerkungen offen“.
+        # Prüfliste (UI13/PL1): Wünsche zu früheren Versionen stehen in einer eigenen Schublade „Zu prüfen“ (Kachel ✔ rechts,
+        # volle Höhe, große Einträge). Hier oben nur ein Verweis dorthin.
         from app.ui.pruefliste import PrueflisteWidget
-        self.pruefliste = PrueflisteWidget(kompakt=True, titel="✔ Zu prüfen aus früheren Versionen")
+        self.b_zu_pruefen = knopf("", "werkzeug", klick=lambda: self.schublade_oeffnen("pruefen"),
+                                  tip=("Zu prüfen", "Deine Wünsche zu früheren Versionen – mit Bild, Antwort der KI und „Zur Stelle springen“."))
+        self.b_zu_pruefen.setObjectName("b_zu_pruefen")
+        self.b_zu_pruefen.hide()
+        m2.addWidget(self.b_zu_pruefen)
+        mp = self.schublade.seite("pruefen", "✔", "Zu prüfen", "Deine Wünsche zu früheren Versionen – ist das in dieser Version "
+                                  "umgesetzt? Hinspringen, nachsehen, abhaken.")
+        self.pruefliste = PrueflisteWidget(kompakt=False, titel="✔ Zu prüfen aus früheren Versionen", gross=True)
         self.pruefliste.gewaehlt.connect(self._pruef_springe)
         self.pruefliste.abhaken.connect(self._pruef_abhaken)
-        m2.addWidget(self.pruefliste)
+        self.pruefliste.nicht_umgesetzt.connect(self._pruef_nicht_umgesetzt)
+        mp.addWidget(self.pruefliste)
+        mp.addStretch(1)
         self.wuensche = QVBoxLayout()
         self.wuensche.setSpacing(8)
         m2.addLayout(self.wuensche)
         self.b_stelle = knopf("⭕  Stelle am Modell markieren", "gross", klick=lambda: self.b_markieren.setChecked(True),
                               tip=("Stelle markieren", "Schaltet oben „Markieren“ ein. Danach klickst du auf die Stelle am Modell und schreibst dazu, was sich ändern soll."))
         m2.addWidget(self.b_stelle)
-        self.b_allgemein = knopf("💬  + Allgemeiner Wunsch (ohne Stelle)", "gross", klick=lambda: self.allgemeiner_wunsch(),
-                                 tip=("Allgemeiner Wunsch", "Ein Wunsch fürs ganze Modell, ohne eine Stelle anzuklicken – "
-                                      "mit Text, Diktat und Änderungsarten wie bei einer Markierung."))
+        self.b_allgemein = knopf("💬  + Allgemeiner Wunsch (ohne Stelle)", "gross", klick=lambda: self._allgemein_feld_zeigen(),
+                                 tip=("Allgemeiner Wunsch", "Ein Wunsch fürs ganze Modell, ohne eine Stelle anzuklicken: springt zum "
+                                      "Feld unten – Text, Diktat, Änderungsarten, dann „＋ Wunsch hinzufügen“."))
         m2.addWidget(self.b_allgemein)
         self.neu_box = rahmen("wunsch", "v", 8, (12, 12, 12, 12))
         nb = self.neu_box.layout()
@@ -579,14 +600,30 @@ class Ansicht3DSeite(QWidget):
         self.neu_box.hide()
         m2.addWidget(self.neu_box)
         m2.addSpacing(6)
-        m2.addWidget(label("Allgemeine Anmerkung (fürs ganze Modell)", "h3"))
+        # PL1: EIN Weg für allgemeine Wünsche – Feld + „＋ Wunsch hinzufügen“ (Strg+Enter); danach steht er in der Liste oben
+        # (💬, „ganzes Modell“), das Feld ist leer. Text, der beim Nachbessern noch im Feld steht, wird automatisch übernommen.
+        self.allg_titel = label("💬 Allgemeiner Wunsch (fürs ganze Modell)", "h3")
+        m2.addWidget(self.allg_titel)
         self.anmerkung = textfeld(hoehe=96, platzhalter="z. B. Griff zu dick, Klinge matter …")
         self.anmerkung.textChanged.connect(lambda: self._anm_timer.start())
+        self.anmerkung.textChanged.connect(lambda: self.b_allg_hinzu.setEnabled(bool(self.anmerkung.toPlainText().strip())))
         m2.addWidget(mit_mikro(self.anmerkung))
         m2.addWidget(label("Betrifft (mehrere möglich):", "dim"))
         self.anmerkung_arten = AenderungsChips()
         self.anmerkung_arten.geaendert.connect(lambda _a: self._anm_timer.start())
         m2.addWidget(self.anmerkung_arten)
+        allg_hinzu = wache(self.anmerkung, self._allgemein_hinzufuegen, lambda: self.b_allg_hinzu)
+        self.b_allg_hinzu = knopf("＋ Wunsch hinzufügen", "primaer", klick=allg_hinzu,
+                                  tip=("Wunsch hinzufügen", "Legt den Text als allgemeinen Wunsch (ganzes Modell) in die Liste oben. "
+                                       "Dort kannst du ihn ändern oder löschen. Kürzel: Strg+Enter."))
+        self.b_allg_hinzu.setEnabled(False)
+        m2.addWidget(self.b_allg_hinzu)
+        self.anmerkung.installEventFilter(self)              # Strg+Enter = „＋ Wunsch hinzufügen“ (siehe eventFilter)
+        m2.addSpacing(4)
+        self.ablauf_hinweis = label("1. Wünsche sammeln (Stelle markieren oder allgemein) → 2. „Nachbessern“ schickt alle an die KI",
+                                    "dim", wort=True)
+        self.ablauf_hinweis.setObjectName("ablauf_hinweis")
+        m2.addWidget(self.ablauf_hinweis)
         m2.addStretch(1)
         self._anm_timer = QTimer(self)
         self._anm_timer.setSingleShot(True)
@@ -852,6 +889,8 @@ class Ansicht3DSeite(QWidget):
     def _kacheln_markieren(self):
         for k_, kach in self.kacheln.items():
             kach.setze_gewaehlt(self.schublade.ist_offen(k_))
+        if getattr(self, "pruef_kachel", None) is not None:
+            self.pruef_kachel.setze_gewaehlt(self.schublade.ist_offen("pruefen"))
 
     def _kacheln_aktualisieren(self):
         """Kurzinfos auf den Kacheln (was steckt drin, ohne sie zu öffnen)."""
@@ -871,12 +910,12 @@ class Ansicht3DSeite(QWidget):
             t = "Anmerkung notiert"
         else:
             t = "Noch keine Wünsche\nStelle am Modell markieren"
-        z = entscheidung.pruef_zahlen(getattr(self, "_pruef", []))
-        zu_pruefen = z["offen"] + z["umgesetzt"]
-        if zu_pruefen:                                    # Wünsche zu Vorversionen: gleich auf der Kachel sichtbar
-            vs = sorted({e["version"] for e in getattr(self, "_pruef", []) if not e.get("neu") and e["status"] != "geprueft"})
-            t = f"✔ {zu_pruefen} zu prüfen (aus " + ", ".join(f"v{x}" for x in vs) + ")\n" + t.split("\n")[0]
-        self.kacheln["wuensche"].setze_info(t, "warn" if offen or anm or zu_pruefen else None)
+        self.kacheln["wuensche"].setze_info(t, "warn" if offen or anm else None)
+        z = entscheidung.pruef_zahlen(getattr(self, "_pruef", []))   # Wünsche zu Vorversionen: eigene Kachel (PL1)
+        self.pruef_kachel.setze(getattr(self, "_pruef", []), z)
+        n_pr = z["offen"] + z["umgesetzt"]
+        self.b_zu_pruefen.setText(f"✔ {n_pr} zu prüfen aus früheren Versionen – ansehen ›" if n_pr else "✔ Frühere Wünsche: alles geprüft ›")
+        self.b_zu_pruefen.setVisible(any(not e.get("neu") for e in getattr(self, "_pruef", [])))
         n_mat = len((self.material._uebersicht or {}).get("plaetze", []) or [])
         mat = f"{n_mat} Material{'ien' if n_mat != 1 else ''}" if n_mat else "Keine Materialien festgelegt"
         self.kacheln["anpassen"].setze_info(mat + "\nLeichter · Hinstellen · Größe")
@@ -911,7 +950,8 @@ class Ansicht3DSeite(QWidget):
             self.info.setText("3D nicht verfügbar – Vorschaubild statt Modell. " + text)
 
     HILFE_EGO = ("👁 Ego-Kamera: WASD oder Pfeiltasten = laufen · Umschalt = schneller · Maus ziehen = umsehen · "
-                 "C = Kollision/Fliegen · K = Kollisionskörper zeigen · Esc = zurück zur normalen Ansicht")
+                 "Leertaste = springen · C = Fliegen (E/Q hoch/runter) · W/E an Leitern = klettern · F = Tür auf/zu · "
+                 "K = Kollisionskörper zeigen · Esc = zurück zur normalen Ansicht")
 
     def _hilfezeile(self):
         if getattr(self, "_ego", False) and getattr(self, "_webgl_ok", True):
@@ -983,7 +1023,12 @@ class Ansicht3DSeite(QWidget):
         self.versionen.blockSignals(False)
 
     def eventFilter(self, obj, ev):
-        """Handcursor nur über Einträgen, die auch etwas tun."""
+        """Handcursor nur über Einträgen, die auch etwas tun. Strg+Enter im Feld „Allgemeiner Wunsch“ fügt ihn hinzu."""
+        if obj is getattr(self, "anmerkung", None) and ev.type() == QEvent.KeyPress \
+                and ev.key() in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ControlModifier:
+            if self.b_allg_hinzu.isEnabled():
+                self.b_allg_hinzu.click()
+            return True
         if obj is self.versionen.viewport() and ev.type() == QEvent.MouseMove:
             it = self.versionen.itemAt(ev.position().toPoint())
             klickbar = it is not None and bool(it.flags() & Qt.ItemIsSelectable)
@@ -1552,6 +1597,7 @@ class Ansicht3DSeite(QWidget):
         return self.nachbessern_menue.chips.arten()
 
     def _nachbessern_zeigen(self):
+        self._offene_eingaben_uebernehmen()               # PL1: Ungespeichertes geht nicht verloren, steht danach in der Liste
         m = self.nachbessern_menue
         frei = self.anmerkung_arten.arten() if self.anmerkung.toPlainText().strip() else []
         m.chips.setze(entscheidung.wunsch_arten(None, self._marken, frei))
@@ -1646,6 +1692,8 @@ class Ansicht3DSeite(QWidget):
     def _markier_modus(self, an):
         if an:
             self.material.waehlen_aus()      # „Diese Fläche = …“ und „Markieren“ nie gleichzeitig
+            if self.clipleiste.laeuft():     # CL1: laufende Bewegung anhalten – markiert wird die Pose, die man sieht
+                self.clipleiste.pause()
         self.ansicht.markier_modus(an)
         if getattr(self, "pruefstand", None) is not None and self.pruefstand.b_hier.isChecked() != bool(an):
             self.pruefstand.b_hier.setChecked(bool(an))
@@ -1653,6 +1701,7 @@ class Ansicht3DSeite(QWidget):
     def _markiert(self, punkt, kamera):
         self._neu_allgemein = False
         self._neu_punkt = (punkt, kamera)
+        self._neu_pose = self.markier_pose()            # CL1: Pose beim Klick (Clip + Zeit bzw. Zustand) merken
         nr = len(self._marken) + 1
         self._marken_senden([{"nr": nr, "text": "(neu)", "punkt": punkt, "erledigt": False}])
         if self.pruefstand_offen():                     # im Prüfstand: Wunsch gleich dort schreiben (Schublade bleibt)
@@ -1663,6 +1712,64 @@ class Ansicht3DSeite(QWidget):
         self.neu_box.show()
         self.schublade_oeffnen("wuensche")
         self.neu_text.setFocus()
+
+    def _allgemein_feld_zeigen(self):
+        """„💬 + Allgemeiner Wunsch“: zum Feld „Allgemeiner Wunsch“ unten in der Schublade (ein Weg statt zwei)."""
+        if self.kontext.version_dir() is None:
+            self._meld("Erst ein Modell mit Version wählen.", False)
+            return
+        if self._neu_punkt is not None:                  # angefangene Markierung verwerfen
+            self._neu_punkt = None
+            self._marken_senden()
+        self.neu_box.hide()
+        self.b_markieren.setChecked(False)
+        self.schublade_oeffnen("wuensche")
+        sc = self.schublade.scroll("wuensche")
+        if sc is not None:
+            sc.ensureWidgetVisible(self.b_allg_hinzu, 0, 40)
+            sc.ensureWidgetVisible(self.allg_titel, 0, 20)
+        self.anmerkung.setFocus()
+
+    def _allgemein_hinzufuegen(self, automatisch: bool = False) -> bool:
+        """Text aus „Allgemeiner Wunsch“ als Wunsch ohne Stelle in die Liste (wie eine Markierung, 💬 „ganzes Modell“);
+        das Feld wird danach geleert. ``automatisch``: beim Nachbessern übernommen (mit Meldung)."""
+        vd = self.kontext.version_dir()
+        text = self.anmerkung.toPlainText().strip()
+        if vd is None or not text:
+            return False
+        arten = self.anmerkung_arten.arten()
+        self._anm_timer.stop()
+        alt_neu_punkt, alt_allg = self._neu_punkt, self._neu_allgemein
+        neu_text, neu_arten = self.neu_text.text(), self.neu_arten.arten()
+        self._wunsch_ablegen(vd, text, None, None, arten, self.markier_pose(), None, None)
+        if alt_neu_punkt is not None or alt_allg:        # eine angefangene Markierung nicht mit wegräumen
+            self._neu_punkt, self._neu_allgemein = alt_neu_punkt, alt_allg
+            self.neu_text.setText(neu_text)
+            self.neu_arten.setze(neu_arten)
+            self.neu_box.show()
+        self.anmerkung.blockSignals(True)
+        self.anmerkung.clear()
+        self.anmerkung.blockSignals(False)
+        self.anmerkung_arten.blockSignals(True)
+        self.anmerkung_arten.leeren()
+        self.anmerkung_arten.blockSignals(False)
+        self.b_allg_hinzu.setEnabled(False)
+        self._anmerkung_speichern()                      # Feld leer = keine freie Anmerkung mehr (steht jetzt als Wunsch da)
+        self._kacheln_aktualisieren()
+        kurz = text if len(text) <= 60 else text[:60].rsplit(" ", 1)[0] + " …"
+        self._meld(("Dein Text im Feld „Allgemeiner Wunsch“ ist als Wunsch übernommen: " if automatisch else
+                    "💬 Wunsch hinzugefügt (ganzes Modell): ") + f"„{kurz}“")
+        return True
+
+    def _offene_eingaben_uebernehmen(self):
+        """Vor dem Nachbessern: nichts Geschriebenes verlieren. Eine angefangene Markierung mit Text wird gespeichert,
+        Text im Feld „Allgemeiner Wunsch“ wird als Wunsch übernommen."""
+        if not self.neu_box.isHidden() and self.neu_text.text().strip() and (self._neu_punkt is not None or self._neu_allgemein):
+            self._neu_ziel = "wuensche"
+            self._marke_anlegen()
+            self._meld("Deine angefangene Markierung ist als Wunsch gespeichert.")
+        if self.anmerkung.toPlainText().strip():
+            self._allgemein_hinzufuegen(automatisch=True)
 
     def allgemeiner_wunsch(self, im_pruefstand: bool = False):
         """Wunsch ohne Stelle: derselbe Wunschdialog (Text, Diktat, Arten), gespeichert ohne Punkt (allgemein: true).
@@ -1713,7 +1820,8 @@ class Ansicht3DSeite(QWidget):
             kamera = self._ego_kamera
         arten = chips.arten()
         if not ps:
-            self._wunsch_ablegen(vd, text, punkt, kamera, arten, self.zustand_pose(), None, None)
+            pose = getattr(self, "_neu_pose", None) if self._neu_punkt is not None else self.markier_pose()
+            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, None, None)
             return
         # Prüfstand: Schadenszustand, Gelenkstellung bzw. Clip und Zeit, dazu ein Bildausschnitt der 3D-Ansicht
         zustand, pose = self.pruefstand_stand()
@@ -1790,6 +1898,11 @@ class Ansicht3DSeite(QWidget):
             t = label(m.get("text", ""), "durchgestrichen" if erledigt else "text", wort=True)
             t.setStyleSheet(f"font-size: {GROESSE['text']}px;")
             oben.addWidget(t, 1)
+            if allg:                                               # PL1: Kennzeichen wie bei den Markierungen die Nummer
+                tag = label("ganzes Modell", "klein")
+                tag.setObjectName("wunsch_ganzes_modell")
+                tag.setStyleSheet(f"color: {FARBEN['cyan']}; border: 1px solid {FARBEN['cyan']}; border-radius: 8px; padding: 0 6px;")
+                oben.addWidget(tag, 0, Qt.AlignTop)
             f.layout().addLayout(oben)
             aus_ps = bool(m.get("zustand")) or (m.get("pose") or {}).get("quelle") == "pruefstand"
             if aus_ps:                                             # im Prüfstand: Schadenszustand, Stellung bzw. Clip und Zeit
@@ -1800,7 +1913,7 @@ class Ansicht3DSeite(QWidget):
                 zp.setContentsMargins(34, 0, 0, 0)
                 f.layout().addWidget(zp)
             elif m.get("pose"):                                    # in welchem Zustand markiert wurde
-                zp = label(f"◐ Zustand: {m['pose'].get('name', '?')}", "dim", wort=True)
+                zp = label(f"◐ in: {m['pose'].get('name', '?')}", "dim", wort=True)       # CL1: „in: Gehen @ 0,8 s“
                 zp.setContentsMargins(34, 0, 0, 0)
                 f.layout().addWidget(zp)
             if m.get("arten"):                                     # was sich ändern soll, als Symbole mit Namen
@@ -1838,7 +1951,11 @@ class Ansicht3DSeite(QWidget):
         liste = entscheidung.pruefliste(md, k.version, k.projekt) if md is not None and k.version is not None else []
         self._pruef = liste
         self.pruefliste.setze(liste, entscheidung.pruef_zahlen(liste))
-        self.ansicht.zielpunkt(None)
+        if self.pruefliste.karte_zu(self.pruefliste._aktiv or {}) is None:   # anderes Modell: Ring und Hervorhebung weg
+            self.pruefliste.aktiv_setzen(None)
+            self.ansicht.zielpunkt(None)
+        if not liste and self.schublade.ist_offen("pruefen"):
+            self.schublade.schliessen()
 
     def pruef_eintraege(self) -> list[dict]:
         return list(getattr(self, "_pruef", []))
@@ -1850,6 +1967,42 @@ class Ansicht3DSeite(QWidget):
         m = {"kamera": e.get("kamera"), "pose": e.get("pose"), "zustand": e.get("zustand"), "punkt": e.get("punkt")}
         self._springe(m)
         self.ansicht.zielpunkt(e.get("punkt") or None)
+        # PL1: sichtbare Rückmeldung – Liste bleibt offen (außer der Prüfstand musste für Zustand/Stellung aufgehen),
+        # der Eintrag ist hervorgehoben, eine Meldung sagt, wohin gesprungen wurde.
+        if not self.pruefstand_offen() and not self.schublade.ist_offen("pruefen"):
+            self.schublade_oeffnen("pruefen")
+        self.pruefliste.aktiv_setzen(e)
+        nr = f"v{e.get('version')} Nr. {e['nr']}" if e.get("nr") is not None else f"v{e.get('version')} (Anmerkung)"
+        if e.get("kamera") or e.get("punkt"):
+            t = f"📍 Gesprungen zu {nr} – der Ring ◎ zeigt die Stelle."
+        else:
+            t = f"{nr} gilt fürs ganze Modell (ohne Stelle) – sieh dir das Modell an."
+        if self.pruefstand_offen():
+            t += " Der Prüfstand ist dafür aufgegangen; zurück zur Liste über die Kachel „✔ Zu prüfen“."
+        self._meld(t)
+
+    def _pruef_nicht_umgesetzt(self, e: dict):
+        """„✗ Noch nicht umgesetzt“: an die Stelle springen und das Wunschfeld mit Bezug öffnen (neuer Wunsch an der
+        gezeigten Version, an derselben Stelle; ohne Stelle als allgemeiner Wunsch). Der alte Eintrag bleibt, wie er ist."""
+        from app.ui.pruefliste import _knapp
+        if self.kontext.version_dir() is None:
+            return
+        self._pruef_springe(e)
+        nr = f"v{e.get('version')} Nr. {e['nr']}" if e.get("nr") is not None else f"v{e.get('version')}"
+        if e.get("punkt"):
+            self.b_markieren.setChecked(False)
+            self._markiert(e["punkt"], e.get("kamera"))
+        else:
+            self.allgemeiner_wunsch(im_pruefstand=self.pruefstand_offen())
+        ps = self.pruefstand_offen()
+        feld, chips = (self.pruefstand.neu_text, self.pruefstand.neu_arten) if ps else (self.neu_text, self.neu_arten)
+        hinweis = self.pruefstand.neu_hinweis if ps else self.marke_hinweis
+        feld.setText(f"Noch nicht umgesetzt ({nr}): ")
+        feld.setCursorPosition(len(feld.text()))
+        chips.setze(e.get("arten") or [])
+        hinweis.setText(f"✗ Bezug: Wunsch {nr} – „{_knapp(e.get('text', ''), 80)}“ ist noch nicht umgesetzt. Schreib dazu, "
+                        "was noch fehlt, und speichere – es wird ein neuer Wunsch an dieser Version.")
+        feld.setFocus()
 
     def _pruef_abhaken(self, e: dict, an: bool):
         if entscheidung.pruef_abhaken(e, an):
@@ -1865,7 +2018,7 @@ class Ansicht3DSeite(QWidget):
         """Markierungen an die 3D-Ansicht; die aus einem anderen Zustand erscheinen blass (Klick stellt ihren Zustand ein).
         Im Prüfstand zählen Schadenszustand und Stellung des Prüfstands."""
         ps = self.pruefstand_offen()
-        z_jetzt, jetzt = self.pruefstand_stand() if ps else ("intakt", self.zustand_pose())
+        z_jetzt, jetzt = self.pruefstand_stand() if ps else ("intakt", self.markier_pose())
         out = []
         for m in self._marken:
             if not m.get("punkt"):                       # allgemeiner Wunsch: kein Marker am Modell
@@ -1925,11 +2078,15 @@ class Ansicht3DSeite(QWidget):
             self._pruefstand_stand_pruefen()
             return
         pose = m.get("pose")
-        if not kern.wert("zustaende.gleich", pose, self.zustand_pose(), standard=True):
+        if (pose or {}).get("art") == "clip" and pose.get("clip") and pose.get("zeit") is not None and not pose.get("stelle") \
+                and self.clipleiste.an_stelle(pose["clip"], float(pose["zeit"])):
+            pass                                         # CL1: Clip an genau der Stelle anhalten (Spieler zeigt sie)
+        elif not kern.wert("zustaende.gleich", pose, self.markier_pose(), standard=True):
             z = kern.wert("zustaende.finden", self._zdaten, pose, standard=None)
             if z is not None:
                 self.zustand_waehlen(z["id"])
             elif pose:                                   # Zustand gibt es in dieser Version nicht als Chip: direkt stellen
+                self.clipleiste.stopp(still=True)
                 self.ansicht.zustand_setzen(pose)
         self._kamera_wiederherstellen(m.get("kamera") or {})
 
@@ -1949,6 +2106,21 @@ class Ansicht3DSeite(QWidget):
         for m in self._marken:
             if m.get("nr") == nr:
                 self._springe(m)
+
+    def zu_markierung(self, nr):
+        """CL1 – Sprung aus dem Chat: Markierung ``nr`` der gezeigten Version mit Blickwinkel und Pose (Clip + Zeit bzw.
+        Zustand) zeigen. Wird das Modell gerade (neu) geladen, erst danach – sonst setzt das Laden Pose und Kamera zurück."""
+        self._sprung_nr = nr
+        QTimer.singleShot(4000, self._sprung_jetzt)               # falls nichts neu geladen wird
+
+    def _sprung_jetzt(self):
+        nr, self._sprung_nr = self._sprung_nr, None
+        if nr is None:
+            return
+        m = next((m for m in self._marken if m.get("nr") == nr), None)
+        if m is not None:
+            self._springe(m)
+            self.ansicht.zielpunkt(m.get("punkt") or None)
 
     def _erledigt(self, m):
         vd = self.kontext.version_dir()
@@ -2025,9 +2197,14 @@ class Ansicht3DSeite(QWidget):
             return
         texte = [z["name"] + (f" · {z['zusatz']}" if z.get("zusatz") else "") for z in zs]
         start = next((i for i, z in enumerate(zs) if z["id"] == self._zustand_id), 0)
-        self.zustand_segment = Segment(texte, start, [z.get("tip", "") for z in zs])
-        self.zustand_segment.setObjectName("zustand_segment")
-        for b, z in zip(self.zustand_segment.knoepfe, zs):
+        if viele_eintraege(len(zs)):                     # CL1: viele Zustände – Knopf mit vollem Namen, ◀ ▶ und Liste
+            self.zustand_segment = ListenWahl(
+                [{"text": t, "detail": z.get("tip", ""), "schluessel": z.get("clip") or z["name"], "fest": z.get("art") == "ruhe"}
+                 for t, z in zip(texte, zs)], start, "Zustand wählen", "zustand_liste")
+        else:
+            self.zustand_segment = Segment(texte, start, [z.get("tip", "") for z in zs])
+            self.zustand_segment.setObjectName("zustand_segment")
+        for b, z in zip(getattr(self.zustand_segment, "knoepfe", []), zs):
             b.setToolTip("")
             karte(b, z["name"], z.get("tip", ""), "", "Klick stellt das Modell in diesen Zustand. Die Kamera bleibt stehen.")
         self.zustand_segment.geaendert.connect(lambda i: self.zustand_waehlen(self._zdaten["zustaende"][i]["id"]))
@@ -2046,6 +2223,13 @@ class Ansicht3DSeite(QWidget):
     def zustand_pose(self) -> dict | None:
         """Was eine neue Markierung von der gerade gezeigten Pose speichert (None = Ruhe)."""
         return kern.wert("zustaende.pose_von", self.zustand(), standard=None)
+
+    def markier_pose(self) -> dict | None:
+        """CL1: die Pose, die man gerade sieht – steht die Clip-Leiste an einer Stelle (angehalten, gezogen), Clip und Zeit
+        („Gehen @ 0,8 s“), sonst der gewählte Zustand (None = Ruhe)."""
+        cl = getattr(self, "clipleiste", None)
+        p = cl.pose() if cl is not None else None
+        return p if p is not None else self.zustand_pose()
 
     def zustaende(self) -> list[dict]:
         return list(self._zdaten.get("zustaende", []))

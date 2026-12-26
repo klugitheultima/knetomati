@@ -94,7 +94,8 @@ def _md(a: dict) -> str:
          f"modell: {a.get('modell', '')}", f"status: {a['status']}", f"weg: {a.get('weg', 'ki')}",
          f"absender: {a.get('absender', 'timo')}", f"erstellt: {a['erstellt']}",
          f"nacht: {'ja' if a.get('nacht') else 'nein'}",
-         *([f"zusammengefuehrt_in: {a['zusammengefuehrt_in']}"] if a.get("zusammengefuehrt_in") else []), "",
+         *([f"zusammengefuehrt_in: {a['zusammengefuehrt_in']}"] if a.get("zusammengefuehrt_in") else []),
+         *([f"ziel: {a['ziel']}"] if a.get("ziel") else []), "",           # AU1: „ton“ = Ton-Objekt (modell „ton:<id>“)
          "## Was", "", a.get("beschreibung", ""), "", "## Maße", ""]
     for m in a.get("masse", []):
         w = _zahl(m["wert"]) + (f"–{_zahl(m['wert2'])}" if m.get("wert2") is not None else "")
@@ -220,6 +221,8 @@ def anlegen(projekt_id: str, daten: dict) -> dict:
         a["mass_toleranz"] = tol
     if daten.get("teile_fehler"):
         a["notiz"] = daten["teile_fehler"]
+    if daten.get("ziel") == "ton" or str(a["modell"]).startswith("ton:"):   # AU1: Ziel ist ein Ton-Objekt (core/dienste/ton.py)
+        a["ziel"] = "ton"
     p = wurzel / f"{date.today().isoformat()}_{aid}"
     (p / "anhaenge").mkdir(parents=True, exist_ok=True)
     _speichern(p, a)

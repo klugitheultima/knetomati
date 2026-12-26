@@ -9,6 +9,10 @@
 // EG2: Vorrang haben die Prüfkörper aus den Beilagen der Version (egoPruefkoerper, aus core/dienste/pruefkoerper.py):
 // Boxen aus zustaende.json bzw. Wandboxen aus grundriss.json; Boxen mit Knotenbezug und Türflügel folgen ihrem Knoten
 // (Clip/Gelenk), begehbare Flächen aus grundriss.json sind Boden. Danach Kollisionsknoten im GLB, zuletzt die sichtbare Form.
+// EG3: Treppen aus grundriss.json (ladders mit art „treppe“) sind begehbare Rampen – man folgt ihrer Höhe auch über die
+// Stufengrenze hinaus; Leitern: davor W bzw. E drücken = hinaufklettern, oben Q = hinunter, A/D = absteigen; die Stops
+// sind die Ausstiege. Leertaste springt (etwa 0,5 m). Marker-Knoten im GLB (Ladder_*_Bottom/_Top) haben Vorrang.
+// Taste F öffnet bzw. schließt die nächste Tür mit Scharnier (extras.knetomati.beweglich); beim Verlassen wieder zu.
 import * as THREE from 'three';
 import { netzBauen, bewegen, bodenHoehe, eindringen, streckeTrifft } from './kollision.js';
 import { findeKnoten } from './bewegung.js';
@@ -20,13 +24,20 @@ export const RADIUS = 0.3;           // Spieler-Zylinder
 export const HOEHE = 1.8;
 const STUFE = 0.35;                  // so hoch darf eine Fläche über den Füßen liegen, um darauf zu treten
 const SCHWERE = 9.81;
+const SPRUNG = 0.5;                  // Sprunghöhe in m
+const SPRUNG_V = Math.sqrt(2 * SCHWERE * SPRUNG);
+const KLETTERN = 1.0;                // m/s auf der Leiter (mit Umschalt doppelt)
+const LEITER_NAH = 0.8;              // so nah (waagrecht) an den Sprossen beginnt das Klettern
+const LANDUNG = 0.35;
+const FUSS_RING = 0.2;               // m: Abtastring für den Boden unter den Füßen (kleiner als der Radius)                // flaches Stück oben an einer Rampe (Austritt)
 const DREH = 0.0045;                 // rad je Pixel
 const PITCH_MAX = THREE.MathUtils.degToRad(85);
 const TASTEN = {
   KeyW: 'vor', ArrowUp: 'vor', KeyS: 'zurueck', ArrowDown: 'zurueck',
   KeyA: 'links', ArrowLeft: 'links', KeyD: 'rechts', ArrowRight: 'rechts',
   ShiftLeft: 'schnell', ShiftRight: 'schnell',
-  KeyE: 'hoch', PageUp: 'hoch', KeyQ: 'runter', PageDown: 'runter',      // nur beim freien Fliegen
+  KeyE: 'hoch', PageUp: 'hoch', KeyQ: 'runter', PageDown: 'runter',      // Fliegen hoch/runter, Leiter
+  Space: 'sprung',
 };
 
 const PK_FARBE = 0xff2bd6;
@@ -50,7 +61,13 @@ function boxMatrix(b) {
 export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, istKollision, istAusgeblendet,
   istGlas = () => false, kollisionZeigen, kollisionSichtbar, szene = null }) {
   let aktiv = false;
-  let yaw = 0, pitch = 0, fuss = 0, boden = 0, fall = 0;
+  let yaw = 0, pitch = 0, fuss = 0, boden = 0, vy = 0, amBoden = true;   // vy: senkrechte Geschwindigkeit (+ = hoch)
+  let klettert = null;               // {id, achse: [x, z], halte: [Vector3 …]} auf einer Leiter
+  let leiterNah = null;              // Hinweis: 'hoch' | 'runter' | null
+  let aufstieg = { treppen: [], leitern: [] };   // aus grundriss.json (unabhängig von der Prüfkörper-Quelle)
+  let rampenCache = null;            // {schluessel, netz, rampen}
+  const offen = new Map();           // Tür-Knoten -> {q0, p0} (Ruhestellung), solange im Ego-Modus geöffnet
+  let tuerNah = null;                // Hinweis: 'auf' | 'zu' | null
   let kollision = true;              // false = freies Fliegen (durch Wände, ohne Schwerkraft)
   const auge = new THREE.Vector3();
   const gedrueckt = new Set();
@@ -147,7 +164,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   }
   function pkBoeden(m) {
     const t = [];
-    (pk.boeden || []).forEach(b => {
+    [...(pk.boeden || []), ...(pk.schwellen || [])].forEach(b => {
       const pts = b.polygon.map(p => new THREE.Vector2(p[0], p[1]));
       let drei = [];
       try { drei = THREE.ShapeUtils.triangulateShape(pts, []); } catch (e) { drei = []; }
@@ -160,13 +177,17 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     const schl = m.matrixWorld.elements.join(',');
     const mz = pkMatrizen(m);
     if (!pkStatisch || pkStatisch.schluessel !== schl) {
-      pkStatisch = { schluessel: schl, netz: netzBauen(quaderDreiecke(mz.fest)), boden: pkBoeden(m) };
+      // Boxen, durch die eine Treppe läuft (Datenbefund), gelten nicht, solange man auf dieser Treppe steht
+      const konf = rampenKonflikte(m, mz.fest), weg = new Set(konf.flatMap(k => k.boxen));
+      pkStatisch = { schluessel: schl, netz: netzBauen(quaderDreiecke(mz.fest.filter((_, i) => !weg.has(i)))), boden: pkBoeden(m),
+        konflikte: konf.filter(k => k.boxen.length).map(k => ({ ...k, netz: netzBauen(quaderDreiecke(k.boxen.map(i => mz.fest[i]))) })) };
     }
     const w = [pkStatisch.netz];
+    pkStatisch.konflikte.forEach(k => { if (!aufRampe(k.rampe, auge.x, auge.z)) w.push(k.netz); });
     if (mz.beweglich.length || mz.fluegel.length) w.push(netzBauen(quaderDreiecke([...mz.beweglich, ...mz.fluegel])));
     w.boden = [...w, pkStatisch.boden];
     pkStand = { boxen: (pk.boxen || []).length, beweglich: mz.beweglich.length, fluegel: mz.fluegel.length,
-      boeden: (pk.boeden || []).length };
+      boeden: (pk.boeden || []).length, treppeDurchBox: pkStatisch.konflikte.map(k => ({ treppe: k.rampe.id, boxen: k.boxen.length })) };
     return w;
   }
   // Anzeige (Taste K / „Kollision zeigen“): Quader als Kanten, Böden als Umrisse – jedes Bild nachgeführt
@@ -181,17 +202,30 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   }
   function anzeigeAktualisieren() {
     const m = holeModell();
-    const an = !!(pk && m && szene && kollisionSichtbar && kollisionSichtbar());
+    const hat = pk || aufstieg.treppen.length || aufstieg.leitern.length;
+    const an = !!(hat && m && szene && kollisionSichtbar && kollisionSichtbar());
     if (!an) { if (anzeige) anzeige.visible = false; return; }
     m.updateMatrixWorld(true);
-    const mz = pkMatrizen(m), alle = [...mz.fest, ...mz.beweglich, ...mz.fluegel];
+    const mz = pk ? pkMatrizen(m) : { fest: [], beweglich: [], fluegel: [] }, alle = [...mz.fest, ...mz.beweglich, ...mz.fluegel];
     if (!anzeige || anzeige.userData.modell !== m) {
       anzeigeWeg();
       anzeige = new THREE.Group(); anzeige.name = 'ego_pruefkoerper'; anzeige.userData.istKollision = true; anzeige.userData.modell = m;
       anzeige.userData.quader = new THREE.Group(); anzeige.add(anzeige.userData.quader);
-      (pk.boeden || []).forEach(b => {
+      ((pk && pk.boeden) || []).forEach(b => {
         const pts = b.polygon.map(p => new THREE.Vector3(p[0], (+b.boden_y || 0) + 0.01, p[1]).applyMatrix4(m.matrixWorld));
         const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), bodenMat); l.renderOrder = 15; anzeige.add(l);
+      });
+      // Treppen als Rampen-Umriss, Leitern als senkrechte Linie mit Querstrich je Halt
+      if (aufstieg.treppen.length) rampen(m).rampen.forEach(r => {
+        const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(r.ecken.map(e => e.clone().setY(e.y + 0.01))), bodenMat);
+        l.renderOrder = 15; l.userData.aufstieg = 'treppe'; anzeige.add(l);
+      });
+      leitern(m).forEach(L => {
+        const y0 = L.halte[0].y, y1 = L.halte[L.halte.length - 1].y + 1.0, pts = [];
+        pts.push(new THREE.Vector3(L.achse[0], y0, L.achse[1]), new THREE.Vector3(L.achse[0], y1, L.achse[1]));
+        L.halte.forEach(h => pts.push(new THREE.Vector3(L.achse[0], h.y + 0.01, L.achse[1]), h.clone().setY(h.y + 0.01)));
+        const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), bodenMat);
+        l.renderOrder = 15; l.userData.aufstieg = 'leiter'; anzeige.add(l);
       });
       szene.add(anzeige);
     }
@@ -203,13 +237,81 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     anzeige.visible = true;
   }
 
+  // ---------- Treppen und Leitern (grundriss.json) ----------
+  // Punkt in Weltkoordinaten: Marker-Knoten im GLB, sonst die Datenlage (Modell-Meter) × Modellmatrix
+  function aufPunkt(m, lokal, marker) {
+    const k = marker ? findeKnoten(m, marker) : null;
+    if (k) return new THREE.Vector3().setFromMatrixPosition(k.matrixWorld);
+    return new THREE.Vector3(...lokal).applyMatrix4(m.matrixWorld);
+  }
+  // Rampe je Treppe: Viereck von „von“ nach „nach“ in Treppenbreite, oben ein kurzes flaches Austrittsstück
+  function rampen(m) {
+    const schl = m.matrixWorld.elements.join(',');
+    if (rampenCache && rampenCache.schluessel === schl && rampenCache.modell === m) return rampenCache;
+    const t = [], liste = [];
+    aufstieg.treppen.forEach(tr => {
+      const mk = tr.marker || {};
+      const a = aufPunkt(m, tr.von, mk.unten), b = aufPunkt(m, tr.nach, mk.oben);
+      const d = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
+      if (d.lengthSq() < 1e-6) return;
+      d.normalize();
+      const q = new THREE.Vector3(-d.z, 0, d.x).multiplyScalar((+tr.breite || 0.9) / 2);
+      const c = b.clone().addScaledVector(d, LANDUNG);
+      const ecken = [a.clone().sub(q), b.clone().sub(q), b.clone().add(q), a.clone().add(q)];
+      const lande = [b.clone().sub(q), c.clone().sub(q), c.clone().add(q), b.clone().add(q)];
+      [ecken, lande].forEach(e => [[0, 1, 2], [0, 2, 3]].forEach(ix => ix.forEach(i => t.push(e[i].x, e[i].y, e[i].z))));
+      liste.push({ id: tr.id, von: a.toArray(), nach: b.toArray(), ecken: [...ecken.slice(0, 1), ...lande.slice(1, 3), ecken[3]],
+        a, d, laenge: Math.hypot(b.x - a.x, b.z - a.z) + LANDUNG, breite: +tr.breite || 0.9 });
+    });
+    rampenCache = { schluessel: schl, modell: m, netz: t.length ? netzBauen(new Float32Array(t)) : null, rampen: liste };
+    return rampenCache;
+  }
+  // Steht (x, z) auf der Rampe (Grundriss um den Spielerradius erweitert)?
+  function aufRampe(ra, x, z) {
+    const vx = x - ra.a.x, vz = z - ra.a.z, s = vx * ra.d.x + vz * ra.d.z, q = -vx * ra.d.z + vz * ra.d.x;
+    return s >= -RADIUS && s <= ra.laenge + RADIUS && Math.abs(q) <= ra.breite / 2 + RADIUS;
+  }
+  // Feste Prüfkörper-Boxen, durch die der Raum über einer Treppe (0,4 … 1,6 m über der Lauflinie) geht und deren
+  // Oberkante die Treppe überwindet (Wand bzw. Brüstung, über die sie aufs Dach führt). Höhere Boxen (Wand eines
+  // Obergeschosses ohne Tür) bleiben – dort endet die Treppe wirklich an der Wand.
+  function rampenKonflikte(m, fest) {
+    if (!aufstieg.treppen.length) return [];
+    const inv = fest.map(M => M.clone().invert()), p = new THREE.Vector3();
+    const oben = fest.map(M => Math.max(...EINHEIT.map(e => p.fromArray(e).applyMatrix4(M).y)));
+    return rampen(m).rampen.map(ra => {
+      const boxen = new Set(), a = new THREE.Vector3(...ra.von), b = new THREE.Vector3(...ra.nach);
+      const grenze = Math.max(a.y, b.y) + STUFE;
+      for (let t = 0; t <= 1.0001; t += 0.025) for (const h of [0.4, 1.0, 1.6]) {
+        inv.forEach((I, i) => {
+          if (oben[i] > grenze) return;
+          p.copy(a).lerp(b, t); p.y += h; p.applyMatrix4(I);
+          if (Math.abs(p.x) <= 0.5 && Math.abs(p.y) <= 0.5 && Math.abs(p.z) <= 0.5) boxen.add(i);
+        });
+      }
+      return { rampe: ra, boxen: [...boxen] };
+    });
+  }
+  // Leitern in Weltkoordinaten: Sprossen-Achse (x, z) und Haltepunkte (Stops) von unten nach oben
+  function leitern(m) {
+    return aufstieg.leitern.map(L => {
+      const mk = L.marker || {};
+      const halte = (L.halte && L.halte.length ? L.halte : [L.unten, L.oben]).map(h => aufPunkt(m, h, null));
+      if (mk.unten) halte[0] = aufPunkt(m, L.unten, mk.unten);
+      if (mk.oben) halte[halte.length - 1] = aufPunkt(m, L.oben, mk.oben);
+      const ac = new THREE.Vector3(L.achse[0], 0, L.achse[1]).applyMatrix4(m.matrixWorld);
+      return { id: L.id, achse: [ac.x, ac.z], halte };
+    });
+  }
+
   function welt() {
     const m = holeModell();
     if (m !== teile.modell) { cache.clear(); teileSammeln(); pkStatisch = null; }
     if (m) m.updateMatrixWorld(true);
-    if (pk && m) return pkWelt(m);
-    const w = netze(hatKoerper());
-    w.boden = netze(hatKoerper(), true);
+    let w;
+    if (pk && m) w = pkWelt(m);
+    else { w = netze(hatKoerper()); w.boden = netze(hatKoerper(), true); }
+    const r = m && aufstieg.treppen.length ? rampen(m).netz : null;
+    if (r) w.boden = [...(w.boden || w), r];
     return w;
   }
   // Prüfkörper (für den Lücken-Zähler): Beilage bzw. Kollisionsknoten
@@ -227,8 +329,15 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     return box;
   }
 
+  // Boden unter dem Spieler: höchste Fläche bis Stufenhöhe über den Füßen, abgetastet in der Mitte und auf einem Ring
+  // (FUSS_RING) – so steigt man schon auf die erste Stufe, bevor der Zylinder an die übernächste stößt (steile Treppen).
   function bodenBei(x, z, fussAlt, w) {
-    const h = bodenHoehe(w.boden || w, x, z, fussAlt + STUFE);
+    const n = w.boden || w;
+    let h = bodenHoehe(n, x, z, fussAlt + STUFE);
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, g = bodenHoehe(n, x + Math.cos(a) * FUSS_RING, z + Math.sin(a) * FUSS_RING, fussAlt + STUFE);
+      if (g !== null && (h === null || g > h)) h = g;
+    }
     return h === null ? boden : Math.max(h, boden - 50);
   }
 
@@ -281,10 +390,11 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     if (!kollision) {                // freies Fliegen: durch Wände, E/Q bzw. Bild auf/ab = hoch/runter
       auge.x += dx; auge.z += dz;
       fuss += ((gedrueckt.has('hoch') ? 1 : 0) - (gedrueckt.has('runter') ? 1 : 0)) * tempo * dt;
-      fall = 0;
+      vy = 0; klettert = null;
       anwenden();
       return;
     }
+    if (klettert || leiterBeginnen()) { klettern(dt); anwenden(); return; }
     const w = welt();
     const x0 = auge.x, z0 = auge.z;
     let blockiert = false;
@@ -292,12 +402,121 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       const b = bewegen(w, auge.x, auge.z, dx, dz, fuss + STUFE, fuss + HOEHE, RADIUS);
       auge.x = b.x; auge.z = b.z; blockiert = b.blockiert;
     }
-    // Schwerkraft: höchste Fläche bis Stufenhöhe über den Füßen; keine = Grundebene
+    // Schwerkraft: höchste Fläche bis Stufenhöhe über den Füßen; keine = Grundebene. Am Boden folgt man der Fläche
+    // auch abwärts (Treppe hinunter), Leertaste springt.
     const unten = bodenBei(auge.x, auge.z, fuss, w);
-    if (unten >= fuss - 1e-6) { fuss = unten; fall = 0; }
-    else { fall += SCHWERE * dt; fuss = Math.max(unten, fuss - fall * dt); }
+    if (amBoden && gedrueckt.has('sprung')) { vy = SPRUNG_V; amBoden = false; }
+    if (vy <= 0 && (unten >= fuss - 1e-6 || (amBoden && fuss - unten <= STUFE))) { fuss = unten; vy = 0; amBoden = true; }
+    else {
+      fuss += vy * dt - 0.5 * SCHWERE * dt * dt; vy -= SCHWERE * dt;
+      if (fuss <= unten) { fuss = unten; vy = 0; amBoden = true; } else amBoden = false;
+    }
     lueckenPruefen(x0, z0, auge.x, auge.z, Math.hypot(dx, dz), blockiert, dt);
+    leiterHinweis(); tuerHinweis();
     anwenden();
+  }
+
+  // ---------- Türen (Taste F) ----------
+  function scharnier(o) { const b = o.userData && o.userData.knetomati && o.userData.knetomati.beweglich; return b && b.art === 'scharnier' ? b : null; }
+  function tuerSuchen() {
+    const m = holeModell(); if (!m) return null;
+    let best = null; const box = new THREE.Box3(), c = new THREE.Vector3();
+    m.traverse(o => {
+      if (!scharnier(o) || !sichtbarKette(o, m)) return;
+      box.setFromObject(o); if (box.isEmpty()) return;
+      box.getCenter(c);
+      const d = Math.hypot(c.x - auge.x, c.z - auge.z);
+      if (d <= 1.6 && box.max.y > fuss + 0.3 && box.min.y < fuss + HOEHE && (!best || d < best.d)) best = { o, d };
+    });
+    return best && best.o;
+  }
+  function tuerUmschalten() {
+    const o = tuerSuchen(); if (!o) return null;
+    if (offen.has(o)) { const r = offen.get(o); o.quaternion.copy(r.q0); o.position.copy(r.p0); offen.delete(o); }
+    else {
+      const b = scharnier(o), r = { q0: o.quaternion.clone(), p0: o.position.clone() };
+      const achse = new THREE.Vector3(...(b.achse || [0, 1, 0])).normalize();
+      const punkt = b.punkt ? new THREE.Vector3(...b.punkt) : o.position.clone();
+      const [lo, hi] = b.grenzen || [-90, 90];
+      // Winkel: die Grenze (höchstens 95°), bei der das Blatt weiter vom Spieler weg schwenkt
+      const kand = [hi, lo].map(w => THREE.MathUtils.degToRad(THREE.MathUtils.clamp(+w || 0, -95, 95))).filter(w => Math.abs(w) > 0.2);
+      if (!kand.length) return null;
+      let best = null;
+      kand.forEach(w => {
+        const qa = new THREE.Quaternion().setFromAxisAngle(achse, w);
+        o.quaternion.copy(qa.clone().multiply(r.q0)); o.position.copy(r.p0.clone().sub(punkt).applyQuaternion(qa).add(punkt));
+        o.updateMatrixWorld(true);
+        const c = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3());
+        const d = Math.hypot(c.x - auge.x, c.z - auge.z);
+        if (!best || d > best.d) best = { d, q: o.quaternion.clone(), p: o.position.clone() };
+      });
+      o.quaternion.copy(best.q); o.position.copy(best.p);
+      offen.set(o, r);
+    }
+    o.updateMatrixWorld(true); cache.clear();
+    tuerNah = null; uiZeigen(); melden();
+    return { name: o.name, offen: offen.has(o) };
+  }
+  function tuerenZu() { offen.forEach((r, o) => { o.quaternion.copy(r.q0); o.position.copy(r.p0); o.updateMatrixWorld(true); }); offen.clear(); }
+  function tuerHinweis() {
+    const o = tuerSuchen(), n = o ? (offen.has(o) ? 'zu' : 'auf') : null;
+    if (n !== tuerNah) { tuerNah = n; uiZeigen(); }
+  }
+
+  // ---------- Leitern ----------
+  // Welche Leiter (und Richtung) passt zur Lage des Spielers? hoch: unten davor stehen; runter: oben am Ausstieg.
+  function leiterSuchen() {
+    const m = holeModell(); if (!m || !aufstieg.leitern.length) return null;
+    m.updateMatrixWorld(true);
+    let best = null;
+    leitern(m).forEach(L => {
+      const d = Math.hypot(auge.x - L.achse[0], auge.z - L.achse[1]);
+      const ys = L.halte.map(h => h.y), lo = Math.min(...ys), hi = Math.max(...ys);
+      const hoch = d <= LEITER_NAH && fuss < hi - 0.3 && fuss >= lo - 0.5;
+      const amHalt = L.halte.some(h => h.y < fuss + 0.3 && h.y > fuss - 0.3 && Math.hypot(auge.x - h.x, auge.z - h.z) <= LEITER_NAH);
+      const runter = fuss > lo + 0.3 && fuss <= hi + 0.3 && (d <= LEITER_NAH + 0.4 || amHalt);
+      if ((hoch || runter) && (!best || d < best.d)) best = { L, d, hoch, runter };
+    });
+    return best;
+  }
+  function leiterBeginnen() {
+    const vor = gedrueckt.has('vor'), hoch = gedrueckt.has('hoch'), runter = gedrueckt.has('runter');
+    if (!vor && !hoch && !runter) return false;
+    const b = leiterSuchen(); if (!b) return false;
+    let ok = false;
+    if (b.hoch && hoch) ok = true;
+    if (b.hoch && vor) {             // mit W nur, wenn man zur Leiter hinsieht (sonst läuft man nur vorbei)
+      const zx = b.L.achse[0] - auge.x, zz = b.L.achse[1] - auge.z, n = Math.hypot(zx, zz);
+      ok = n < 0.35 || (Math.sin(yaw) * zx + Math.cos(yaw) * zz) / n > 0.3;
+    }
+    if (b.runter && runter) ok = true;
+    if (!ok) return false;
+    klettert = { id: b.L.id, achse: b.L.achse, halte: b.L.halte };
+    vy = 0; amBoden = false; leiterNah = null; uiZeigen(); melden();
+    return true;
+  }
+  function aussteigen(h) {
+    if (h) { auge.x = h.x; auge.z = h.z; fuss = h.y; amBoden = true; }
+    else amBoden = false;           // loslassen: fällt
+    vy = 0; klettert = null; uiZeigen(); melden();
+  }
+  function klettern(dt) {
+    const L = klettert, ys = L.halte.map(h => h.y), lo = Math.min(...ys), hi = Math.max(...ys);
+    if (gedrueckt.has('links') || gedrueckt.has('rechts')) {           // absteigen: nächster Halt, sonst loslassen
+      const h = L.halte.reduce((a, h) => (!a || Math.abs(h.y - fuss) < Math.abs(a.y - fuss) ? h : a), null);
+      aussteigen(h && Math.abs(h.y - fuss) <= 0.5 ? h : null); return;
+    }
+    const dir = ((gedrueckt.has('vor') || gedrueckt.has('hoch')) ? 1 : 0) - ((gedrueckt.has('zurueck') || gedrueckt.has('runter')) ? 1 : 0);
+    const k = Math.min(1, dt * 6);   // zur Leiter hinziehen
+    auge.x += (L.achse[0] - auge.x) * k; auge.z += (L.achse[1] - auge.z) * k;
+    fuss += dir * KLETTERN * (gedrueckt.has('schnell') ? 2 : 1) * dt;
+    if (dir > 0 && fuss >= hi) aussteigen(L.halte.find(h => h.y === hi));
+    else if (dir < 0 && fuss <= lo) aussteigen(L.halte.find(h => h.y === lo));
+  }
+  function leiterHinweis() {
+    const b = aufstieg.leitern.length ? leiterSuchen() : null;
+    const n = b ? (b.hoch ? 'hoch' : 'runter') : null;
+    if (n !== leiterNah) { leiterNah = n; uiZeigen(); }
   }
 
   function umsehen(dx, dy) {
@@ -308,7 +527,10 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
 
   function quelle() { return !kollision ? 'frei' : pk ? pk.quelle : (teile.koerper.length ? 'koerper' : 'sichtbar'); }
   function info() {
-    return { aktiv, pos: kamera.position.toArray(), ziel: steuerung.target.toArray(), fuss, boden,
+    return { aktiv, pos: kamera.position.toArray(), ziel: steuerung.target.toArray(), fuss, boden, vy, amBoden,
+      klettert: klettert ? klettert.id : null, leiterNah, tuerNah, tuerenOffen: [...offen.keys()].map(o => o.name),
+      aufstieg: { treppen: aufstieg.treppen.length, leitern: aufstieg.leitern.length },
+      sprung: SPRUNG,
       yaw: THREE.MathUtils.radToDeg(yaw), pitch: THREE.MathUtils.radToDeg(pitch), augenhoehe: AUGENHOEHE, tempo: TEMPO,
       kollision, quelle: quelle(), koerper: teile.koerper.length,
       pruefkoerper: pk ? { quelle: pk.quelle, text: pk.text, zustand: pk.zustand || null, ...pkStand } : null, radius: RADIUS, hoehe: HOEHE, stufe: STUFE,
@@ -326,12 +548,18 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       const esc = t => String(t || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
       ui.status.innerHTML = (q === 'frei'
         ? '<b>🕊 Freies Fliegen</b> – durch Wände, ohne Schwerkraft · <b>E</b>/<b>Q</b> hoch/runter'
+        : klettert ? '<b>🪜 Auf der Leiter</b> – <b>W</b>/<b>E</b> hinauf · <b>S</b>/<b>Q</b> hinunter · <b>A</b>/<b>D</b> absteigen'
         : pk ? '<b>🧱 ' + esc(pk.text) + '</b>' + (teile.koerper.length ? ' – Kollisionsknoten im GLB nicht benutzt' : '')
+          + ((pkStand.treppeDurchBox || []).length ? '<br><small>Treppe führt über Prüfkörper (gelten auf der Treppe nicht): '
+            + pkStand.treppeDurchBox.map(k => esc(k.treppe) + ' – ' + k.boxen + (k.boxen === 1 ? ' Box' : ' Boxen')).join(', ') + '</small>' : '')
         : q === 'koerper'
           ? '<b>🧱 Kollision an</b> – du prallst an den Kollisionskörpern des Modells ab (' + teile.koerper.length + ')'
           : '<b>⚠ Keine Kollisionskörper im Modell – geprüft wird an der sichtbaren Form</b>')
-        + '<br><small><b>C</b>: ' + (kollision ? 'freies Fliegen' : 'Kollision an') + ' · <b>K</b>: Kollisionskörper '
-        + (zeigen ? 'ausblenden' : 'zeigen') + '</small>';
+        + (leiterNah && !klettert && q !== 'frei' ? '<br><b>🪜 Leiter: ' + (leiterNah === 'hoch' ? '<b>W</b>/<b>E</b> hinaufklettern'
+          : '<b>Q</b> hinunterklettern') + '</b>' : '')
+        + (tuerNah && !klettert && q !== 'frei' ? '<br><b>🚪 <b>F</b>: Tür ' + (tuerNah === 'auf' ? 'öffnen' : 'schließen') + '</b>' : '')
+        + '<br><small><b>C</b>: ' + (kollision ? 'freies Fliegen (E/Q hoch/runter)' : 'Kollision an') + ' · <b>Leertaste</b>: springen'
+        + ' · <b>K</b>: Kollisionskörper ' + (zeigen ? 'ausblenden' : 'zeigen') + '</small>';
     }
     if (ui.luecke) {
       const n = luecken.durch + luecken.haengen;
@@ -345,7 +573,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   const melden = () => sende('egoStand', JSON.stringify(info()));
 
   function kollisionSetzen(an) {
-    kollision = !!an; fall = 0;
+    kollision = !!an; vy = 0; klettert = null; amBoden = false;
     uiZeigen();
     return info();
   }
@@ -362,7 +590,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
 
   function stopp(sagen = true) {
     if (!aktiv) return info();
-    dachSetzen(false);
+    dachSetzen(false); tuerenZu();
     aktiv = false; gedrueckt.clear(); zieht = null;
     steuerung.enabled = true;
     if (orbit) {
@@ -380,6 +608,9 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     if (e.code === 'Escape') { e.preventDefault(); stopp(); return; }
     if (e.code === 'KeyC' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); if (!e.repeat) { kollisionSetzen(!kollision); melden(); } return;
+    }
+    if (e.code === 'KeyF' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault(); if (!e.repeat) tuerUmschalten(); return;
     }
     if (e.code === 'KeyK' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
@@ -416,7 +647,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       // Abstand: so weit vor der Vorderseite, dass man die Breite des Modells überblickt (2 … 40 m)
       const tiefe = leer ? 2 : THREE.MathUtils.clamp((box.max.x - box.min.x) * 0.8, 2, 40);
       auge.set(mitte.x, 0, (leer ? 0 : box.min.z) - tiefe);
-      yaw = 0; pitch = 0; fall = 0;
+      yaw = 0; pitch = 0; vy = 0; amBoden = true; klettert = null; leiterNah = null; tuerNah = null;
       kollision = true;                                                     // jedes Begehen startet mit Kollision
       aktiv = true;
       steuerung.enabled = false;
@@ -442,6 +673,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     },
     egoPruefkoerper(daten) {
       pk = daten && daten.quelle ? daten : null; pkStatisch = null;
+      aufstieg = { treppen: (daten && daten.treppen) || [], leitern: (daten && daten.leitern) || [] }; rampenCache = null;
       anzeigeWeg(); anzeigeAktualisieren(); uiZeigen();
       return info();
     },
@@ -457,7 +689,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       if (d.lengthSq() > 1e-9) {
         d.normalize(); yaw = Math.atan2(d.x, d.z); pitch = THREE.MathUtils.clamp(Math.asin(d.y), -PITCH_MAX, PITCH_MAX);
       }
-      fuss = pos[1] - AUGENHOEHE;
+      fuss = pos[1] - AUGENHOEHE; vy = 0; klettert = null;
       if (kollision && fuss - bodenBei(auge.x, auge.z, fuss, welt()) > STUFE) { kollisionSetzen(false); melden(); }
       anwenden();
       return info();
@@ -466,6 +698,14 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     egoTaste(name, an) { const t = TASTEN[name] || name; if (an) gedrueckt.add(t); else gedrueckt.delete(t); return [...gedrueckt]; },
     egoSchritt(sek) { const n = Math.max(1, Math.ceil(sek / 0.05)); for (let i = 0; i < n; i++) schritt(sek / n); return info(); },
     egoUmsehen(dx, dy) { umsehen(dx, dy); return info(); },
+    egoTuer() { return tuerUmschalten(); },
+    // Treppen-Rampen und Leitern in Weltkoordinaten (Tests, Anzeige)
+    egoAufstiege() {
+      const m = holeModell(); if (!m) return { treppen: [], leitern: [] };
+      m.updateMatrixWorld(true);
+      return { treppen: aufstieg.treppen.length ? rampen(m).rampen.map(r => ({ id: r.id, von: r.von, nach: r.nach })) : [],
+        leitern: leitern(m).map(L => ({ id: L.id, achse: L.achse, halte: L.halte.map(h => h.toArray()) })) };
+    },
   };
   // Ruhestellung merken (vor dem ersten Zustand): Boxen mit Knotenbezug gelten für sie
   function geladen(m) {
@@ -473,7 +713,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     m.updateMatrixWorld(true);
     const inv = m.matrixWorld.clone().invert();
     m.traverse(o => { o.userData.ruheLokal = inv.clone().multiply(o.matrixWorld); });
-    pkStatisch = null; anzeigeWeg();
+    pkStatisch = null; rampenCache = null; offen.clear(); anzeigeWeg();
   }
   return { api, schritt, aktiv: () => aktiv, stopp, uiZeigen, geladen, anzeigeAktualisieren };
 }

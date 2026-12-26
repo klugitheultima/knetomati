@@ -11,3 +11,9 @@ pillow>=11.0
 
 # Bildverarbeitung (OpenCV ohne eigene Fenster-Teile, verträgt sich so mit PySide6)
 opencv-python-headless>=5.0,<6
+
+# Audio (Regler und Filter, Dateien lesen/schreiben, Lautheit nach EBU R128)
+# soundfile bringt libsndfile im Wheel mit.
+scipy>=1.18,<2
+soundfile>=0.14,<1
+pyloudnorm>=0.2,<1

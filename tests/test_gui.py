@@ -1092,7 +1092,7 @@ def test_kopfleiste_passt_sich_an_und_fenster_wird_schmal(fenster):
     fenster._kopf_anpassen(700)                              # sehr schmal: alles Nebensächliche weg, Texte kurz
     assert fenster._kopf_stufe >= 3 and not fenster.pille_mcp.isVisibleTo(fenster) and not fenster.nacht.isVisibleTo(fenster)
     assert fenster.b_feedback.text() == "💬"
-    fenster._kopf_anpassen(1700)
+    fenster._kopf_anpassen(2048)                             # AU1: mit Welt-Umschalter passt Stufe 0 ab 2560 px bei 125 %
     assert fenster._kopf_stufe == 0 and fenster.b_feedback.text() == "💬 Feedback"
     fenster._gpu_setzen("GPU: frei · 0,5 / 10 GB", "GPU frei", "ok")
     fenster._kopf_anpassen(700)

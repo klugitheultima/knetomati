@@ -109,6 +109,11 @@ def blasen_qss(kompakt: bool) -> str:
         f'QLabel#chat_zustellung[zustell="beantwortet"] {{ color: {f["ok"]}; }}',
         f"QLabel#chat_abholhinweis {{ color: {f['warn']}; font-size: {g['mini']}px; }}",
         f"QLabel#chat_bild {{ border: 1px solid {f['line']}; border-radius: 6px; }}",
+        # RU1: „📋 Plan zur Runde“ (KI-Antwort auf „Runde abgeschlossen“) hervorgehoben, Rundenabschluss mit Rahmen
+        f'QFrame#chat_nachricht[plan="true"] {{ background: {_rgba(f["ok"], 26)}; border: 2px solid {f["ok"]}; }}',
+        f'QFrame#chat_nachricht[runde_ende="true"] {{ border: 1px solid {f["cyan"]}; }}',
+        f"QLabel#chat_plan {{ color: {f['ok']}; font-weight: 800; font-size: {g['klein']}px; }}",
+        f"QLabel#chat_plan_ok {{ color: {f['ok']}; font-size: {g['mini']}px; font-weight: 700; }}",
     ]
     return "\n".join(regeln)
 
@@ -324,6 +329,9 @@ class NachrichtBlase(QFrame):
         von = m.get("von", "system")
         self.setObjectName("chat_nachricht")
         self.setProperty("von", von)
+        self.setProperty("plan", bool(m.get("plan_runde")))
+        self.setProperty("runde_ende", bool(m.get("runde_ende")))
+        self.projekt = projekt
         system = von == "system"
         v = QVBoxLayout(self)
         v.setContentsMargins(10, 7, 10, 8)
@@ -348,6 +356,12 @@ class NachrichtBlase(QFrame):
             k = _KurzLabel(kurztext(m["arten"]), "klein")
             k.setObjectName("chat_arten")
             kopf.addWidget(k)
+        if m.get("plan_runde"):
+            pl = label(f"📋 Plan zur Runde {m['plan_runde']}", "klein")
+            pl.setObjectName("chat_plan")
+            pl.setToolTip("Die KI hat alle Rückgaben dieser Bewertungsrunde zusammen gelesen und schreibt hier, was sie je "
+                          "Modell ändern will – samt Querbezügen zwischen den Modellen.")
+            kopf.addWidget(pl)
         if m.get("frage"):
             q = label("❓ Rückfrage" + (" – offen" if offen_frage else ""), "klein")
             q.setObjectName("chat_frage")
@@ -398,7 +412,7 @@ class NachrichtBlase(QFrame):
             mz.addWidget(self.b_mehr)
             v.addLayout(mz)
         if m.get("pose"):
-            pz = label(f"◐ Zustand: {m['pose'].get('name', '?')}", "klein")
+            pz = label(f"◐ in: {m['pose'].get('name', '?')}", "klein")     # CL1: „in: Gehen @ 0,8 s“
             v.addWidget(pz)
         bilder = m.get("bilder") or []
         if bilder:
@@ -415,9 +429,12 @@ class NachrichtBlase(QFrame):
                     bz.addWidget(_Bild(Path(p), kante if not system else 110))
             bz.addStretch(1)
             v.addLayout(bz)
+        self.b_plan_ok = None
         if von in ("ki", "spiel"):
             fuss = QHBoxLayout()
             fuss.addStretch(1)
+            if m.get("plan_runde") and projekt:
+                self._plan_knopf(fuss)
             b = knopf("↩ Antworten", "werkzeug", lambda: self.antworten.emit(dict(m)),
                       ("Antworten", "Deine nächste Nachricht beantwortet diese – die KI sieht, worauf du dich beziehst."))
             b.setObjectName("chat_antworten")
@@ -456,6 +473,25 @@ class NachrichtBlase(QFrame):
             v.addWidget(h)
             self.abhol_hinweis = h
 
+
+    def _plan_knopf(self, fuss):
+        """RU1: „✓ passt, los“ unter dem Plan zur Runde (optional – die KI darf auch ohne Bestätigung starten)."""
+        if kern.wert("runden.plan_bestaetigt", self.projekt, self.m["plan_runde"], standard=False):
+            ok = label("✓ von dir bestätigt", "klein")
+            ok.setObjectName("chat_plan_ok")
+            fuss.addWidget(ok)
+            return
+        b = knopf("✓ passt, los", "primaer", self._plan_bestaetigen,
+                  ("Plan bestätigen", "Sagt der KI: Der Plan passt, leg los. Optional – sie darf auch ohne Bestätigung starten."))
+        b.setObjectName("chat_plan_los")
+        fuss.addWidget(b)
+        self.b_plan_ok = b
+
+    def _plan_bestaetigen(self):
+        ok, w = kern.rufe("runden.plan_bestaetigen", self.projekt, dict(self.m))
+        if ok and self.b_plan_ok is not None:
+            self.b_plan_ok.setText("✓ bestätigt")
+            self.b_plan_ok.setEnabled(False)
 
     def _mehr(self):
         auf = self.text.text() == self._kurz

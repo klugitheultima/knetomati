@@ -664,8 +664,11 @@ def gleich(a: dict | None, b: dict | None) -> bool:
         return not a and not b
     if a.get("id") and a.get("id") == b.get("id"):
         return True
-    return (a.get("clip"), a.get("stelle"), json.dumps(a.get("gelenke"), sort_keys=True)) == \
-        (b.get("clip"), b.get("stelle"), json.dumps(b.get("gelenke"), sort_keys=True)) and a.get("art") == b.get("art")
+
+    def zeit(p):                       # Clip an einer Stelle (ohne „stelle“): die Zeit zählt mit (CL1, auf 0,01 s)
+        return round(float(p["zeit"]), 2) if p.get("clip") and not p.get("stelle") and p.get("zeit") is not None else None
+    return (a.get("clip"), a.get("stelle"), zeit(a), json.dumps(a.get("gelenke"), sort_keys=True)) == \
+        (b.get("clip"), b.get("stelle"), zeit(b), json.dumps(b.get("gelenke"), sort_keys=True)) and a.get("art") == b.get("art")
 
 
 __all__ = ["ermitteln", "schaden_zustaende", "kennzeichen_zustaende", "ruhe_verbergen", "hauptzustand", "finden",

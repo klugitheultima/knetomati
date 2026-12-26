@@ -13,7 +13,8 @@ Speicherung (kein Qt, keine Datenbank):
 
 Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system|planer, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
 modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
-arten, pose, status, schluessel}``. ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
+arten, pose, status, schluessel, runde, runde_ende, runde_modelle, plan_runde, plan_ok}`` (Rundenfelder: RU1,
+core/dienste/runden.py). ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
 ``schluessel`` macht automatische Einträge (Statuswechsel, Übernahme des Auftragsverlaufs) eindeutig – derselbe
 Schlüssel wird nie zweimal geschrieben.
 
@@ -49,6 +50,7 @@ DATEI = "chat.jsonl"
 BILDER = "chat_bilder"
 GELESEN = "chat_gelesen.json"
 KI_GELESEN = "chat_ki_gelesen.json"
+RUNDEN_FELDER = ("runde", "runde_ende", "runde_modelle", "plan_ok")   # RU1: Bewertungsrunden (core/dienste/runden.py)
 ABHOLEN_HINWEIS_S = 120             # so lange ohne Abholung: Hinweis „Noch nicht abgeholt – läuft die Modellbau-Session?“
 BILD_KANTE = 768                       # Bilder werden auf höchstens so viele Pixel verkleinert abgelegt
 BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -216,12 +218,16 @@ def _normal_bezug(projekt: str | None, bezug: dict | None) -> dict:
 def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilder=None, bezug: dict | None = None,
               art: str = "nachricht", antwort_auf=None, frage: bool = False, braucht_antwort: bool | None = None,
               arten=None, pose: dict | None = None, status: str | None = None, schluessel: str | None = None,
-              zeit: str | None = None, gelesen: bool = False) -> dict | None:
+              zeit: str | None = None, gelesen: bool = False, extra: dict | None = None) -> dict | None:
     """Eine Nachricht anhängen. Rückgabe: die Nachricht – oder None, wenn ``schluessel`` schon vorkommt.
 
     ``bilder``: Pfade zu Bilddateien; sie werden verkleinert nach ``chat_bilder/`` kopiert (fehlende werden ausgelassen).
     ``braucht_antwort`` (Standard: Nachrichten von Timo und vom Planer ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
-    ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe)."""
+    ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe).
+    ``extra``: Rundenfelder (RU1, core/dienste/runden.py): runde, runde_ende, runde_modelle, plan_ok.
+    Timos Nachrichten bekommen automatisch ``runde``, solange eine Bewertungsrunde läuft (gestartet wird sie von
+    „Nachbessern“ bzw. einem Urteil in der App, nicht von einer Chat-Nachricht);
+    antwortet die KI auf eine Rundennachricht (``antwort_auf``), wird ihre Nachricht der „Plan zur Runde“ (``plan_runde``)."""
     if von not in VON:
         raise ValueError(f"Unbekannter Absender: {von} (erlaubt: {', '.join(VON)})")
     if art not in ARTEN:
@@ -253,10 +259,24 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
         m["status"] = status
     if schluessel:
         m["schluessel"] = str(schluessel)
+    for k, v in (extra or {}).items():
+        if k in RUNDEN_FELDER and v not in (None, "", []):
+            m[k] = v
+    if projekt and von == "timo" and zeit is None and "runde" not in m and "plan_ok" not in m:
+        # RU1: vor der Chat-Sperre (die Runden-Sperre schreibt beim Abschließen selbst in den Chat)
+        from core.dienste import runden
+        nr = _still(lambda: runden.lebenszeichen(projekt))
+        if nr:
+            m["runde"] = nr
     with _sperre(ordner):
         vorhanden = alle(projekt)
         if schluessel and any(x.get("schluessel") == schluessel for x in vorhanden):
             return None
+        if von == "ki" and m.get("antwort_auf"):
+            ziel = next((x for x in vorhanden if x.get("id") in m["antwort_auf"] and x.get("runde_ende")), None)
+            if ziel is not None:                   # Antwort auf „Runde abgeschlossen“: der Plan zur Runde
+                m["plan_runde"] = ziel.get("runde")
+                m["runde_modelle"] = ziel.get("runde_modelle") or []
         rel = []
         for i, q in enumerate(bilder or [], 1):
             q = Path(str(q)).expanduser()
@@ -415,6 +435,8 @@ def passt(m: dict, filt: dict | None) -> bool:
     b = m.get("bezug") or {}
     for k in ("modell", "bereich", "auftrag"):
         if filt.get(k) and b.get(k) != filt[k]:
+            if k == "modell" and filt[k] in (m.get("runde_modelle") or []):
+                continue                           # RU1: Rundenabschluss und Plan stehen bei jedem Modell der Runde
             return False
     if filt.get("von"):
         vs = [filt["von"]] if isinstance(filt["von"], str) else list(filt["von"])
@@ -452,7 +474,8 @@ def _zeitwert(z) -> float:
 
 
 def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
-    """{"an_ki": Timo- und Planer-Nachrichten ohne Antwort, "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
+    """{"an_ki": Timo- und Planer-Nachrichten ohne Antwort (dazu RU1: „Runde abgeschlossen“ mit Rückgaben an die KI),
+    "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
 
     Beantwortet ist eine Timo-Nachricht, wenn eine spätere KI-Nachricht sie in ``antwort_auf`` nennt oder ihre
     3D-Markierung (bezug.version + bezug.markierung) erledigt ist. Eine KI-Frage (``frage: true``) ist beantwortet,
@@ -460,8 +483,8 @@ def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
     ms = lesen(projekt, filt=filt)
     beantwortet_ki = {x for m in ms if m.get("von") == "ki" for x in m.get("antwort_auf") or []}
     beantwortet_timo = {x for m in ms if m.get("von") == "timo" for x in m.get("antwort_auf") or []}
-    an_ki = [m for m in ms if m.get("von") in AN_KI and m.get("braucht_antwort") and m["id"] not in beantwortet_ki
-             and not _markierung_erledigt(projekt, m)]
+    an_ki = [m for m in ms if (m.get("von") in AN_KI or m.get("runde_ende")) and m.get("braucht_antwort")
+             and m["id"] not in beantwortet_ki and not _markierung_erledigt(projekt, m)]
     fragen = [m for m in ms if m.get("von") == "ki" and m.get("frage") and m["id"] not in beantwortet_timo]
     return {"an_ki": an_ki, "fragen_an_timo": fragen}
 
@@ -488,12 +511,14 @@ def mit_pfaden(projekt: str | None, m: dict) -> dict:
 
 
 def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | None = None, nicht_von=("ki",),
-           schlaf: float = 0.5, herzschlag=None) -> dict:
+           schlaf: float = 0.5, herzschlag=None, pruefen=None, pruefen_s: float = 10.0) -> dict:
     """Blockiert, bis in einem der Chats eine neue Nachricht (nicht von ``nicht_von``) steht, höchstens ``timeout`` s.
 
     Kein Dauerlesen: geprüft wird alle ``schlaf`` s nur Größe/Zeitstempel der Dateien (os.stat); gelesen wird erst,
     wenn sich etwas geändert hat. ``seit`` = {projekt_oder_"": nr}; ohne Angabe gilt der Stand beim Aufruf.
     ``herzschlag``: Funktion, die währenddessen etwa alle 20 s aufgerufen wird (KI bleibt „verbunden“).
+    ``pruefen``: Funktion, die etwa alle ``pruefen_s`` s läuft (RU1: abgelaufene Bewertungsrunden abschließen – die
+    Abschlussnachricht weckt dann dieses Warten).
     Rückgabe {"neu": [Nachrichten mit projekt], "stand": {projekt: nr}, "timeout": bool}."""
     liste = list(projekte_) if projekte_ else chats()
     schl = lambda p: p or ""  # noqa: E731
@@ -511,8 +536,11 @@ def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | No
 
     ende = time.monotonic() + max(0.0, float(timeout))
     letzte_sig = None
-    letzter_puls = time.monotonic()
+    letzter_puls = letzte_pruefung = time.monotonic()
     while True:
+        if pruefen and time.monotonic() - letzte_pruefung >= pruefen_s:
+            letzte_pruefung = time.monotonic()
+            _still(pruefen)
         sig = signatur()
         if sig != letzte_sig:
             letzte_sig = sig

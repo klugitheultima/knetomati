@@ -14,3 +14,9 @@ Knet-O-MatI verwendet die folgenden Fremdkomponenten. Die Lizenztexte liegen bei
 - **DINOv3** (Meta DINOv3 License): Bildmodell; wird nicht mitgeliefert, beim Herunterladen muss der Nutzer der Lizenz zustimmen. Die Lizenz verbietet u. a. militärische Nutzung.
 - **BiRefNet** (MIT): Freistellung von Bildvorlagen; wird nicht mitgeliefert.
 - **DejaVu Fonts** (Bitstream Vera / DejaVu License, frei): Schrift für Schilder und Beschriftungen; wird aus der Systeminstallation gelesen (Paket fonts-dejavu-core), nicht mitgeliefert, und nur gerastert in Texturen übernommen.
+- **SciPy** (BSD-3-Clause): Filter und Signalverarbeitung für Audio; wird über pip bezogen.
+- **python-soundfile** (BSD-3-Clause): Audiodateien lesen und schreiben; das pip-Paket bringt **libsndfile** (LGPL-2.1-or-later) als unveränderte, dynamisch geladene Bibliothek mit.
+- **pyloudnorm** (MIT): Lautheitsmessung nach ITU-R BS.1770 / EBU R128.
+- **DeepFilterNet** `deep-filter` (MIT oder Apache-2.0): Entrauschen von Aufnahmen; offizielles Release-Programm, läuft als separater Prozess und wird nicht mitgeliefert.
+- **Seed-VC** (GPL-3.0, Code und Gewichte): Stimmumwandlung; läuft als separater Prozess in eigener Umgebung und wird nicht mitgeliefert. Lädt zusätzlich Whisper-small (MIT), BigVGAN (MIT) und CAMPPlus (Apache-2.0).
+- **Qwen3-TTS** (Apache-2.0, Code und Gewichte): Sprachausgabe mit beschriebenen, synthetischen Stimmen (VoiceDesign); läuft als separater Prozess in eigener Umgebung und wird nicht mitgeliefert.

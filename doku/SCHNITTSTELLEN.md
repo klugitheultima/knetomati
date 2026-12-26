@@ -157,6 +157,13 @@ markierungen_lesen(version_dir) -> list ; markierung_hinzu(version_dir, text, pu
 #   boeden [{boden_y, polygon}], text}; zustaende.json-Boxen je Zustand, sonst Wandboxen aus grundriss.json (Türen/Tore/
 #   Durchgänge frei, Fenster zu, Flügel aus den Netzen von oeffnung.knoten). Ansicht3D.pruefkoerper(daten) →
 #   viewer.egoPruefkoerper; Boxen mit knoten folgen dem Knoten (Ruhestellung → aktuelle Lage); egoAnzeigeInfo für Tests.
+#   EG3 Höhe: pruefkoerper.lesen liefert zusätzlich treppen [{id, von, nach, breite, marker?}], leitern [{id, unten, oben,
+#   achse, halte, marker?}] (aus ladders art treppe|leiter, auch ohne quelle) und schwellen (Türschwellen als Boden).
+#   Treppen = begehbare Rampen (Marker-Knoten im GLB vorrangig); Boxen, über die eine Treppe führt, gelten auf ihr nicht
+#   (egoInfo.pruefkoerper.treppeDurchBox). Leiter: W/E davor = klettern, oben Q = hinunter, A/D = absteigen
+#   (egoInfo.klettert, leiterNah). Leertaste = Sprung 0,5 m (vy, amBoden), Taste F = Tür mit extras.knetomati.beweglich
+#   scharnier auf/zu (egoTuer, tuerenOffen; beim Verlassen zu). Boden unter den Füßen: Mitte + Ring 0,2 m (steile Stufen).
+#   egoAufstiege() → Rampen/Leitern in Weltkoordinaten.
 # Zustand „fensterbruch“: Knoten mit extras.knetomati.ersetzt (z. B. Glass_Broken ersetzt Glass) – pruefstand.sonder_zustaende
 # Prüfstand-Overlays: PruefstandPanel.overlay_hinzu(widget) (Abschnitt „Ansicht und Overlays“, z. B. Grundriss)
 #   „Grundriss zeigen“ (nur mit beilagen/grundriss.json): grundriss.overlay_der_version(vd) -> {linien, ok, fehler}
@@ -243,3 +250,19 @@ Kein Werkzeug zum Abnehmen. Schreibt nur über `core/dienste`.
 - Kein `git commit`, kein `git push`, keine Installation, kein sudo, keine Änderungen außerhalb `programm/` (Ausnahme W2: darf ComfyUI starten/stoppen und `werkstatt/daten/_test/` beschreiben).
 - Tests mit `KNETOMATI_WERKSTATT=<tmp>`; echte Projekte unter `werkstatt/daten/projekte` nie verändern.
 - Am Ende: kurzer Bericht (was gebaut, wie getestet mit Ausgabe, was offen, Abweichungen von dieser Datei).
+
+## 8. Ton kneten (AU1) – `core/dienste/ton.py`, `app/ui/ton/`
+
+```
+projekte/<id>/ton/zeilen.json                       # Aufnahmeliste [{line_id, rolle, sprache, text, untertitel, ton?}]
+projekte/<id>/ton/<bereich>/<ton_id>/ton.json       # {id, name, bereich, art sfx|stimme|musik|ambiente, klasse, status, …}
+  quellen/  versionen/v<n>/{ton.wav (48 kHz/24 bit), manifest.json, markierungen.json, vorschau/wellenform.png}
+lieferungen/ton_<id>_v<n>/  (+ .zip über pakete.py)  # Tondatei am Pfad aus [ton.pfade], manifest.json, pruefsummen.sha256
+```
+Profil `projekt.toml [ton]`: `abtastrate`, `true_peak_max`, `[ton.lautheit] <klasse> = LUFS`,
+`[ton.lieferung.<art>] format (ogg|wav|flac), abtastrate, kanaele (0 = wie Quelle), qualitaet, bits`,
+`[ton.pfade] <klasse|art> = "…/{gruppe}/{id}_{aktion}_{nr}.{endung}"` (Platzhalter siehe `ton.lieferpfad`).
+Aufträge: `auftrag.json` optional `"ziel": "ton"`, `modell` = `"ton:<id>"`. Chat-Bezug ebenso.
+Pakete: `paket.json` hat bei Ton-Lieferungen einen Block `ton` (art, klasse, datei, messung …); Pflichtteil ist die
+Tondatei statt `modell.glb`. 3D-Beilage `beilagen/ton.json` format 1: `ton.beilage_pruefen/beilage_schreiben`.
+Hauptfenster: `welt` ("3d"|"ton", gemerkt), `welt_setzen(welt)`, `ton_oeffnen(id, version)`.

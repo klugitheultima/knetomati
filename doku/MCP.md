@@ -27,6 +27,7 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `rundum_ansehen`, `rundum_ansicht_ausschneiden`, `rundum_als_quelle` | 360°-Fotos (Equirect, Doppel-Fischauge, `.insp`): ansehen (Equirect-Vorschau, 8 Ansichten, Fassaden-Vorschläge), perspektivische Ansichten ausschneiden (`yaw`/`pitch`/`fov`/`breite`/`hoehe`), eine Ansicht als Quelle ins Modell übernehmen (Lizenz eigen, Ausschnitt und Stitch-Parameter unter `rundum`). Siehe `core/dienste/rundum.py` |
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
 | `ki_anmelden`, `chat_lesen`, `chat_schreiben`, `chat_offen`, `chat_warten` | Werkstatt-Chat mit Timo (siehe unten) |
+| `runde_lesen` | Bewertungsrunde lesen: alle Rückgaben/Wünsche einer Runde über alle Modelle, mit Querbezügen (siehe unten) |
 | `wach_halten`, `wach_freigeben`, `nachtbetrieb_status` | Nachtbetrieb: „ich arbeite noch“ sagen (Wach-Sperre), wieder freigeben, und abfragen, worauf der Nachtbetrieb wartet. Siehe unten |
 
 ## Werkstatt-Chat (Modellbau-KI)
@@ -35,7 +36,8 @@ EIN Chat je Projekt (`projekte/<id>/chat.jsonl`, nur anhängen, mit Dateisperre 
 MCP) plus ein allgemeiner ohne Projekt (`daten/chat/chat.jsonl`). Nachricht: `nr` (Lesezeiger), `id`, `zeit`,
 `von` (`timo` | `ki` | `spiel` | `system`), `name`, `text`, `bilder` / `bilder_pfade`, `bezug` {projekt, bereich, modell,
 version, auftrag, markierung}, `art` (nachricht | wunsch | status | notiz), `arten` (Kategorie: form, oberflaeche, teile,
-detailgrad), `pose`, `antwort_auf` [ids], `frage`, `braucht_antwort`.
+detailgrad), `pose`, `antwort_auf` [ids], `frage`, `braucht_antwort`; zu Bewertungsrunden `runde`, `runde_ende`,
+`runde_modelle`, `plan_runde`, `plan_ok` (siehe „Bewertungsrunden“).
 
 Automatisch im Chat: jeder Wunsch beim „Nachbessern“ (eine Timo-Nachricht je Markierung bzw. Anmerkung, mit Bild der Stelle
 beim Markieren oder der Vorschau, Kategorie und Pose), neue Aufträge und Statuswechsel (freigegeben, in Arbeit,
@@ -49,16 +51,41 @@ Aufträge übernimmt die App beim ersten Start einmal (ohne Duplikate; die Auftr
 | Werkzeug | Zweck |
 |---|---|
 | `ki_anmelden(name, art)` | Als Modellbau-KI anmelden (`art`: claude-code \| codex \| sonstige). Timo sieht „🟢 <name> verbunden – zuletzt aktiv vor …“. Herzschlag: jeder Aufruf und `chat_warten` halten ihn frisch; endet der Server-Prozess, gilt die KI als getrennt |
-| `chat_offen(projekt?)` | Timo-Nachrichten ohne Antwort (`an_ki`, mit Bildern) und deine noch offenen Rückfragen (`fragen_an_timo`). Ohne `projekt`: alle Chats |
+| `chat_offen(projekt?)` | Timo-Nachrichten ohne Antwort (`an_ki`, mit Bildern) und deine noch offenen Rückfragen (`fragen_an_timo`). Ohne `projekt`: alle Chats. Läuft eine Bewertungsrunde: zusätzlich `runde_laeuft: true`, `runden` {projekt: Stand} und `runden_hinweis` |
 | `chat_lesen(projekt?, seit?, modell?, bereich?, auftrag?, von?, grenze?, bilder?)` | Verlauf lesen; `seit` = `nr` (oder ISO-Zeit), Antwort mit `letzte_nr` |
 | `chat_schreiben(text, projekt?, bezug?, bilder?, antwort_auf?, frage?)` | Antworten (`antwort_auf` = IDs, damit gelten sie als beantwortet), Rückfragen (`frage: true`), Bilder als Pfade (werden verkleinert kopiert). Mit `bezug.modell` zeigt die App ein klickbares Schild „modell vN“ |
-| `chat_warten(projekt?, timeout?, seit?)` | Blockiert, bis Neues kommt (nicht von dir) oder `timeout` (Standard 50 s, höchstens 900 s) um ist. Kein Dauerabfragen: der Server prüft alle 0,5 s nur Dateigröße/-zeit. Gib den `stand` der Antwort beim nächsten Mal als `seit` mit |
+| `chat_warten(projekt?, timeout?, seit?)` | Blockiert, bis Neues kommt (nicht von dir) oder `timeout` (Standard 50 s, höchstens 900 s) um ist. Kein Dauerabfragen: der Server prüft alle 0,5 s nur Dateigröße/-zeit. Gib den `stand` der Antwort beim nächsten Mal als `seit` mit. Immer dabei: `runde_laeuft` (und bei true `runden`). Während des Wartens schließt der Server abgelaufene Runden ab – die Abschlussnachricht weckt dich |
+| `runde_lesen(projekt, runde?, bilder?)` | Eine Bewertungsrunde (Standard: die letzte) komplett, siehe unten |
 
 Beantwortet ist ein Wunsch durch `chat_schreiben(antwort_auf=[id])` oder – bei 3D-Markierungen – durch `markierung_erledigt`.
 Codex bricht Werkzeuge standardmäßig nach 60 s ab: `tool_timeout_sec` in `config.toml` erhöhen (der Schnipsel in den
 Einstellungen setzt 900) oder `chat_warten` mit kurzem `timeout` aufrufen. Ein allgemeiner Beispiel-Startauftrag für die
 Sitzung liegt in `doku/modellbau_session_beispiel.md`; die App zeigt den Startauftrag aus einer frei wählbaren Datei
 (Standard `<werkstatt>/../planung/modellbau_session.md`, oder Umgebungsvariable `KNETOMATI_STARTAUFTRAG`).
+
+### Bewertungsrunden (RU1)
+Timo geht in „Entscheiden“ (oder in 3D) mehrere Modelle nacheinander durch und bezieht sich dabei auf andere („Scheiben
+wie beim Kleinwagen“). Alles, was er in einem Rutsch entscheidet, ist eine **Runde** (`projekte/<id>/runden.jsonl`,
+nur anhängen: Urteile `zurueck` | `neu_kneten` | `farben` | `abgenommen` | `verworfen`, Lebenszeichen, Ende).
+
+* Start: das erste Urteil in der App (Nachbessern, Abnehmen, Verwerfen). Timos Nachrichten während der Runde tragen `runde: n`.
+  Neue Urteile, Nachrichten und Markierungen verlängern sie.
+* Ende: Timo drückt „Runde fertig – an die KI“ (Leiste oben in Entscheiden/3D) oder 5 Minuten kommt nichts Neues.
+  Dann schreibt das Programm „🏁 Runde n abgeschlossen: 3 Rückgaben, 2 Abnahmen …“ mit einer Zeile je Modell
+  (`von: system`, `runde_ende: true`, `runde_modelle`). Waren Rückgaben an die KI dabei, steht sie in `chat_offen`
+  (`an_ki`), bis du mit `antwort_auf` darauf antwortest.
+* Solange `runde_laeuft: true` gilt: **nicht bauen**, weiter `chat_warten`.
+* Nach dem Abschluss: `runde_lesen(projekt)` → je Modell `urteil` (mit Version, Auftrag), `wuensche` (Text, `kategorie`,
+  `markierung` mit Punkt/Text, `bilder_pfade`, `pose`, Version, Auftrag) und `querbezuege`; dazu
+  `nachrichten_ohne_modell`, eine Liste aller `querbezuege` (`von_modell`, `wunsch_id`, `modell`, `treffer`, `art`:
+  name | wort, ggf. `version` bei „Kleinwagen v2“), `bezugs_chats` (letzte Chat-Nachrichten der genannten Modelle) und
+  `abschluss_nachricht`. Querbezüge erkennt das Programm an Modell-ID, Modellname und Auftragstiteln, auch gebeugt
+  („Paletten“, „beim Kleinwagen“) und als Wortende („Holzkisten“ → Titel mit „Kiste“); Allerweltswörter zählen nicht.
+* Dann den **Plan zur Runde** schreiben: `chat_schreiben(projekt, text, antwort_auf=[abschluss_nachricht])` – je Modell,
+  was du änderst, darunter „Querbezüge“. Das Programm markiert die Nachricht als `plan_runde: n`; die App zeigt sie als
+  hervorgehobene Karte „📋 Plan zur Runde n“ (auch in der Chat-Leiste jedes Modells der Runde). Timo kann mit
+  „✓ passt, los“ bestätigen (Timo-Nachricht mit `plan_ok: n`, `antwort_auf` = dein Plan) – optional, du darfst auch
+  ohne Bestätigung starten.
 
 ## Nachtbetrieb und Wach-Sperren
 Ist in der App der Schalter **Nachtbetrieb** an, knetet sie alle freigegebenen Aufträge fertig und schaltet danach den Rechner aus
@@ -137,3 +164,24 @@ Mehr: `planung/technik/baugruppen.md`.
    der Ego-Kamera gesetzt, `kamera.pos` ist die Augenposition (1,7 m über dem Boden).
 5. **Markierungen abhaken:** erledigte mit `markierung_erledigt` und kurzer Notiz.
 6. **Timo melden:** Ergebnis zusammenfassen und zur Abnahme in der App bitten (Status „abnahme“).
+
+## Ton kneten (AU1)
+
+Ton-Objekte (Geräusch `sfx`, `stimme`, `musik`, `ambiente`) liegen getrennt von den 3D-Modellen unter
+`<projekt>/ton/<bereich>/<id>/versionen/v<n>/` (Master `ton.wav` 48 kHz/24 bit, `manifest.json`, Wellenform).
+Im Chat und in Aufträgen heißt ein Ton-Objekt `ton:<id>` (Bezug `{"bereich": "ton", "modell": "ton:<id>", "version": n,
+"markierung": nr}`); Aufträge für Töne haben `"ziel": "ton"`.
+
+- `ton_liste(projekt, art?, zeilen?)` – Töne mit Status, Länge, LUFS, True Peak; `zeilen=true` auch die Aufnahmeliste.
+- `ton_ansehen(projekt, ton, version?, spektrogramm?)` – Kennzahlen, Prüfpunkte gegen das Profil, Regler, Wünsche mit
+  Zeitstelle (`zeit_s`) und die Wellenform als Bild (Wünsche als Linien); optional das Spektrogramm. So „hörst“ du ohne Ohren.
+- `ton_bearbeiten(projekt, ton, regler, version?, notiz?, wunsch_erledigt?)` – Regler (`lautstaerke_db`, `tonhoehe_hs`,
+  `tempo`, `hoehen_db`, `tiefen_db`, `hall`, `funk`, `einblenden_s`, `ausblenden_s`, `trim_anfang_s`, `trim_ende_s`) →
+  neue Version zur Abnahme. Bei Stimmen sind `funk` und `hall` nur Vorhören: geliefert wird trocken.
+- `ton_anlegen(projekt, art, datei? | text?, …)` – Datei → Ton-Objekt v1 (Musik braucht `lizenz`); Text bei `stimme` →
+  Zeile der Aufnahmeliste (`line_id`, `rolle`, `sprache`, `untertitel`), Timo spricht sie ein; sonst Ton-Objekt + Auftrag.
+
+Regeln (Vorgaben der Spiel-Session): keine automatische Normalisierung bei SFX und Sprache – Lautheit messen, mit
+`lautstaerke_db` angleichen, nur wenn es nötig ist. Ziele je Klasse: Sprache −16, Bewohner −20, Gewirr −26,
+Maschinenschleife −22, Atmo −26 LUFS-I (±2), kurze SFX Spitze −6 bis −3 dBFS, alles ≤ −1 dBTP. Musik bleibt original.
+Abnehmen kann nur Timo; Stimmen brauchen eine Freigabe der sprechenden Person.

@@ -30,7 +30,10 @@ Nachtbetrieb: Arbeitest du länger (auch nachts), setze wach_halten(wer, bis) �
 die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird.
 Werkstatt-Chat (Modellbau-KI): ki_anmelden(name, art) → chat_offen (Wünsche von Timo mit Bild der Stelle, offene
 Rückfragen) → umsetzen → chat_schreiben(text, projekt, bezug, antwort_auf=[ids]) → chat_warten (blockiert, bis Neues kommt).
-Rückfragen an Timo mit chat_schreiben(frage=true). Statuswechsel der Aufträge erscheinen automatisch im Chat."""
+Rückfragen an Timo mit chat_schreiben(frage=true). Statuswechsel der Aufträge erscheinen automatisch im Chat.
+Bewertungsrunden: Timo bewertet mehrere Modelle in einem Rutsch und bezieht sich dabei auf andere. Steht in chat_offen bzw.
+chat_warten runde_laeuft=true, nicht mit dem Bauen anfangen, sondern warten, bis „🏁 Runde n abgeschlossen“ kommt. Dann
+runde_lesen(projekt) → Plan zur Runde mit chat_schreiben(antwort_auf=[Abschlussnachricht]) (je Modell + „Querbezüge“) → bauen."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -243,6 +246,14 @@ TOOLS = [
      _schema({"projekt": _PROJEKT_CHAT,
               "timeout": {"type": "number", "description": "Sekunden (Standard 50, höchstens 900; Codex: tool_timeout_sec beachten)"},
               "seit": {"type": "object", "description": "Lesezeiger {projekt-ID oder \"\" für allgemein: nr} aus dem letzten stand"}}, []), True),
+    ("runde_lesen", "Bewertungsrunde lesen (Standard: die letzte): alle Urteile (zurück an die KI, neu kneten, Farben, "
+     "abgenommen, verworfen) und Wünsche über alle Modelle – Text, Kategorie, Markierung mit Bild, Modell, Version, Auftrag –, "
+     "dazu erkannte Querbezüge (andere Modelle, die Timo im Text nennt, auch „wie beim Kleinwagen“) und die letzten "
+     "Chat-Nachrichten dieser Modelle (bezugs_chats). laeuft=true: Runde noch offen, warten. Danach den Plan zur Runde als "
+     "chat_schreiben(antwort_auf=[abschluss_nachricht]) schreiben.",
+     _schema({"projekt": _S, "runde": {"type": "integer", "description": "Rundennummer (Standard: die letzte)"},
+              "bilder": {"type": "boolean", "description": "Bilder der Wünsche mitschicken (Standard ja, höchstens 8)"}},
+             ["projekt"]), True),
     ("nachtbetrieb_status", "Nachtbetrieb: an/aus, worauf gewartet wird (Jobs, Freigaben, Wach-Sperren mit gilt/grund), "
      "Bilanz der Nacht und letzte Prüfung der App.", _schema({}, []), True),
 ]
@@ -389,6 +400,12 @@ def _grundriss(a: dict) -> dict:
         antwort["content"].append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()})
     return antwort
 # --- Ende Grundriss ----------------------------------------------------------------------------------------------------
+
+
+# --- Ton kneten (AU1): Werkzeuge in core/dienste/ton_mcp.py --------------------------------------------------------------
+from core.dienste import ton_mcp as _ton_mcp  # noqa: E402
+TOOLS += _ton_mcp.TOOLS
+# --- Ende Ton ----------------------------------------------------------------------------------------------------------
 
 
 def tools() -> list[dict]:
@@ -542,7 +559,7 @@ def call_tool(name: str, args: dict) -> dict:
             if a.get("fertig"):
                 return _text(auftraege.bearbeitung_beenden(a["projekt"], a["auftrag_id"]))
             return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis")))
-        if name == "ki_anmelden" or name.startswith("chat_"):
+        if name == "ki_anmelden" or name.startswith("chat_") or name == "runde_lesen":
             return _chat(name, a)
         if name in ("wach_halten", "wach_freigeben", "nachtbetrieb_status"):
             from core.dienste import nachtbetrieb
@@ -557,6 +574,8 @@ def call_tool(name: str, args: dict) -> dict:
             return _pakete(name, a)
         if name == "grundriss_pruefen":   # GR1
             return _grundriss(a)
+        if name in _ton_mcp.NAMEN:   # AU1
+            return _ton_mcp.aufruf(name, a)
         return _fehler(f"Unbekanntes Werkzeug: {name}")
     except KeyError as e:
         return _fehler(f"Pflichtangabe fehlt: {e.args[0]}")
@@ -623,8 +642,18 @@ def _chat(name: str, a: dict) -> dict:
                            bilder=[str(Path(b).expanduser()) for b in a.get("bilder") or []], bezug=a.get("bezug"),
                            antwort_auf=a.get("antwort_auf"), frage=bool(a.get("frage")), braucht_antwort=False)
         return _text(m)
+    if name == "runde_lesen":
+        from core.dienste import runden
+        r = runden.lesen(a["projekt"], a.get("runde"))
+        teile = [{"type": "text", "text": json.dumps(r, ensure_ascii=False, indent=2)}]
+        if a.get("bilder", True):
+            msgs = [{"id": w["id"], "bilder_pfade": w.get("bilder_pfade")} for mo in r.get("modelle") or []
+                    for w in mo.get("wuensche") or [] if w.get("bilder_pfade")]
+            _bilder_anhaengen(teile, list(reversed(msgs)), 8)
+        return {"content": teile}
     if name == "chat_offen":
         liste = [projekt] if projekt else chat.chats()
+        _runden_pruefen(projekt)
         out, alle_msgs = {}, []
         for p in liste:
             o = chat.offen(p)
@@ -632,6 +661,9 @@ def _chat(name: str, a: dict) -> dict:
                 out[p or ""] = {k: [chat.mit_pfaden(p, m) for m in v] for k, v in o.items()}
                 alle_msgs += out[p or ""]["an_ki"]
                 chat.ki_abgeholt_setzen(p, o["an_ki"])
+        rl = _runden_laufend(liste)
+        if rl:
+            out = dict(out, runde_laeuft=True, runden=rl, runden_hinweis=_RUNDE_HINWEIS)
         teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
             _bilder_anhaengen(teile, alle_msgs)
@@ -644,8 +676,12 @@ def _chat(name: str, a: dict) -> dict:
         puls = (lambda: ki_verbindung.melden(wartet=True)) if _ALS_SERVER else None
         if puls:
             puls()
+        def nebenbei():                      # etwa alle 20 s: Herzschlag und abgelaufene Bewertungsrunden abschließen
+            if puls:
+                puls()
+            _runden_pruefen(projekt)
         try:
-            erg = chat.warten([projekt] if projekt else None, timeout, seit, herzschlag=puls)
+            erg = chat.warten([projekt] if projekt else None, timeout, seit, herzschlag=nebenbei)
         finally:
             if _ALS_SERVER:
                 ki_verbindung.melden(wartet=False)
@@ -654,8 +690,42 @@ def _chat(name: str, a: dict) -> dict:
             je.setdefault(m.get("projekt") or None, []).append(m)
         for p, ms in je.items():
             chat.ki_abgeholt_setzen(p, ms)
+        rl = _runden_laufend([projekt] if projekt else [p for p in chat.chats() if p])
+        erg["runde_laeuft"] = bool(rl)
+        if rl:
+            erg["runden"] = rl
+            erg["runden_hinweis"] = _RUNDE_HINWEIS
         return _text(erg)
     return _fehler(f"Unbekanntes Werkzeug: {name}")
+
+
+_RUNDE_HINWEIS = ("Timo bewertet gerade (Bewertungsrunde läuft). Noch nicht bauen – weiter chat_warten, bis „🏁 Runde n "
+                  "abgeschlossen“ kommt (Knopf oder 5 min Pause); dann runde_lesen(projekt).")
+
+
+def _runden_pruefen(projekt: str | None) -> None:
+    """RU1: abgelaufene Bewertungsrunden abschließen (schreibt die Abschlussnachricht, die die KI weckt)."""
+    try:
+        from core.dienste import runden
+        runden.ablauf_pruefen(projekt or None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _runden_laufend(liste) -> dict:
+    """{projekt: Stand} der laufenden Bewertungsrunden (leer: keine)."""
+    from core.dienste import runden
+    out = {}
+    for p in liste or []:
+        if not p:
+            continue
+        try:
+            st = runden.stand(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if st.get("laeuft"):
+            out[p] = {k: st.get(k) for k in ("runde", "seit", "letzte", "rest_s", "text", "wuensche", "modelle")}
+    return out
 
 
 def _rundum(name: str, a: dict) -> dict:

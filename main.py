@@ -24,12 +24,16 @@ def offscreen_test(fenster, app) -> int:
 
     fenster.show()
     warte(400)
-    for key in ("auftraege", "werkstatt", "ansicht", "abnahme", "projekt", "bibliothek", "wissen", "chat"):
+    from app import merker
+    welt_vorher = merker.wert("welt", "3d")            # AU1: der Rundgang wechselt die Welt – gemerkte Welt bleibt
+    for key in ("auftraege", "werkstatt", "ansicht", "abnahme", "projekt", "bibliothek", "wissen", "chat",
+                "ton_uebersicht", "ton_detail", "ton_aufnahme", "ton_musik"):          # AU1: Ton-Welt
         fenster.zeige(key)
         warte(2500 if key == "ansicht" else 600)
         ziel = f"/tmp/knetomati_{key}.png"
         fenster.grab().save(ziel)
         print("Bild:", ziel)
+    merker.setze("welt", welt_vorher)
     return 0
 
 
