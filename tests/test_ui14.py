@@ -16,7 +16,7 @@ def test_auto_prozent_nach_bildschirm():
     assert zoom.auto_prozent(1184, 800) == 100            # kleiner Bildschirm: nichts vergrößern
     assert zoom.auto_prozent(1366, 728) == 100
     assert zoom.auto_prozent(1920, 1040) == 110
-    assert zoom.auto_prozent(2560, 1368) == 150           # großer Monitor: deutlich größer
+    assert zoom.auto_prozent(2560, 1368) == 125           # großer Monitor: größer (150 % war zu groß)
     assert zoom.auto_prozent(2560, 1368) > zoom.auto_prozent(1920, 1040)
     assert zoom.auto_prozent(3840, 2100) >= 150
     # nach dem Zoom bleibt immer genug Platz (mind. 1184 × 860 logische Pixel)
@@ -53,8 +53,8 @@ def test_vor_qapplication_setzt_scale_factor(werkstatt_tmp, monkeypatch):
     (werkstatt_tmp / "oberflaeche.json").write_text(json.dumps({"zoom_bildschirm": {"breite": 2560, "hoehe": 1368, "dpi": 109}}))
     alt = zoom._angewandt
     try:
-        assert zoom.vor_qapplication() == 150
-        assert os.environ["QT_SCALE_FACTOR"] == "1.5"
+        assert zoom.vor_qapplication() == 125
+        assert os.environ["QT_SCALE_FACTOR"] == "1.25"
         zoom.setzen(125)
         assert zoom.vor_qapplication() == 125             # Basis wird nicht doppelt multipliziert
         assert os.environ["QT_SCALE_FACTOR"] == "1.25"

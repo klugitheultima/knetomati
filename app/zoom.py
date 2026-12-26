@@ -38,15 +38,15 @@ def auto_prozent(breite: int, hoehe: int = 0, dpi: float = 0.0) -> int:
     """Sinnvoller Standard für einen Bildschirm (logische Pixel, also nach der Skalierung des Desktops).
 
     Die Oberfläche ist für etwa 1920 px Breite gebaut und mit 100 % dort eher knapp lesbar. Breitere Bildschirme bekommen
-    deutlich größere Schrift (2560 px → 150 %), damit der Platz genutzt wird und nichts winzig wirkt. Grenze: nach dem
+    größere Schrift (2560 px → 125 %; 150 % war Timo zu groß, 26.12.), damit der Platz genutzt wird und nichts winzig wirkt. Grenze: nach dem
     Zoom müssen mindestens 1184 × 860 logische Pixel übrig bleiben, sonst passen Knöpfe nicht mehr. Ein sehr dichter
     Bildschirm (Laptop mit hoher Auflösung ohne Desktop-Skalierung) bekommt eine Stufe mehr."""
     if breite >= 3400:
         p = 175
     elif breite >= 2500:
-        p = 150
-    elif breite >= 2100:
         p = 125
+    elif breite >= 2100:
+        p = 110
     elif breite >= 1900:
         p = 110
     else:
