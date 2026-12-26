@@ -26,7 +26,8 @@ Geschossboden, ``mitte`` auf der Wandachse, Polygone ohne doppelten Schlusspunkt
 
 Fenster mit festen, schaltbaren Scheiben nennen ihre Knoten in ``knoten_fenster`` (Rahmen), ``knoten_glas`` (Scheibe)
 und ``knoten_bruch`` (zerbrochene Scheibe, im Grundzustand verborgen). Das sind keine beweglichen Öffnungen; ``knoten``
-bleibt für Türen, Tore und Klappen mit Clip oder Gelenk. Offene Anlagen ohne Dach: ``"dach": null``.
+bleibt für Türen, Tore und Klappen mit Clip oder Gelenk. Klappläden stehen als Liste in ``knoten_laeden``; wie Glas
+zählen sie bei „Öffnungen frei“ nicht als Hindernis (sie lassen sich öffnen). Offene Anlagen ohne Dach: ``"dach": null``.
 Begehbares außerhalb der Geschosse (optional): ``buehne`` (Liste; ein einzelnes Objekt wird zur Liste, Schlüssel ``id``
 oder ``name``), ``ladders`` (``stops`` von unten nach oben, Fuß ohne Perch, ``art`` leiter|treppe), ``perches`` (eindeutige
 ``id``) und ``marker`` (Name → {pos, height_m} oder Liste von Namen; die Knoten müssen im GLB stehen).
@@ -252,6 +253,9 @@ def schema_pruefen(daten: dict) -> dict:
             for k in FENSTER_FELDER:
                 if k in o and not _ist_pfad(o[k]):
                     fehler.append(f"{ow}: {k} muss ein Knotenpfad sein")
+            if "knoten_laeden" in o and not (isinstance(o["knoten_laeden"], list)
+                                             and all(_ist_pfad(x) for x in o["knoten_laeden"])):
+                fehler.append(f"{ow}: knoten_laeden muss eine Liste von Knotenpfaden sein")
             if any(k in o for k in FENSTER_FELDER) and o.get("art") != "fenster":
                 hinweise.append(f"{ow}: {', '.join(k for k in FENSTER_FELDER if k in o)} nur bei Fenstern üblich")
             if not ok_mass:
@@ -713,6 +717,10 @@ def _oeffnung_pruefen(netz: Netz, g: dict, o: dict, w: dict, rand: float) -> dic
     fenster_info = _fenster_knoten(netz, o) if any(o.get(k) for k in FENSTER_FELDER) else None
     for k in ("knoten_glas", "knoten_bruch"):                 # Scheiben zählen nicht als Hindernis
         i = netz.suche(o[k]) if o.get(k) else None
+        if i is not None:
+            ohne = ohne | netz.unterbaum(i)
+    for pfad in o.get("knoten_laeden") or []:                 # Klappläden auch nicht (sie lassen sich öffnen)
+        i = netz.suche(pfad)
         if i is not None:
             ohne = ohne | netz.unterbaum(i)
     fenster = o["art"] == "fenster"

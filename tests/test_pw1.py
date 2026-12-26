@@ -362,3 +362,15 @@ def test_keine_privaten_pfade_in_geaenderten_dateien():
         t = (PROG / rel).read_text(encoding="utf-8")
         assert "/" + "home/" not in t and "/" + "media/" not in t, rel
         assert not re.search(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", t), rel
+
+
+def test_geschlossene_laeden_zaehlen_nicht_als_hindernis(tmp_path):
+    """Klappläden (``knoten_laeden``) lassen sich öffnen – wie Glas zählen sie bei „Öffnungen frei“ nicht."""
+    glb = haus(tmp_path / "h.glb", laden_zu=True)
+    pl = plan()
+    assert _p(gr.pruefen(glb, pl))["Grundriss: Öffnungen frei"]["ok"] is False
+    pl["geschosse"][0]["oeffnungen"][1]["knoten_laeden"] = ["Laden"]
+    assert gr.schema_pruefen(pl)["fehler"] == []
+    assert _p(gr.pruefen(glb, pl))["Grundriss: Öffnungen frei"]["ok"] is True
+    pl["geschosse"][0]["oeffnungen"][1]["knoten_laeden"] = "Laden"
+    assert any("knoten_laeden" in f for f in gr.schema_pruefen(pl)["fehler"])

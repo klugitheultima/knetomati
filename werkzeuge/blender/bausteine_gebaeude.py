@@ -39,6 +39,13 @@ Plan (Meter, Grad; Dateiachsen: X quer, Y oben, Front −Z; Grundriss-Punkte sin
   Richtwert (mit der Spiel-Seite abgestimmt): ab etwa 60 m² begehbarer Fläche je Geschoss oder bei getrennten
   Funktionen (z. B. Laden und Lager) Innenwände mit Türöffnungen vorsehen; darunter darf ein Haus ein Raum bleiben
   (ohne Innenwand meldet ``bauen`` über 60 m² einen Hinweis).
+- Gewachsenes Dach und Klappläden (Ergänzung, Einzelheiten in ``bausteine_gebaeude_dach.py``): ``dach.organisch``
+  (Durchhang und Unruhe), ``dach.sparren`` (offene Traufe mit Sparren- und Pfettenköpfen), ``dach.firstziegel``,
+  ``dach.schornstein`` {x, z, breite, tiefe, ueber_first}, ``dach.lose_ziegel``, ``dach.flicken``, ``dach.textur``
+  (Ziegeltextur ``<name>_Dach``, nur Deckung ziegel); ``laeden_gelenk`` (Läden als Knoten ``Window_<nn>/Laden_L|_R``
+  mit Scharnier, Stellungen zu/halb/offen; Fenster-Schlüssel ``laeden`` zusätzlich halb | gemischt, ``laeden_offen``),
+  ``holz_textur`` (``<name>_Holz`` für Läden, Türblätter und Dachhölzer), ``kanten_fase`` (gebrochene Hausecken),
+  Öffnungs-Schlüssel ``schwelle`` (Schwellenstein vor einer Tür, bündig).
 - ``einrichtung``: [{art: ofen, wand (Name/Index), abstand (Mitte ab ``von``), breite?}] – schlichter Küchenherd an
   der Innenseite einer Wand, Ofenrohr hoch und in die Wand (Steel/SteelDark, im Body, ~150 Dreiecke, nur LOD0).
 
@@ -135,6 +142,10 @@ STANDARD_PLAN = {
     "glas_bruch": False,            # Window_<nn>/Glass_Broken (Randreste, versteckt) zusätzlich anlegen
     "innenwaende": [],              # [{x|z|von+nach, dicke?, name?}] Innenwände ohne eigene Wandliste
     "einrichtung": [],              # [{art: ofen, wand, abstand, breite?}] schlichte feste Einrichtung (Body)
+    "laeden_gelenk": False,         # Fensterläden als Knoten Window_<nn>/Laden_L|_R mit Scharnier (nur scheiben klar)
+    "kanten_fase": 0.0,             # Außenecken der Wände gebrochen (Fase in m, 0 = scharf)
+    "holz_textur": None,            # eigene Holztextur für Läden, Türblätter und Dachhölzer: None | True | {groesse,
+                                    # material, farbe} (Platz <name>_Holz, Faktor 1, Alterung im Bild)
 }
 STANDARD_FASSADE = {"groesse": 1024, "material": None, "innen": True, "decke": True, "boden": True,
                     "dichte_innen": 0.45,
@@ -144,6 +155,9 @@ STANDARD_DACH = {
     "ueberstand_traufe": 0.3, "ueberstand_ortgang": 0.2, "dicke": 0.16, "deckung": "blech", "rinne": True,
     "fallrohre": "auto", "rost": None, "firstblech": True, "ortgang": True,
     "raster": 0.6, "bahn_teilung": 0,     # Teilung der Deckung (Gefälle in m, Zusatzpunkte je Blechbahn) für Rost
+    # Ergänzung gewachsenes Dach (bausteine_gebaeude_dach.py), alles aus = wie bisher
+    "organisch": None, "sparren": None, "firstziegel": False, "schornstein": None, "lose_ziegel": 0, "flicken": 0,
+    "textur": None,
 }
 STANDARD_OEFFNUNG = {
     "fenster": {"breite": 1.0, "hoehe": 1.2, "bruestung": 1.0, "sprossen": [1, 1], "glas": "heil", "laeden": "keine",
@@ -159,7 +173,7 @@ STANDARD_OEFFNUNG = {
 }
 OEFFNUNG_SCHLUESSEL = {"art", "wand", "abstand", "breite", "hoehe", "bruestung", "sprossen", "glas", "laeden",
                        "fasche", "fensterbank", "rahmen", "fluegel", "offen", "anschlag", "zarge", "blatt", "auslage",
-                       "markise", "name", "laeden_winkel"}
+                       "markise", "name", "laeden_winkel", "schwelle", "laeden_offen"}
 WAND_SCHLUESSEL = {"von", "nach", "dicke", "name", "oberflaeche", "innen", "sockel", "freigelegt", "innenwand"}
 
 
@@ -186,6 +200,8 @@ def plan_vollstaendig(plan: dict | None) -> dict:
                        for i in range(4)]
     if p["scheiben"] not in ("klar", "dunkel"):
         raise ValueError(f"scheiben muss klar|dunkel sein (ist {p['scheiben']!r})")
+    if p["laeden_gelenk"] and p["scheiben"] != "klar":
+        raise ValueError("laeden_gelenk braucht scheiben: klar (Läden hängen am Knoten Window_<nn>)")
     if p["innenwaende"]:
         p["waende"] = list(p["waende"]) + _innenwaende_aus_kurzform(p)
     for i, e in enumerate(p["einrichtung"]):
@@ -250,7 +266,39 @@ def plan_vollstaendig(plan: dict | None) -> dict:
             raise ValueError(f"dach.form muss sattel|pult|flach sein (ist {d['form']!r})")
         if d["deckung"] not in DECKUNGEN:
             raise ValueError(f"dach.deckung muss {'|'.join(DECKUNGEN)} sein (ist {d['deckung']!r})")
+        import bausteine_gebaeude_dach as GD
+        d["organisch"] = GD.plan_organisch(d)
+        d["sparren"] = GD.plan_teil(d["sparren"], GD.STANDARD_SPARREN, "sparren")
+        d["schornstein"] = GD.plan_teil(d["schornstein"], GD.STANDARD_SCHORNSTEIN, "schornstein")
+        if d["textur"]:
+            tx = {"groesse": 1024, "material": None}
+            if isinstance(d["textur"], dict):
+                if set(d["textur"]) - set(tx):
+                    raise ValueError("dach.textur: {groesse, material} erwartet")
+                tx.update(d["textur"])
+            if not 64 <= int(tx["groesse"]) <= 1024:
+                raise ValueError("dach.textur.groesse muss 64..1024 sein (Texturen höchstens 1024²)")
+            if d["deckung"] != "ziegel":
+                raise ValueError("dach.textur gibt es nur für deckung ziegel")
+            tx["material"] = tx["material"] or f"{p['name']}_Dach"
+            if tx["material"] in MATERIALIEN:
+                raise ValueError("dach.textur.material braucht einen eindeutigen Namen (nicht einen gemeinsamen Platz)")
+            d["textur"] = tx
+        if d["firstziegel"] and d["deckung"] != "ziegel":
+            raise ValueError("dach.firstziegel gibt es nur für deckung ziegel")
         p["dach"] = d
+    if p["holz_textur"]:
+        ht = {"groesse": 1024, "material": None, "farbe": "#5b3a2c"}
+        if isinstance(p["holz_textur"], dict):
+            if set(p["holz_textur"]) - set(ht):
+                raise ValueError("holz_textur: {groesse, material, farbe} erwartet")
+            ht.update(p["holz_textur"])
+        if not 64 <= int(ht["groesse"]) <= 1024:
+            raise ValueError("holz_textur.groesse muss 64..1024 sein (Texturen höchstens 1024²)")
+        ht["material"] = ht["material"] or f"{p['name']}_Holz"
+        if ht["material"] in MATERIALIEN:
+            raise ValueError("holz_textur.material braucht einen eindeutigen Namen (nicht einen gemeinsamen Platz)")
+        p["holz_textur"] = ht
     if p["fassade"]:
         fa = dict(STANDARD_FASSADE)
         if isinstance(p["fassade"], dict):
@@ -702,11 +750,25 @@ class DachForm:
         self.form = form
         # Pult: hohe Seite
         self.hoch_minus = str(d.get("hoch", "+z")).startswith("-")
+        # gewachsenes Dach: leichter Durchhang und Unruhe (Wandkronen, Deckung, Rinne folgen über unterseite)
+        self.durchhang = None
+        if d.get("organisch"):
+            import bausteine_gebaeude_dach as GD
+            uo = float(d["ueberstand_ortgang"])
+            self.durchhang = GD.Durchhang(d["organisch"], self.a_rng[0] - uo, self.a_rng[1] + uo, self.bm, self.B,
+                                          float(d["ueberstand_traufe"]), form, p["seed"])
 
     def _xz_ab(self, x, z):
         return (z, x) if self.first_z else (x, z)
 
     def unterseite(self, x, z):
+        y = self._unterseite_glatt(x, z)
+        if self.durchhang is not None:
+            a, b = self._xz_ab(x, z)
+            y += self.durchhang(a, b)
+        return y
+
+    def _unterseite_glatt(self, x, z):
         a, b = self._xz_ab(x, z)
         t = math.tan(self.alpha)
         if self.form == "sattel":
@@ -795,6 +857,7 @@ class Bau:
         self.fassade = None              # Putz-Textur: Inseln und Wanddaten (nur mit Plan-Schlüssel ``fassade``)
         self.texturen: dict = {}         # Materialname -> PNG (eingebettet beim Schreiben)
         self.durchsichtig: dict = {}     # Materialname -> Alpha-Faktor (alphaMode BLEND, doubleSided)
+        self.textur_art: dict = {}       # Materialname -> Art der eigenen Textur (putz | dach) für extras
         self.scheiben: list = []         # durchsichtige Scheiben: {oeffnung, felder [(s0, s1, y0, y1)], t, wand}
 
     def knoten(self):
@@ -972,6 +1035,13 @@ def _wand(bau, netz, p, ri, R, dach, lod, zufall):
         us_i = _brueche(kanten_s + _scheitel_s(r, dach, t_in), r.si[0], r.si[1])
         vs_i = _brueche(kanten_y + ([decke_y] if (innen_tex and decke_y) else []), by,
                         max(oben_i(r.si[0]), oben_i(r.si[1]), *(oben_i(s) for s in _scheitel_s(r, dach, t_in))))
+    # gebrochene Außenecken: Außenfläche endet um die Fase vor der Gehrung (Fasenfläche: _fasen)
+    fase = float(p.get("kanten_fase") or 0.0)
+    if fase > 0 and lod == 0 and not w["innenwand"]:
+        if not r.ende_frei[0]:
+            us_a = [r.so[0] + fase] + [x for x in us_a if x > r.so[0] + fase + 1e-4]
+        if not r.ende_frei[1]:
+            us_a = [x for x in us_a if x < r.so[1] - fase - 1e-4] + [r.so[1] - fase]
     # LOD1: Fenster schließen die Wand (dunkle Fläche davor), nur begehbare Öffnungen bleiben offen
     loecher_geo = loecher if lod == 0 else [l for l in loecher if l["o"]["art"] not in ("fenster", "schaufenster")]
 
@@ -1069,6 +1139,50 @@ def _wand(bau, netz, p, ri, R, dach, lod, zufall):
     if w["oberflaeche"] == "putz" and w.get("freigelegt") and not w["innenwand"] and not putz_tex:
         _freigelegt(netz, p, r, loecher, oben_a, sock_h, zufall, lod)
     return loecher
+
+
+def _fasen(bau, netz, p, R, dach):
+    """Fasenflächen an den Außenecken (``kanten_fase``): schräge Fläche zwischen den gekürzten Außenflächen zweier
+    Wände, unten Sockel, darüber Putz (gleiche Atlas-Insel wie die Wand davor)."""
+    fase = float(p["kanten_fase"])
+    by = p["boden_y"]
+    fa = getattr(bau, "fassade", None)
+    for i, r in enumerate(R):
+        if r.w["innenwand"] or r.ende_frei[1]:
+            continue
+        for j, q in enumerate(R):
+            if q is r or q.w["innenwand"] or not np.allclose(r.w["nach"], q.w["von"], atol=1e-4):
+                continue
+            sa, sb = r.so[1] - fase, q.so[0] + fase
+            oa, ob = _wand_oben(p, r, dach, r.d / 2)(sa), _wand_oben(p, q, dach, q.d / 2)(sb)
+            sock = r.w["sockel"]
+            sh = by + float(sock["hoehe"]) if sock else by
+            hint = r.nrm(1) + q.nrm(1)
+            ms = _mat(p, OBERFLAECHEN[sock["oberflaeche"]]["material"]) if sock else None
+            if sock:
+                netz.flaeche([r.p(sa, by, r.d / 2), q.p(sb, by, q.d / 2), q.p(sb, sh, q.d / 2), r.p(sa, sh, r.d / 2)],
+                             ms, hint, ton=OBERFLAECHEN[sock["oberflaeche"]]["ton"])
+            pts = [r.p(sa, sh, r.d / 2), q.p(sb, sh, q.d / 2), q.p(sb, ob, q.d / 2), r.p(sa, oa, r.d / 2)]
+            if fa is not None and ("aussen", i) in fa["inseln"]:
+                netz.flaeche(pts, fa["material"], hint, ton=(1.0, 1.0, 1.0), insel=("aussen", i),
+                             uv=[(sa, sh), (r.so[1], sh), (r.so[1], ob), (sa, oa)])
+            else:
+                ob_ = OBERFLAECHEN[r.w["oberflaeche"]]
+                netz.flaeche(pts, _mat(p, ob_["material"]), hint, ton=ob_["ton"])
+
+
+def _schwelle(netz, p, r, l):
+    """Schwellenstein vor einer Tür: bündig mit dem Boden (schwellenfrei), Vorderkante gebrochen, leicht abgetreten."""
+    by = p["boden_y"]
+    t0, t1 = r.d / 2 - 0.02, r.d / 2 + 0.34
+    e = {}
+    for i, s in ((-1, l["s0"] + 0.005), (1, l["s1"] - 0.005)):
+        for j, y in ((-1, by), (1, by + 0.012)):
+            for k, t in ((-1, t0), (1, t1)):
+                yy = y - (0.012 if (j > 0 and k > 0) else 0.0)
+                tt = t - (0.015 if (j > 0 and k > 0) else 0.0)
+                e[(i, j, k)] = r.p(s, yy, tt)
+    netz.koerper8(e, _mat(p, "Concrete"), achsen=np.array([r.dir3(), [0, 1.0, 0], r.nrm(1)]), ton=(0.78, 0.76, 0.72))
 
 
 def _sockel_band(netz, p, r, loecher, sock_h, vor, mat, ton):
@@ -1402,8 +1516,8 @@ def _fenster(bau, netz, p, r, l, lod, zufall, fn=None, gn=None):
             if not schau:
                 kasten(s0 - 0.03, s1 + 0.03, y0, y0 + 0.025, t_in - 0.03, tf - rt, _mat(p, "Wood"), ("+w",),
                        ton=(0.8, 0.75, 0.7))
-    # Läden
-    if o.get("laeden") not in (None, "keine") and not schau:
+    # Läden (mit ``laeden_gelenk`` als eigene Knoten am Fensterknoten, siehe _laeden_knoten)
+    if o.get("laeden") not in (None, "keine") and not schau and not (p["laeden_gelenk"] and klar):
         _laeden(netz, p, r, l, lod, zufall)
     if schau and o.get("auslage"):
         tief = float(o["auslage"])
@@ -1583,8 +1697,80 @@ def _fenster_knoten(bau, body, p, r, l, lod, kinder, nr):
                 "knetomati": {"baustein": "gebaeude", "teil": "scheibe_bruch", "oeffnung": o["index"],
                               "ersetzt": "Glass"}}))
             pfade["bruch"] = f"Body/{name}/Glass_Broken"
+    if p["laeden_gelenk"] and o.get("laeden") not in (None, "keine") and o["art"] == "fenster":
+        lk = _laeden_knoten(bau, body, p, r, l, lod, _Zufall(p["seed"] * 307 + o["index"]), mitte, name)
+        win.kinder += lk
+        pfade["laeden"] = [f"Body/{name}/{k.name}" for k in lk]
     kinder.append(win)
     return pfade
+
+
+LADEN_STELLUNGEN = {"offen": [172, 172], "zu": [0, 0], "halb": [78, 96], "versetzt": [172, 88],
+                    "einer": [170, None], "gemischt": [0, 84]}
+
+
+def _laeden_knoten(bau, body, p, r, l, lod, zufall, mitte, fenster):
+    """Klappläden als Knoten ``Laden_L`` / ``Laden_R`` (von außen gesehen) unter dem Fensterknoten. Drehpunkt auf
+    der Scharnierachse vor der Wand (Kloben), geschlossen decken beide Läden die Öffnung (je 4 cm Anschlag).
+    ``laeden``: offen | zu | halb | versetzt | einer | gemischt oder ``laeden_winkel`` [links, rechts] (Grad nach
+    außen, None = Laden fehlt); ``laeden_offen`` [links, rechts]: größter Öffnungswinkel (Standard 172°)."""
+    import bausteine_gebaeude_dach as GD
+    o = l["o"]
+    s0, s1, y0, y1 = l["s0"], l["s1"], l["y0"], l["y1"]
+    winkel = o.get("laeden_winkel") or LADEN_STELLUNGEN.get(o["laeden"], [172, 172])
+    offen_max = o.get("laeden_offen") or [GD.LADEN_WINKEL["offen"]] * 2
+    anschlag, dick = 0.04, 0.032
+    bl = (s1 - s0) / 2 + anschlag - 0.004
+    yb, ye = y0 + 0.03, y1 + 0.025
+    h = ye - yb
+    t_face = r.d / 2 + l["fasche"]
+    t_ach = t_face + 0.03 + dick                     # Leisten und Bänder liegen zwischen Laden und Wand
+    vorwaerts = -r.nrm(1)
+    rechts = np.cross(vorwaerts, np.array([0, 1.0, 0]))
+    holz, eisen = _mat(p, "Wood"), _mat(p, "SteelDark")
+    out = []
+    for seite, (sh, sg) in enumerate(((s0 - anschlag, +1), (s1 + anschlag, -1))):
+        wi = winkel[seite]
+        if wi is None:
+            continue
+        ex = r.dir3(sg)
+        ey = np.array([0, 1.0, 0])
+        ez = np.cross(ex, ey)
+        vz = 1.0 if np.dot(ez, r.nrm(1)) > 0 else -1.0
+        R = np.array([ex, ey, ez]).T
+        q_rahmen = _quat_aus_matrix(R)
+
+        def rot(phi):
+            return [round(float(x), 6) for x in _quat_mal(q_rahmen, _quat_y(-vz * math.radians(phi)))]
+        gelenk = r.p(sh, yb, t_ach)
+        name = "Laden_L" if np.dot(r.dir3(-sg), rechts) < 0 else "Laden_R"
+        nz = Netz()
+        GD.laden_netz(nz, holz, eisen, bl, h, dick, vz, lod, zufall, sg)
+        om = float(offen_max[seite] if offen_max[seite] is not None else GD.LADEN_WINKEL["offen"])
+        stufen = {"zu": 0.0, "halb": GD.LADEN_WINKEL["halb"], "offen": om}
+        stellung = min(stufen, key=lambda k: abs(stufen[k] - float(wi)))
+        th_c = -vz * float(wi)
+        th_o = -vz * om
+        grenzen = sorted([-th_c, th_o - th_c])
+        welt_gelenk = gelenk
+        kn = Knoten(name, nz, t=(gelenk - mitte).tolist(), r=rot(float(wi)), extras={"knetomati": {
+            "baustein": "gebaeude", "teil": "laden", "fenster": fenster, "seite": name[-1],
+            "winkel": {k: round(v, 2) for k, v in stufen.items()}, "winkel_aktuell": round(float(wi), 2),
+            "stellung": stellung if abs(stufen[stellung] - float(wi)) < 12 else "frei",
+            "rotation": {k: rot(v) for k, v in stufen.items()},
+            "hinweis": "winkel = Öffnung nach außen in Grad ab geschlossen; rotation = Knotenrotation je Stellung",
+            "beweglich": {"art": "scharnier", "achse": [0.0, 1.0, 0.0], "gelenk": f"{fenster}_{name}",
+                          "punkt": [round(float(x), 5) for x in welt_gelenk],
+                          "grenzen": [round(grenzen[0], 3), round(grenzen[1], 3)]}}})
+        out.append(kn)
+        # Kloben (Wandhaken) an der Wand, nur LOD0, im Body
+        if lod == 0:
+            A = np.array([r.dir3(), [0, 1.0, 0], r.nrm(1)])
+            for y in (yb + 0.16, ye - 0.2):
+                m = r.p(sh, y, (t_face - 0.01 + t_ach) / 2)
+                body.quader(m, A, [0.012, 0.014, (t_ach - t_face + 0.01) / 2], eisen, ohne=("-w", "-v"),
+                            ton=(0.55, 0.5, 0.45))
+    return out
 
 
 def _laeden(netz, p, r, l, lod, zufall):
@@ -1969,8 +2155,9 @@ def _profil_quer(deckung, a0, a1, lod, teilung=0):
     return pk
 
 
-def _profil_laengs(deckung, b0, b1, lod, schritt):
-    """Längsprofil (Gefälle) entlang b: Liste (b, Höhe). Ziegel: Sägezahn mit senkrechten Stufen."""
+def _profil_laengs(deckung, b0, b1, lod, schritt, zufall=None):
+    """Längsprofil (Gefälle) entlang b: Liste (b, Höhe). Ziegel: Sägezahn mit senkrechten Stufen.
+    ``zufall``: Reihen liegen unterschiedlich hoch (gewachsenes Dach)."""
     if deckung == "ziegel" and lod == 0:
         reihe, h = 0.33, 0.03
         n = max(1, int(round((b1 - b0) / reihe)))
@@ -1978,7 +2165,8 @@ def _profil_laengs(deckung, b0, b1, lod, schritt):
         pk = []
         for k in range(n):
             a = b0 + reihe * k
-            pk += [(a, 0.0 if k == 0 else h * 0.15), (a + reihe, h)]
+            hk = h * (zufall.u(0.75, 1.35) if zufall is not None else 1.0)
+            pk += [(a, 0.0 if k == 0 else h * 0.15), (a + reihe, hk)]
         out = [pk[0]]
         for q in pk[1:]:
             out.append(q)
@@ -1992,10 +2180,19 @@ def _profil_laengs(deckung, b0, b1, lod, schritt):
 
 
 def _dach(bau, p, dach: DachForm, lod, zufall):
+    import bausteine_gebaeude_dach as GD
     d = dach.d
     netz = Netz()
     deck = _mat(p, DECKUNGEN[d["deckung"]])
+    tex = d.get("textur")
+    if tex:
+        deck = tex["material"]
+        bau.textur_art[deck] = "dach"
+    G = int(tex["groesse"]) if tex else 0
     holz = _mat(p, "Wood")
+    org = dach.durchhang is not None
+    z_reihen = _Zufall(p["seed"] * 53 + 7)          # gleiche Reihenlage in LOD0 und LOD1 (Textur passt)
+    tex_seiten = []
     t = math.tan(dach.alpha)
     a0, a1 = dach.a_rng[0] - d["ueberstand_ortgang"], dach.a_rng[1] + d["ueberstand_ortgang"]
     ue = float(d["ueberstand_traufe"])
@@ -2017,7 +2214,7 @@ def _dach(bau, p, dach: DachForm, lod, zufall):
         return np.array([b, y, a]) if dach.first_z else np.array([a, y, b])
 
     rost_anteil = float(d["rost"] or 0.0)        # Anteil ganz rostiger Bahnen (Standard 0: Rost über die Patina)
-    for bf, bt, first_offen in platten:
+    for pi_, (bf, bt, first_offen) in enumerate(platten):
         richt = 1.0 if bt > bf else -1.0          # b wächst von First zur Traufe in diese Richtung
 
         def unten(a, b):
@@ -2029,9 +2226,19 @@ def _dach(bau, p, dach: DachForm, lod, zufall):
         def oben(a, b):
             return unten(a, b) + dz
         pa = _profil_quer(d["deckung"], a0, a1, lod, d["bahn_teilung"] if lod == 0 else 0)
+        if org and len(pa) == 2:                   # Durchhang sichtbar machen: entlang des Firsts teilen
+            pa = [(x, 0.0) for x in _brueche([], a0, a1, 0.6 if lod == 0 else 2.6)]
         L = abs(bt - bf)
-        pb_rel = _profil_laengs(d["deckung"], 0.0, L, lod, float(d["raster"]))
+        pb_rel = _profil_laengs(d["deckung"], 0.0, L, lod, float(d["raster"]) if not (org and lod == 1) else 1.6,
+                                zufall=z_reihen if org else None)
         pb = [(bf + richt * x, h) for x, h in pb_rel]
+        n_reihen = max(1, int(round(L / 0.33)))
+
+        def uv_deck(a, b, hoch=True):
+            fb = abs(b - bf) / L
+            return GD.uv_seite(pi_, (a - a0) / (a1 - a0), fb, G)
+        if tex:
+            tex_seiten.append({"breite": a1 - a0, "laenge": L, "reihen": n_reihen, "seite": pi_})
         # Deckung: Gitter (a-Profil × b-Profil), Rost je Blechbahn
         bahnen = {}
         if d["deckung"] in ("blech", "wellblech"):
@@ -2049,10 +2256,16 @@ def _dach(bau, p, dach: DachForm, lod, zufall):
                 (aa, fa), (ab, fb) = pa[i], pa[i + 1]
                 q = [welt(aa, ba, oben(aa, ba) + fa + ga), welt(ab, ba, oben(ab, ba) + fb + ga),
                      welt(ab, bb, oben(ab, bb) + fb + gb), welt(aa, bb, oben(aa, bb) + fa + gb)]
-                if abs(ba - bb) < 1e-9:      # senkrechte Stufe (Ziegel)
-                    netz.flaeche(q, mat, welt(0, richt, 0) - welt(0, 0, 0))
+                uv = None
+                if abs(ba - bb) < 1e-9:      # senkrechte Stufe (Ziegel): Fußkante der Reihe darüber
+                    if tex:
+                        e1, e2 = richt * 0.002, richt * 0.012
+                        uv = [uv_deck(aa, ba - e1), uv_deck(ab, ba - e1), uv_deck(ab, bb - e2), uv_deck(aa, bb - e2)]
+                    netz.flaeche(q, mat, welt(0, richt, 0) - welt(0, 0, 0), uv=uv)
                 else:
-                    netz.flaeche(q, mat, hint_oben)
+                    if tex:
+                        uv = [uv_deck(aa, ba), uv_deck(ab, ba), uv_deck(ab, bb), uv_deck(aa, bb)]
+                    netz.flaeche(q, mat, hint_oben, uv=uv)
         # Unterseite (geschlossene Untersicht aus Brettern)
         a_br = _brueche([], a0, a1, 2.0 if lod == 0 else None)
         b_br = _brueche([], min(bf, bt), max(bf, bt), 1.5 if lod == 0 else None)
@@ -2085,7 +2298,7 @@ def _dach(bau, p, dach: DachForm, lod, zufall):
                 # Ortgangbrett vor der Stirn, oben 3 cm über der Deckung
                 e = {}
                 for i, (b_, g_) in ((-1, pb[0]), (1, pb[-1])):
-                    for j, dy in ((-1, -0.04), (1, 0.05)):
+                    for j, dy in ((-1, -0.11 if d["sparren"] else -0.04), (1, 0.05)):
                         for k, da in ((-1, 0.0), (1, 0.025)):
                             aa = a_e + sg * da
                             y = (unten(a_e, b_) + dy) if j < 0 else (oben(a_e, b_) + dy + max(f for _, f in pa))
@@ -2094,8 +2307,58 @@ def _dach(bau, p, dach: DachForm, lod, zufall):
         # Dachrinne an der Traufe + Fallrohr
         if d["rinne"] and (dach.form != "pult" or True):
             _rinne(bau, netz, p, dach, welt, unten, oben, a0, a1, bt, richt, lod, pb[-1][1])
+        # offene Traufe: Sparrenköpfe von der Wand bis unter die Traufkante
+        if d["sparren"]:
+            b_wand = (dach.bm + richt * dach.B) if dach.form == "sattel" else (bt - richt * ue)
+            GD.sparren(netz, holz, d["sparren"], welt, unten, dach.a_rng, b_wand, bt, richt, lod)
+        # verrutschte Ziegel, Blechflicken
+        if lod == 0 and d["deckung"] == "ziegel":
+            zl = _Zufall(p["seed"] * 61 + pi_)
+            n_lose = int(d["lose_ziegel"]) // len(platten) + (1 if pi_ < int(d["lose_ziegel"]) % len(platten) else 0)
+            GD.lose_ziegel(netz, _mat(p, "RoofTile"), welt, lambda a, b: oben(a, b) + 0.015, a0, a1, bf, bt, n_lose,
+                           zl)
+            for k in range(int(d["flicken"])):
+                if k % len(platten) != (pi_ + 1) % len(platten):
+                    continue
+                GD.flicken(netz, _mat(p, "Steel"), welt, oben, a0 + (a1 - a0) * zl.u(0.2, 0.8),
+                           bf + richt * L * zl.u(0.45, 0.7), richt, zl.u(0.55, 0.8), zl.u(0.45, 0.7))
+    # Pfettenköpfe unter dem Ortgang (offene Traufe)
+    if d["sparren"] and dach.form == "sattel":
+        bl = [(dach.bm, (0.16, 0.2)), (dach.bm - dach.B * 0.52, (0.14, 0.17)), (dach.bm + dach.B * 0.52, (0.14, 0.17))]
+        for a_w, a_e, sg in ((dach.a_rng[0], a0, -1.0), (dach.a_rng[1], a1, 1.0)):
+            GD.pfetten(netz, holz, d["sparren"], welt, lambda a, b: dach.unterseite(*((b, a) if dach.first_z
+                                                                                     else (a, b))),
+                       a_w, a_e, bl, sg, lod)
+    cosa = math.cos(dach.alpha)
+    dz = dach.dicke / cosa
+
+    def deck_oben(x, z):
+        return dach.unterseite(x, z) + dz
+    # Firstziegel (halbrund) statt Firstblech
+    if dach.form == "sattel" and d["firstziegel"]:
+        def y_first(a):
+            return deck_oben(*((dach.bm, a) if dach.first_z else (a, dach.bm))) + 0.03
+
+        def y_deck(a, b):
+            return deck_oben(*((b, a) if dach.first_z else (a, b))) + 0.012
+        GD.firstziegel(netz, deck if tex else _mat(p, "RoofTile"), welt, y_first, y_deck, a0 - 0.02, a1 + 0.02,
+                       dach.bm, lod, _Zufall(p["seed"] * 71 + 3), GD.uv_first if tex else None)
+    # Schornstein
+    if d["schornstein"]:
+        sc = d["schornstein"]
+        y_top = dach._unterseite_glatt(*((dach.bm, 0.0) if dach.first_z else (0.0, dach.bm))) + dz \
+            + float(sc["ueber_first"])
+        bau._schornstein = {"umfang": 2 * (float(sc["breite"]) + float(sc["tiefe"])),
+                            "hoehe": y_top - min(deck_oben(float(sc["x"]) + i * float(sc["breite"]) / 2,
+                                                           float(sc["z"]) + j * float(sc["tiefe"]) / 2)
+                                                 for i in (-1, 1) for j in (-1, 1)) + 0.08}
+        um, hh = bau._schornstein["umfang"], bau._schornstein["hoehe"]
+        GD.schornstein(netz, deck if tex else _mat(p, "Brick"), _mat(p, "Concrete"), _mat(p, "Steel"), sc,
+                       lambda x, z: deck_oben(x, z) + 0.02, y_top, lod,
+                       (lambda s_, y_: GD.uv_mauer(s_, y_, um, hh)) if tex else None)
+    bau._dach_tex = tex_seiten
     # Firstblech
-    if dach.form == "sattel" and d["firstblech"] and lod == 0:
+    if dach.form == "sattel" and d["firstblech"] and lod == 0 and not d["firstziegel"]:
         hb, hl = 0.17, max(f for _, f in _profil_quer(d["deckung"], a0, a1, lod)) + 0.008
         stahl = _mat(p, "Steel")
 
@@ -2135,15 +2398,22 @@ def _rinne(bau, netz, p, dach, welt, unten, oben, a0, a1, bt, richt, lod, g_e):
             w = math.pi * k / seg
             pk.append(welt(a, bc - richt * rr * math.cos(w), yt - rr * math.sin(w)))
         return pk          # geschlossenes Profil: Rücken, Bogen, (Deckel zurück zum Rücken)
-    r0, r1 = ring(a0), ring(a1)
-    n = len(r0)
-    mitte = (np.mean(r0, 0) + np.mean(r1, 0)) / 2
-    for k in range(n):
-        q = [r0[k], r0[(k + 1) % n], r1[(k + 1) % n], r1[k]]
-        fm = np.mean(q, 0)
-        netz.flaeche(q, stahl, fm - mitte + (np.array([0, 0.0, 0])))
-    for rg, sg in ((r0, -1), (r1, 1)):
-        netz.flaeche(rg, stahl, welt(sg, 0, 0) - welt(0, 0, 0))
+    if dach.durchhang is not None:
+        # gewachsenes Dach: offene Rinne folgt der Traufe, mit Haltern
+        import bausteine_gebaeude_dach as GD
+        GD.rinne_organisch(netz, stahl, _mat(p, "SteelDark"), welt, oben, _brueche([], a0, a1, 1.0 if lod == 0
+                                                                                   else 3.0),
+                           bt, richt, g_e, lod, _Zufall(p["seed"] * 83 + int(richt > 0)))
+    else:
+        r0, r1 = ring(a0), ring(a1)
+        n = len(r0)
+        mitte = (np.mean(r0, 0) + np.mean(r1, 0)) / 2
+        for k in range(n):
+            q = [r0[k], r0[(k + 1) % n], r1[(k + 1) % n], r1[k]]
+            fm = np.mean(q, 0)
+            netz.flaeche(q, stahl, fm - mitte + (np.array([0, 0.0, 0])))
+        for rg, sg in ((r0, -1), (r1, 1)):
+            netz.flaeche(rg, stahl, welt(sg, 0, 0) - welt(0, 0, 0))
     d = dach.d
     if d["fallrohre"] in (None, False, "keine"):
         return
@@ -2532,6 +2802,86 @@ def _fassade_backen(bau, p, R, dach, body):
     fa["atlas"] = atlas
 
 
+def _teil_umhaengen(netz, alt, neu, uv_fn):
+    """Flächen des Platzes ``alt`` auf den Platz ``neu`` legen, UV je Fläche über uv_fn (Meter-UV -> Bild-UV)."""
+    t = netz.teile.pop(alt, None)
+    if not t or not t["I"]:
+        return
+    t["UV"] = [uv_fn(np.asarray(q, float)) for q in t["UV"]]
+    t["INSEL"] = [None] * len(t["P"])
+    if neu not in netz.teile:
+        netz.teile[neu] = t
+        return
+    z = netz.teile[neu]
+    k = z["n"]
+    for key in ("P", "N", "UV", "C", "A", "INSEL"):
+        z[key] += t[key]
+    z["I"] += [(a + k, b + k, c + k) for a, b, c in t["I"]]
+    z["n"] = k + t["n"]
+
+
+def _holz_textur(bau, p):
+    """Holztextur: Läden und Türblätter (gestrichen, abblätternd) sowie Dachhölzer (roh) auf den Platz
+    ``<name>_Holz`` legen; Bild je Plan zwischengespeichert."""
+    import bausteine_gebaeude_dach as GD
+    ht = p["holz_textur"]
+    mat, holz = ht["material"], _mat(p, "Wood")
+    benutzt = False
+    for k, M in bau.knoten():
+        if k.netz is None or holz not in k.netz.teile:
+            continue
+        teil = (k.extras.get("knetomati") or {}).get("teil")
+        if teil in ("laden", "tuerblatt"):
+            vers = (int(abs(M[0, 3]) * 131 + abs(M[2, 3]) * 71 + abs(M[1, 3]) * 17) % 6) / 6 * 0.38
+
+            def fn(uv, vers=vers):
+                return GD.uv_holz_lack(uv[:, 0], uv[:, 1], vers)
+        elif k.name == "Roof":
+            def fn(uv):
+                return GD.uv_holz_roh(uv[:, 0], uv[:, 1])
+        else:
+            continue
+        _teil_umhaengen(k.netz, holz, mat, fn)
+        benutzt = True
+    if not benutzt:
+        return
+    schluessel = "holz:" + json.dumps([ht, _stufe(p), int(p["seed"])], sort_keys=True, default=str)
+    if schluessel not in _FASSADE_CACHE:
+        import fassade as FS
+        if len(_FASSADE_CACHE) > 8:
+            _FASSADE_CACHE.clear()
+        _FASSADE_CACHE[schluessel] = FS.png(GD.holz_textur(int(ht["groesse"]), _stufe(p), int(p["seed"]),
+                                                           ht["farbe"]))
+    bau.texturen[mat] = _FASSADE_CACHE[schluessel]
+    bau.textur_art[mat] = "holz"
+
+
+def _dach_textur_backen(bau, p):
+    """Dachtextur (bausteine_gebaeude_dach.dach_textur) backen, zwischengespeichert je Plan (LOD0/LOD1 gleich)."""
+    import bausteine_gebaeude_dach as GD
+    tx = p["dach"]["textur"]
+    schluessel = "dach:" + json.dumps({k: v for k, v in p.items() if not k.startswith("_")}, sort_keys=True,
+                                      default=str)
+    if schluessel not in _FASSADE_CACHE:
+        rng = np.random.default_rng(int(p["seed"]) * 4099 + 17)
+        seiten = []
+        for i, sd in enumerate(sorted(bau._dach_tex, key=lambda x: x["seite"])):
+            n_sp = int(sd["breite"] / GD.ZIEGEL_BREITE)
+            kaputt = []
+            for art, anz in (("fehlt", 1 + i), ("gebrochen", 3), ("fehlt", 0)):
+                for _ in range(anz):
+                    kaputt.append((int(rng.integers(2, max(3, sd["reihen"] - 1))), int(rng.integers(2, max(3, n_sp - 2))),
+                                   art))
+            seiten.append((sd["breite"], sd["laenge"], sd["reihen"], 0.65 if i == 0 else 1.0, kaputt))
+        sc = getattr(bau, "_schornstein", None) or {"umfang": 2.0, "hoehe": 1.6}
+        bild = GD.dach_textur(seiten, int(tx["groesse"]), _stufe(p), int(p["seed"]), (sc["umfang"], sc["hoehe"]))
+        import fassade as FS
+        if len(_FASSADE_CACHE) > 8:
+            _FASSADE_CACHE.clear()
+        _FASSADE_CACHE[schluessel] = FS.png(bild)
+    bau.texturen[tx["material"]] = _FASSADE_CACHE[schluessel]
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Bauen
 # ----------------------------------------------------------------------------------------------------------------------
@@ -2585,6 +2935,12 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
     if lod == 0:
         for e in p["einrichtung"]:
             _ofen(body, p, R[e["wand"]], e)
+        if float(p["kanten_fase"] or 0) > 0:
+            _fasen(bau, body, p, R, dach)
+        for ri, loecher in enumerate(alle_loecher):
+            for l in loecher:
+                if l["o"]["art"] in ("tuer", "tor") and l["o"].get("schwelle"):
+                    _schwelle(body, p, R[ri], l)
     # Boden und Decke
     um = _innenumriss(R)
     if um is not None:
@@ -2641,6 +2997,10 @@ def bauen(plan: dict | None = None, lod: int = 0) -> Bau:
                                 f"{EGO_DURCHGANG[0]} × {EGO_DURCHGANG[1]} m (Ego)")
     if bau.fassade is not None:
         _fassade_backen(bau, p, R, dach, body)
+    if dach is not None and p["dach"].get("textur"):
+        _dach_textur_backen(bau, p)
+    if p["holz_textur"]:
+        _holz_textur(bau, p)
     _patina(bau, p["abnutzung"], p["seed"], hoehe=None)
     # Richtwert Innenwände: große Grundfläche ohne Innenwand melden
     if um is not None and not any(w["innenwand"] for w in p["waende"]):
@@ -2709,6 +3069,14 @@ def bauen_fenster_pfade(p):
             e["glas"] = f"{name}/Glass"
             if p["glas_bruch"]:
                 e["bruch"] = f"{name}/Glass_Broken"
+        if p["laeden_gelenk"] and o.get("laeden") not in (None, "keine") and o["art"] == "fenster":
+            w = o.get("laeden_winkel") or LADEN_STELLUNGEN.get(o["laeden"], [172, 172])
+            r = WandRahmen(p["waende"][o["wand"]], np.array([0.0, 0.0]))
+            mitte_xz = np.mean([q["von"] for q in p["waende"] if not q["innenwand"]], axis=0)
+            r = WandRahmen(p["waende"][o["wand"]], mitte_xz)
+            rechts = np.cross(-r.nrm(1), np.array([0, 1.0, 0]))
+            e["laeden"] = [f"{name}/{'Laden_L' if np.dot(r.dir3(-sg), rechts) < 0 else 'Laden_R'}"
+                           for sg, wi in ((1, w[0]), (-1, w[1])) if wi is not None]
         out[o["index"]] = e
     return out
 
@@ -2786,7 +3154,7 @@ def glb_schreiben(pfad, bau: Bau, asset_extras=None, material_werte=None):
                 textures.append({"sampler": 0, "source": len(images) - 1, "name": name})
                 m["pbrMetallicRoughness"] = {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0,
                                              "roughnessFactor": 0.95, "baseColorTexture": {"index": len(textures) - 1}}
-                m["extras"]["knetomati"] = {"textur": "putz", "eigen": True}
+                m["extras"]["knetomati"] = {"textur": getattr(bau, "textur_art", {}).get(name, "putz"), "eigen": True}
             if pt is not None:
                 m["extras"]["knetomati"]["patina"] = pt.beschreibung(name)
             if name in ("Fabric",):
