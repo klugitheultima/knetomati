@@ -4,8 +4,9 @@
 2. Begehen startet dort, wohin die Orbit-Kamera schaut, auf der obersten begehbaren Fläche darunter (kein Fallen);
    ist darunter nichts, wie bisher vor dem Modell.
 3. Jetpack: springen, in der Luft nochmal Sprungtaste → steigt, solange gehalten, ohne Grenze; loslassen → fällt.
-4. Wunsch-Eingabe nach dem Setzen einer Stelle lässt sich ohne Wunsch schließen: ✕, Abbrechen, Esc, Klick daneben;
-   die Stelle wird verworfen, ein laufendes Diktat sauber beendet und verworfen.
+4. Wunsch-Eingabe nach dem Setzen einer Stelle lässt sich ohne Wunsch schließen: ✕, Abbrechen, Esc, Klick daneben
+   (mit Text oder laufendem Diktat erst nach Rückfrage „Verwerfen“ / „Weiter schreiben“); die Stelle wird verworfen,
+   ein laufendes Diktat sauber beendet und verworfen.
 Offscreen, nur synthetische Kästen."""
 
 from __future__ import annotations
@@ -275,7 +276,20 @@ def _fensterklick(fenster, w, p=QPoint(5, 5), bis=None):
     warte(sek=0.1)
 
 
-def test_klick_daneben_schliesst_leere_eingabe(fenster, ws):
+def _antworten(monkeypatch, *antworten):
+    """Rückfrage „Wunsch verwerfen?“ nicht blockierend: liefert der Reihe nach die Antworten, merkt sich die Fragen."""
+    from app.ui import entscheidung
+    fragen, rest = [], list(antworten)
+
+    def frage(_parent, titel, text, ja, nein="Abbrechen"):
+        fragen.append((titel, text, ja, nein))
+        return rest.pop(0)
+    monkeypatch.setattr(entscheidung, "frage", frage)
+    return fragen
+
+
+def test_klick_daneben_schliesst_leere_eingabe(fenster, ws, monkeypatch):
+    fragen = _antworten(monkeypatch, False)
     s, vd, gesendet = _wunsch_fenster(fenster, ws)
     _setzen(s)
     assert s._daneben.aktiv
@@ -287,16 +301,62 @@ def test_klick_daneben_schliesst_leere_eingabe(fenster, ws):
     assert fenster.childAt(ziel.mapTo(fenster, QPoint(5, 5))) is ziel
     _fensterklick(fenster, ziel, bis=QPoint(60, 40))
     assert s.neu_box.isVisible()
-    # mit Text: ein Klick daneben verwirft nichts
+    assert fragen == []
+    # mit Text: Rückfrage – „Weiter schreiben“ lässt alles, wie es war
     s.neu_text.setText("Kante weicher")
     _fensterklick(fenster, ziel)
+    assert warte(lambda: fragen, 2)
+    titel, text, ja, nein = fragen[0]
+    assert "verwerfen" in text and "geht verloren" in text and ja == "Verwerfen" and nein == "Weiter schreiben"
     assert s.neu_box.isVisible() and s._neu_punkt is not None and s.neu_text.text() == "Kante weicher"
-    # leer: Klick daneben schließt und verwirft die Stelle
+    # leer: Klick daneben schließt ohne Rückfrage und verwirft die Stelle
     s.neu_text.clear()
     _fensterklick(fenster, ziel)
     _verworfen(s, vd, gesendet)
+    assert len(fragen) == 1
     # danach ist der Wächter aus (keine offene Eingabe)
     assert not s._daneben.aktiv
+
+
+def test_klick_daneben_mit_text_verwerfen_nach_rueckfrage(fenster, ws, monkeypatch):
+    fragen = _antworten(monkeypatch, True)
+    s, vd, gesendet = _wunsch_fenster(fenster, ws)
+    _setzen(s)
+    s.neu_text.setText("Kante weicher")
+    _fensterklick(fenster, s.versionen.viewport())
+    assert warte(lambda: s.neu_box.isHidden(), 2) and len(fragen) == 1
+    _verworfen(s, vd, gesendet)
+    # ✕, Abbrechen und Esc fragen nicht – auch mit Text
+    for schliessen in (lambda: s.b_wunsch_weg.click(), lambda: s.b_wunsch_abbrechen.click(),
+                       lambda: QTest.keyClick(s.neu_text, Qt.Key_Escape)):
+        _setzen(s)
+        s.neu_text.setText("etwas")
+        schliessen()
+        _verworfen(s, vd, gesendet)
+    assert len(fragen) == 1
+
+
+def test_klick_daneben_waehrend_diktat_fragt(fenster, ws, monkeypatch, mikro):
+    """Laufendes Diktat (Feld noch leer): Rückfrage. „Weiter schreiben“ – die Aufnahme läuft weiter und fügt danach
+    normal ein. „Verwerfen“ – Aufnahme beendet, nichts eingefügt."""
+    from core.dienste import versionen
+    fragen = _antworten(monkeypatch, False, True)
+    s, vd, gesendet = _wunsch_fenster(fenster, ws)
+    _setzen(s)
+    k = s.neu_text._diktat_knopf
+    _aufnahme(k)
+    _fensterklick(fenster, s.versionen.viewport())
+    assert warte(lambda: len(fragen) == 1, 2)
+    warte(sek=0.1)
+    assert s.neu_box.isVisible() and k.isChecked() and mikro.laeuft and mikro.stops == 0   # weiter aufnehmen
+    _fensterklick(fenster, s.versionen.viewport())
+    assert warte(lambda: len(fragen) == 2 and s.neu_box.isHidden(), 2)
+    assert not mikro.laeuft and mikro.stops == 1
+    mikro.ergebnis = "das soll nirgends landen"
+    mikro.frei.set()
+    assert warte(lambda: not k.aktiv(), 3)
+    warte(sek=0.2)
+    assert s.neu_text.text() == "" and versionen.markierungen_lesen(vd) == []
 
 
 def test_abbrechen_beendet_laufendes_diktat_sauber(fenster, ws, mikro):

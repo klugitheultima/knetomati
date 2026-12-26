@@ -2113,19 +2113,42 @@ class Ansicht3DSeite(QWidget):
             self._meld("Wunsch-Eingabe geschlossen – die Stelle wurde verworfen.")
         return hatte
 
-    def _wunsch_daneben(self, w: QWidget):
-        """Klick neben die offene Wunsch-Eingabe schließt sie – aber nur, solange nichts geschrieben bzw. diktiert wird
-        (sonst ginge der Text durch einen versehentlichen Klick verloren; dann bleiben ✕, Abbrechen und Esc)."""
-        offen = [e for e in self._offene_wunsch_eingaben() if e[2].isVisible()]
-        if not offen or QApplication.activePopupWidget() is not None:
-            return
-        for feld, _chips, box in offen:
-            if w is box or box.isAncestorOf(w) or w.window() is not box.window():
-                return
+    def _wunsch_inhalt(self) -> bool:
+        """Steht in einer offenen Wunsch-Eingabe schon Text, oder läuft dort ein Diktat?"""
+        for feld, _chips, _box in self._offene_wunsch_eingaben():
             k = getattr(feld, "_diktat_knopf", None)
             if feld.text().strip() or (k is not None and k.aktiv()):
+                return True
+        return False
+
+    def _wunsch_daneben(self, w: QWidget):
+        """Klick neben die offene Wunsch-Eingabe schließt sie. Leer: sofort. Mit Text oder laufendem Diktat erst nach
+        Rückfrage („Verwerfen“ / „Weiter schreiben“) – sie kommt nach dem Klick (nicht mitten im Mausereignis)."""
+        offen = [e for e in self._offene_wunsch_eingaben() if e[2].isVisible()]
+        if not offen or QApplication.activePopupWidget() is not None or getattr(self, "_daneben_fragt", False):
+            return
+        for _feld, _chips, box in offen:
+            if w is box or box.isAncestorOf(w) or w.window() is not box.window():
                 return
+        if self._wunsch_inhalt():
+            self._daneben_fragt = True
+            QTimer.singleShot(0, self._daneben_rueckfrage)
+            return
         self.wunsch_abbrechen()
+
+    def _daneben_rueckfrage(self):
+        """„Wunsch verwerfen?“ – bei „Weiter schreiben“ bleibt alles, wie es war (auch ein laufendes Diktat)."""
+        try:
+            if not self._offene_wunsch_eingaben():
+                return                                   # inzwischen anders geschlossen
+            if not self._wunsch_inhalt():
+                self.wunsch_abbrechen()
+                return
+            if self._bestaetigen("Wunsch verwerfen?", "Wunsch verwerfen? Der eingegebene Text geht verloren.",
+                                 "Verwerfen", "Weiter schreiben"):
+                self.wunsch_abbrechen()
+        finally:
+            self._daneben_fragt = False
 
     def _allgemein_feld_zeigen(self):
         """„💬 + Allgemeiner Wunsch“: zum Feld „Allgemeiner Wunsch“ unten in der Schublade (ein Weg statt zwei)."""
