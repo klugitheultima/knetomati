@@ -1,0 +1,42 @@
+{
+  "id": "gleis_modul",
+  "titel": "Gleis-Modul (gerade oder Bogen)",
+  "art": "bahn",
+  "schlagwoerter": [
+    "gleis",
+    "schiene",
+    "schwelle",
+    "schotter",
+    "bogen",
+    "bahn",
+    "modul"
+  ],
+  "beschreibung": "Gleis-Modul mit Schienen, Schwellen (Beton oder Holz) und Schotterbett, gerade oder als Bogen. Anschlüsse A/B als Knoten; gerade Module lassen sich im Spiel biegen und passen bündig an Bogenmodule.",
+  "bausteine": [
+    "gleis",
+    "gleis_schiene",
+    "gleis_schwelle",
+    "schotterbett",
+    "gleisjoch",
+    "weiche"
+  ],
+  "budgets": {
+    "modell.glb": 12000
+  },
+  "parameter": {
+    "laenge": "25 m",
+    "radius": "0 = gerade",
+    "seite": "links | rechts",
+    "schwelle_art": "beton | holz",
+    "schotter": "true"
+  },
+  "tipps": [
+    "Ursprung auf Schienenoberkante in Gleismitte, A bei z = +L/2, B bei −L/2.",
+    "Für Weichen den Baustein weiche nehmen (links, rechts, Y) – mit Zungen-Clips."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

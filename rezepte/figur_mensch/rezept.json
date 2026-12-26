@@ -1,0 +1,36 @@
+{
+  "id": "figur_mensch",
+  "titel": "Figur (Mensch) – Lücke: kein Baustein",
+  "art": "figur",
+  "schlagwoerter": [
+    "figur",
+    "mensch",
+    "charakter",
+    "soldat",
+    "skelett",
+    "rig",
+    "skin",
+    "lücke"
+  ],
+  "beschreibung": "Für Figuren gibt es noch KEINEN Baustein. Die Vorlage baut nur ein Proportions-Gerüst: Skelett mit 18 Knochen (gängige Namen, .L/.R) und starre Segmente als ein geskinntes Netz. Startpunkt für Rig-Namen, Maße und Clips – keine fertige Figur.",
+  "bausteine": [],
+  "budgets": {
+    "modell.glb": 3000
+  },
+  "parameter": {
+    "groesse": "1,80 m",
+    "schulter_breite": "0,42 m"
+  },
+  "tipps": [
+    "Weg A – Figur aus einem vorhandenen Bestand (GLB mit Rig): Nur die Netze bearbeiten und mit core/dienste/glb_skin.py zurückschreiben; Skelett, Bindematrizen und Animationen bleiben byte-gleich (rig_vergleich prüft das).",
+    "Weg B – Roboter/Maschinenwesen: starre Segmente je Knochen, ein geskinntes Netz mit Gewicht 1,0 je Knochen; zum Prüfen eine starre Fassung (Segmente als eigene Netze an den Knochen) für bewegung_pruefen.",
+    "Weg C – organische Figur: Form über die Bild-KI kneten, dann in Blender riggen (Gewichte übertragen, höchstens 4 Einflüsse je Punkt).",
+    "Neue Kleidung/Ausrüstung: Gewichte vom Körper übertragen (nächste Fläche), starre Teile am Ankerknochen."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]",
+  "luecke": true
+}

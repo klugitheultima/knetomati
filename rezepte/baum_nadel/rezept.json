@@ -1,0 +1,35 @@
+{
+  "id": "baum_nadel",
+  "titel": "Nadelbaum mit Nadelschirmen",
+  "art": "baum",
+  "schlagwoerter": [
+    "baum",
+    "nadelbaum",
+    "kiefer",
+    "nadeln",
+    "vegetation",
+    "lod"
+  ],
+  "beschreibung": "Nadelbaum (Kiefer-Typ) mit lichter Krone aus Nadelschirmen. Drei Stufen, Jungform und Zerstört-Fassung.",
+  "bausteine": [
+    "bausteine_baum"
+  ],
+  "budgets": {
+    "modell.glb": 6500,
+    "modell_lod1.glb": 610,
+    "modell_lod2.glb": 104
+  },
+  "parameter": {
+    "art": "kiefer",
+    "ueberschreiben": "hoehe, kronenansatz, einseitig …"
+  },
+  "tipps": [
+    "Man muss durch die Krone durchsehen können – lieber weniger, größere Schirme.",
+    "Nadelkarten möglichst waagrecht (karten_neigung)."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

@@ -1,0 +1,35 @@
+{
+  "id": "gehaeuse_schaltschrank",
+  "titel": "Schaltschrank / Verteilerkasten",
+  "art": "gehaeuse",
+  "schlagwoerter": [
+    "schaltschrank",
+    "verteiler",
+    "kasten",
+    "technik",
+    "strom",
+    "gehäuse"
+  ],
+  "beschreibung": "Stehender Schalt- oder Verteilerkasten mit Tür, Dach mit Überstand, Lüftung, Kabelkanal, Warnschild und Alterung (Rost, Abplatzer, Dellen, Einschüsse auf Wunsch).",
+  "bausteine": [
+    "schaltschrank"
+  ],
+  "budgets": {
+    "modell.glb": 1000
+  },
+  "parameter": {
+    "breite/hoehe/tiefe": "0,75 × 1,25 × 0,4 m (Hülle inkl. Dach und Kanal)",
+    "abnutzung": "0..1",
+    "tuer_winkel": "Grad",
+    "kabelkanal": "+x | -x | None"
+  },
+  "tipps": [
+    "Standard 484 Dreiecke, mit allen Schäden ≈ 920.",
+    "Schäden über dellen, einschuesse, rost, abplatzer, laeufer – alles im selben Baustein."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

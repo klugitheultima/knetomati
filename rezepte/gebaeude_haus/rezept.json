@@ -1,0 +1,41 @@
+{
+  "id": "gebaeude_haus",
+  "titel": "Kleines Haus mit Satteldach",
+  "art": "gebaeude",
+  "schlagwoerter": [
+    "haus",
+    "gebäude",
+    "wohnhaus",
+    "dach",
+    "fenster",
+    "tür",
+    "grundriss",
+    "innenraum"
+  ],
+  "beschreibung": "Haus aus EINEM Plan: Wände mit Öffnungen (Tür, Fenster), Satteldach mit Ziegeldeckung, Innenraum mit Decke und Boden, Alterung. Schreibt Nah- und Fernstufe und die Grundriss-Beilage (Wände, Öffnungen, Räume) für die Prüfung in der App.",
+  "bausteine": [
+    "bausteine_gebaeude",
+    "bausteine_gebaeude_dach",
+    "fassade"
+  ],
+  "budgets": {
+    "modell.glb": 15000,
+    "modell_lod1.glb": 4000
+  },
+  "parameter": {
+    "plan.breite/tiefe": "Außenmaß der Wände",
+    "plan.oberflaeche": "putz | ziegel | klinker | bretter | wellblech",
+    "plan.dach": "{form: sattel|pult|flach, neigung, deckung}",
+    "plan.oeffnungen": "[{art, wand, abstand, breite, hoehe, bruestung}] – lichte Maße"
+  },
+  "tipps": [
+    "Öffnungen mit lichten Maßen angeben; die Werte gehen unverändert in die Grundriss-Beilage.",
+    "Prüfen: MCP grundriss_pruefen (Wege, Türen, Treppen) und die Rückseiten-Probe.",
+    "Gewachsenes Dach (dach.organisch, sparren, schornstein) und Fensterläden sind Zusätze im selben Plan."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

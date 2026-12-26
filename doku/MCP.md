@@ -28,6 +28,9 @@ Es gibt **kein** Werkzeug zum Abnehmen; das macht Timo in der App.
 | `feedback_liste`, `feedback_holen`, `feedback_status` | Rückmeldungen der Nutzer |
 | `ki_anmelden`, `chat_lesen`, `chat_schreiben`, `chat_offen`, `chat_warten` | Werkstatt-Chat mit Timo (siehe unten) |
 | `runde_lesen` | Bewertungsrunde lesen: alle Rückgaben/Wünsche einer Runde über alle Modelle, mit Querbezügen (siehe unten) |
+| `rezepte_suchen`, `rezept_holen` | Rezeptbuch (WB1): erprobte Bauweisen je Modellart suchen (Art, Schlagwort, Volltext) und ein Rezept vollständig holen – Bausteine, Budgets, Parameter, Tipps, README, **Vorlage-Code** mit Aufrufzeile, mit `projekt` auch Vorbilder (abgenommene Versionen mit Bauplan, Vorschaubild). Nur freigegebene, aktive Rezepte. Siehe unten |
+| `rezept_anlegen`, `rezept_vorbild` | Neues Rezept **vorschlagen** (erst nach Timos Freigabe nutzbar) bzw. eine gelungene Version als Vorbild eines Rezepts eintragen (`entfernen: true` trägt aus) |
+| `bauplan_ablegen`, `bauplan_lesen`, `bauplan_nachtragen` | Bauplan-Archiv: Erzeuger-Skripte einer Version nach `versionen/vN/erzeuger/` (Kopien + `erzeuger.json`), lesen (`inhalt: true` mit Code) und für bestehende Versionen aus dem Manifest-Text nachtragen (Standard nur prüfen, `schreiben: true` legt ab; ohne `modell` ganzes Projekt/Bereich) |
 | `wach_halten`, `wach_freigeben`, `nachtbetrieb_status` | Nachtbetrieb: „ich arbeite noch“ sagen (Wach-Sperre), wieder freigeben, und abfragen, worauf der Nachtbetrieb wartet. Siehe unten |
 
 ## Werkstatt-Chat (Modellbau-KI)
@@ -233,3 +236,24 @@ Werkzeug, kommt eine Meldung mit dem Hinweis, wo der Pfad eingestellt wird.
 
 Ablauf für einen Ton-Auftrag „Geräusch“: Auftrag lesen → englischen Prompt formulieren → `ton_erzeugen(auftrag=…)` →
 `ton_ansehen` je Variante (Spitze/True Peak prüfen, ggf. `ton_bearbeiten` mit `lautstaerke_db`) → Timo hört und nimmt ab.
+
+
+## Rezeptbuch und Bauplan (WB1)
+
+**Vor jedem neuen Modell:** `rezepte_suchen(text, art)` → `rezept_holen(id, projekt)`. Das Rezept nennt die Bausteine,
+Dreiecksbudgets und Tipps; `vorlage` ist ein lauffähiges Bauskript (nur Bausteine), das headless und nur auf der CPU
+läuft: `blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]` (in `aufruf_lokal` steht
+die Zeile mit dem Bausteine-Pfad). Die letzte Ausgabezeile `ERGEBNIS {dateien, budgets, im_budget}` zeigt Dreiecke je
+Datei. Vorlage in den eigenen Skriptordner kopieren und anpassen. `luecke: true` heißt: dafür gibt es noch keinen
+Baustein (z. B. Figuren) – die Tipps beschreiben die bisherigen Wege.
+
+**Beim Ablegen:** `versionen.manifest_schreiben` legt den Bauplan automatisch an, wenn der Ablage-Weg die Skripte kennt:
+Skripte aus `parameter.erzeuger`/`werkzeug`/`skript`, `skripte[]` und das laufende eigene Skript (z. B. `ablegen.py`).
+Sonst ausdrücklich `bauplan_ablegen(projekt, bereich, modell, version, dateien, aufruf, notiz, parameter, rezept)` –
+`rezept` = id des genutzten Rezepts, dann erscheint die Version nach der Abnahme automatisch als Vorbild. Die Prüfliste
+zeigt „Bauplan“ (fehlt = Hinweis, geänderte Kopie = rot). Ein Bauplan wird nur ergänzt, nie überschrieben; abgenommene
+Versionen bekommen einen fehlenden Bauplan einmal nachgetragen.
+
+**Nach der Abnahme:** gelungene Bauweise mit `rezept_vorbild` eintragen; eine neue, allgemeine Bauweise mit
+`rezept_anlegen` vorschlagen (ohne Projekt- oder Ortsnamen; Timo gibt in der App unter 🧠 Wissen → Rezepte frei).
+Import und Export von Rezepten (`.knetrezept`) macht nur Timo in der App.

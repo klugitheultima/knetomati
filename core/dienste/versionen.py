@@ -30,6 +30,8 @@ def manifest_schreiben(version_dir, daten: dict, *, ueberschreiben: bool = False
         if versionsschutz._status(vd) in versionsschutz.EINGEFROREN:
             raise VersionGeschuetzt(f"{vd.parent.parent.name} {vd.name} ist abgenommen und damit eingefroren.")
         versionsschutz.sichern(vd, grund or "Manifest überschrieben")
+    from core.dienste import bauplan
+    bauplan.bei_ablage(vd, daten)      # WB1: Erzeuger-Skripte nach erzeuger/ (wenn der Ablage-Weg sie kennt), nie ein Fehler
     d.json_schreiben(vd / "manifest.json", daten)
     versionsschutz.schuetzen(vd)
 
@@ -389,6 +391,15 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
         punkt_vs = {"punkt": "Version vollständig", "ok": None, "text": f"nicht prüfbar: {e}"}
     if punkt_vs:
         out.append(punkt_vs)
+
+    # WB1: Bauplan (erzeuger/) – Hinweis „Bauplan fehlt“ bei Skript-Versionen, Fehler bei geänderten Kopien
+    try:
+        from core.dienste import bauplan
+        punkt_bp = bauplan.pruefpunkt(vd, man)
+    except Exception as e:  # noqa: BLE001
+        punkt_bp = {"punkt": "Bauplan", "ok": None, "text": f"nicht prüfbar: {e}"}
+    if punkt_bp:
+        out.append(punkt_bp)
 
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen

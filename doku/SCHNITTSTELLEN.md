@@ -423,3 +423,47 @@ herkunft {werkzeug, modell, lizenz, instruct, text, seed}}`. Referenz 5–30 s (
 - **faster-whisper:** `transcribe` bekommt überall ein numpy-Array (`ton.transkribieren` liest die WAV selbst mit
   `pcm_lesen(rate=16000, mono=True)`, `Diktat.stop` nimmt die Aufnahme), nie einen Dateipfad – PyAV in der App-venv
   bricht beim Öffnen von Pfaden ab. `tests/test_au5.py` prüft alle Aufrufe per AST (erstes Argument `audio`) und mit Stubs.
+
+
+## 13. Bauplan-Archiv und Rezeptbuch (WB1) – `core/dienste/bauplan.py`, `core/dienste/rezepte.py`, `app/ui/rezepte.py`
+
+- **Bauplan je Version** (`bauplan.py`): Ordner `versionen/vN/erzeuger/` mit Kopien der Erzeuger-Skripte und
+  `erzeuger.json` (`format` 1, `erstellt`, `dateien` [{datei, herkunft, sha256, groesse, rolle}], `bausteine`
+  [{modul, datei, sha256}] = Programm-Module (nicht kopiert), `programm` {version, zweig, commit} (aus `.git` gelesen,
+  kein git-Aufruf), `aufruf`/`aufrufe`, `parameter`, `notiz`, `rezept`, `quelle_text`, `fehlt`, `hinweise`,
+  `nachgetragen`, `manifest_erstellt`). `erzeuger` steht in `versionsschutz.DATEN_ORDNER` (schreibgeschützt).
+  Lieferungen und Pakete enthalten `erzeuger/` nicht.
+  - `erzeuger_ablegen(vd, dateien, aufruf, notiz, parameter, rezept, wer)` – Dateien als Pfad oder {pfad, rolle};
+    relative Pfade gelten ab der Knet-O-MatI-Wurzel (`KNETOMATI_WURZEL`, sonst über `programm/`). Vorhandener Bauplan:
+    nur ergänzen; abgenommen + vorhanden → `VersionGeschuetzt`. Schreibt `manifest.bauplan` (Kurzfassung) und bei
+    abgelegten Versionen einen Eintrag in `manifest.nachtraege`.
+  - `bei_ablage(vd, daten)` – aus `versionen.manifest_schreiben` (vor dem Schreiben des Manifests): Skripte aus
+    `manifest_texte(man)` (`parameter.erzeuger|werkzeug|skript`, `skripte[]`, `eingaben[]`, `parameter.kupplung.modul`)
+    plus das Hauptskript, wenn es außerhalb von `programm/` und außerhalb der Python-Umgebung liegt. Nie ein Fehler;
+    `KNETOMATI_BAUPLAN=aus` schaltet ab. Ein Bauplan aus einem früheren Manifest (nach `ersetzen_vorbereiten`) wird ersetzt.
+  - `pfade_aus_text(text)`, `aus_manifest(man)`, `module_im_code(code)`, `nachtragen(vd, nur_pruefen=True)` (meldet
+    Skripte, die nach dem Ablegen geändert wurden), `lesen(vd, mit_inhalt)`, `pruefen(vd)`, `pruefpunkt(vd, man)`.
+  - Prüfliste: Punkt **„Bauplan“** – `ok None` „Bauplan fehlt …“ bei Weg skript/prozedural bzw. Manifest mit
+    Skript-Text, `ok True` mit Zahl der Skripte und Bausteine, `ok False` bei fehlender/geänderter Kopie.
+- **Rezepte** (`rezepte.py`): Datensatz je Ordner `<id>/` (`rezept.json`, `README.md`, `vorlage.py`, `vorschau/*.png`,
+  bei eigenen/importierten `status.json` {freigabe: freigegeben|zu_pruefen|vorschlag, aktiv, herkunft, geprueft}).
+  Orte `mitgeliefert` (`programm/rezepte/`), `werkstatt` (`<werkstatt>/daten/rezepte/`), `projekt` (`<projekt>/rezepte/`);
+  Vorrang Projekt > Werkstatt > mitgeliefert, für die KI nur unter den nutzbaren (aktiv + freigegeben).
+  `alle`, `suchen(text, art, schlagwort, projekt, nur_nutzbar)`, `finden`, `holen(id, projekt, fuer_ki)` (+ readme,
+  vorlage, aufruf_lokal, vorbilder), `anlegen(daten, vorlage, readme, projekt, ort, von, freigegeben)` (von „ki“ →
+  Vorschlag), `freigeben`, `aktiv_setzen`, `loeschen` (nach `daten/rezepte/_geloescht/`), `vorbild_eintragen`,
+  `vorbild_entfernen`, `vorbilder(rezept, projekt)` (eingetragen in `<projekt>/rezepte/_vorbilder.json` + automatisch:
+  abgenommene/bereitgestellte Versionen, deren `erzeuger.json` das Rezept nennt).
+  Austausch: `export_pruefen(ids)` (private Pfade, E-Mails, Projektnamen, Vorbilder) → `exportieren(ids, ziel,
+  mit_bildern, mit_vorbildern, trotz_warnungen)` schreibt `<ziel>.knetrezept` (ZIP: `knetrezept.json` mit sha256 je
+  Datei; keine `status.json`); `datei_lesen(datei)` prüft Format, Pfade, Größen, Prüfsummen; `importieren(datei, ort)`
+  legt mit `freigabe: zu_pruefen` ab (gleiche id → `<id>_import`), führt nie Code aus.
+- **Vorlagen** nutzen `werkzeuge/blender/_rezept.py`: `start(standard)`, `teil(art, parameter, pos, drehung, name)`
+  (Registry-Baustein, Anker in Dateiachsen), `verschieben`, `leeren`, `ende(aus, budgets, datei)`, `ergebnis(aus,
+  budgets)`, `glb_dreiecke(pfad)` (sichtbare Dreiecke ohne `-colonly` und ohne versteckte Zustandsknoten).
+- **Oberfläche:** `WissenAnsicht` hat zwei Bereiche (`bereich_zeigen(0|1)`: 📝 Notizen, 📖 Rezepte).
+  `app/ui/rezepte.RezepteAnsicht`: Art-Auswahl, Suche, Liste, Detail (Chips Ort/Freigabe/Herkunft, Warnung bei fremdem
+  Code, Budgets, Parameter, Tipps, Vorschaubilder), Vorbilder (In 3D öffnen, Bauplan ansehen), `CodeDialog` (nur lesen),
+  Import per Datei oder Drag & Drop (`importieren_datei`), `ExportDialog` + `exportieren_mit` (Warnungen vorher bestätigen).
+- **MCP:** `core/dienste/rezepte_mcp.py` (`rezepte_suchen`, `rezept_holen`, `rezept_anlegen`, `rezept_vorbild`,
+  `bauplan_ablegen`, `bauplan_nachtragen`, `bauplan_lesen`). Tests: `tests/test_wb1.py`.

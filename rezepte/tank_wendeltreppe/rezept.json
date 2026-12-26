@@ -1,0 +1,37 @@
+{
+  "id": "tank_wendeltreppe",
+  "titel": "Tank mit Wendeltreppe und Dachgeländer",
+  "art": "industrie",
+  "schlagwoerter": [
+    "tank",
+    "behälter",
+    "silo",
+    "wendeltreppe",
+    "geländer",
+    "industrie"
+  ],
+  "beschreibung": "Stehender Behälter (Mantel mit Versteifungsbändern, Kragen, Kegeldach) mit Wendeltreppe außen bis auf den Dachrand und umlaufendem Dachgeländer mit Lücke am Treppenaustritt.",
+  "bausteine": [
+    "behaelter",
+    "wendeltreppe",
+    "gelaender"
+  ],
+  "budgets": {
+    "modell.glb": 9000
+  },
+  "parameter": {
+    "radius": "4,0 m",
+    "hoehe": "7,0 m Mantel",
+    "treppe_start_grad": "150° (0° = +X, 90° = vorne)"
+  },
+  "tipps": [
+    "Die Treppenhöhe kommt aus behaelter.info.hoehe_dachrand, der Geländerradius aus radius_dachrand.",
+    "wendeltreppe.info.dach_luecke_grad direkt in gelaender.luecken einsetzen – dann passt der Austritt.",
+    "Läuft die Treppe über 360°, prüft der Baustein die Kopffreiheit (Fehler unter 2,1 m)."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

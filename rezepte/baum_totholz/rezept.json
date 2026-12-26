@@ -1,0 +1,34 @@
+{
+  "id": "baum_totholz",
+  "titel": "Totholz / abgestorbener Baum",
+  "art": "baum",
+  "schlagwoerter": [
+    "baum",
+    "totholz",
+    "tot",
+    "kahl",
+    "rinde",
+    "vegetation"
+  ],
+  "beschreibung": "Abgestorbener, kahler Baum mit Rindentextur, Bruchenden und drei Stufen; Zerstört-Fassung mit gezackter Bruchkante.",
+  "bausteine": [
+    "bausteine_baum"
+  ],
+  "budgets": {
+    "modell.glb": 2000,
+    "modell_lod1.glb": 400,
+    "modell_lod2.glb": 150
+  },
+  "parameter": {
+    "art": "totholz",
+    "ueberschreiben": "hoehe, stamm_radius …"
+  },
+  "tipps": [
+    "Ohne Laub: das Budget geht ganz in Äste – Feinzweige fallen als erstes weg, wenn es knapp wird."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

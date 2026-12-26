@@ -1,0 +1,36 @@
+{
+  "id": "mauer_segment",
+  "titel": "Mauer- bzw. Wallsegment (modular)",
+  "art": "bauwerk",
+  "schlagwoerter": [
+    "mauer",
+    "wall",
+    "wand",
+    "zinnen",
+    "modular",
+    "befestigung"
+  ],
+  "beschreibung": "Gerades Mauerstück entlang X mit geböschtem Fuß, Abdeckung, Zinnen, Mittelstütze, Leuchte, Streifen und Lisenen. Stoßflächen bei ±laenge/2 – Segmente reihen sich nahtlos.",
+  "bausteine": [
+    "mauerfeld"
+  ],
+  "budgets": {
+    "modell.glb": 2500
+  },
+  "parameter": {
+    "laenge": "8,0 m",
+    "hoehe_wand": "4,4 m",
+    "staerke": "1,2 m",
+    "zinnen": "2 (0 = glatt)",
+    "leuchte": "true"
+  },
+  "tipps": [
+    "Für lange Mauern dasselbe Segment im Spiel wiederholen, nicht ein langes Modell bauen.",
+    "Außenseite ist Datei −Z."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

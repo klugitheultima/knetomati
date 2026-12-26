@@ -1,0 +1,41 @@
+{
+  "id": "industrie_buehne",
+  "titel": "Stahlbühne mit Treppe",
+  "art": "industrie",
+  "schlagwoerter": [
+    "bühne",
+    "podest",
+    "treppe",
+    "leiter",
+    "geländer",
+    "stahlbau",
+    "begehbar"
+  ],
+  "beschreibung": "Begehbare Stahlbühne: Gitterrost-Podest mit Geländer an drei Seiten, gerade Treppe vorne, optional Leiter hinten. Alle Maße normgerecht (Stufenhöhe ≤ 0,20 m, Handlauf 1,0/1,1 m), Kollisionsformen auf Wunsch (-colonly, teil(..., kollision=True)).",
+  "bausteine": [
+    "podest",
+    "treppe_gerade",
+    "leiter",
+    "gelaender"
+  ],
+  "budgets": {
+    "modell.glb": 3000
+  },
+  "parameter": {
+    "buehne_breite": "3,0 m (X)",
+    "buehne_tiefe": "2,0 m (Z)",
+    "hoehe": "3,0 m Oberkante Rost",
+    "treppe_breite": "0,8 m",
+    "leiter_hinten": "true"
+  },
+  "tipps": [
+    "Treppe zuerst an den Ursprung bauen, dann über ihre Anker (oben_kante) an die Podestkante schieben – nie Lagen von Hand ausrechnen.",
+    "Geländer offen lassen, wo eine Treppe oder Leiter ankommt (podest.gelaender als Liste der Seiten).",
+    "Kollisionsformen sind in den Vorlagen aus; mit kollision=True kommen sie als <Name>-colonly dazu (Godot: StaticBody3D)."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

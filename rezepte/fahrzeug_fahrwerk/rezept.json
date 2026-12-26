@@ -1,0 +1,44 @@
+{
+  "id": "fahrzeug_fahrwerk",
+  "titel": "Fahrwerk: Räder und Achsen",
+  "art": "fahrzeug",
+  "schlagwoerter": [
+    "rad",
+    "räder",
+    "achse",
+    "fahrwerk",
+    "lenkung",
+    "reifen",
+    "fahrzeug"
+  ],
+  "beschreibung": "Vier Räder mit Nabe, Radmuttern und Radträger an zwei sichtbaren Achsen (Doppel-Querlenker, Federbein), vorne lenkbar. Als Bausatz für einen Rumpf aus KI oder Karosserie-Baukasten: die Räder schweben nicht neben dem Rumpf.",
+  "bausteine": [
+    "rad",
+    "achse",
+    "leuchte",
+    "fuge",
+    "sticker_flaeche"
+  ],
+  "budgets": {
+    "modell.glb": 9000
+  },
+  "parameter": {
+    "rad_durchmesser": "0,9 m (festes Datum der Fahrphysik)",
+    "rad_breite": "0,3 m",
+    "spur": "1,8 m",
+    "radstand": "3,2 m",
+    "profil": "glatt | strasse | stollen",
+    "vorne_lenkbar": "true"
+  },
+  "tipps": [
+    "Fahrzeug-Vertrag: vorne −Z, rechts +X, oben +Y; Räder drehen um ihre lokale X-Achse, Ursprung = Nabe.",
+    "detail=sparsam erlaubt mehr Segmente bei gleichem Budget (runder).",
+    "traeger_d von rad und achse gleich wählen, sonst wandert die Trommel beim Lenken aus dem Rad.",
+    "Freilauf beim Lenken mit dem MCP-Werkzeug freilauf_pruefen kontrollieren."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

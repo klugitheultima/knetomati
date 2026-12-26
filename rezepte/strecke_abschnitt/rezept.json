@@ -1,0 +1,41 @@
+{
+  "id": "strecke_abschnitt",
+  "titel": "Strecken-Abschnitt mit Fahrbahn, Leitplanke und Betonwand",
+  "art": "strecke",
+  "schlagwoerter": [
+    "straße",
+    "rennstrecke",
+    "leitplanke",
+    "betonwand",
+    "reifenstapel",
+    "bordstein",
+    "fahrbahn"
+  ],
+  "beschreibung": "Gerader Abschnitt: Fahrbahnband mit Rand- und Mittellinie, Leitplanke auf der einen, Betonwand (New-Jersey-Profil mit Warnstreifen) auf der anderen Seite, optional Reifenstapel. Alle Teile sind Profilzüge entlang eines gemeinsamen Wegs.",
+  "bausteine": [
+    "fahrbahnband",
+    "leitplanke",
+    "betonwand",
+    "reifenstapel",
+    "bordstein",
+    "profil_zug"
+  ],
+  "budgets": {
+    "modell.glb": 9000
+  },
+  "parameter": {
+    "laenge": "30 m",
+    "fahrbahn_breite": "8 m",
+    "reifen": "true"
+  },
+  "tipps": [
+    "Weg als gerade (start, richtung, laenge), bogen (radius, winkel) oder punkte – für alle Teile denselben Weg nehmen.",
+    "Reifenstapel sind der Dreiecktreiber (≈ 430 je Stapel); für lange Reihen fase=0 oder loch_radius=0.",
+    "kollision_hoehe darf über der Optik liegen, damit hüpfende Fahrzeuge nicht darüberfliegen."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

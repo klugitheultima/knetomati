@@ -1,0 +1,40 @@
+{
+  "id": "bahn_wagen_fahrwerk",
+  "titel": "Wagen-Fahrwerk: Untergestell, Drehgestelle, Radsätze",
+  "art": "bahn",
+  "schlagwoerter": [
+    "waggon",
+    "wagen",
+    "drehgestell",
+    "radsatz",
+    "kupplung",
+    "untergestell",
+    "zug"
+  ],
+  "beschreibung": "Fahrwerk eines Schienenfahrzeugs: Untergestell mit Langträgern, Fischbauch und Mittelpufferkupplungen, zwei Drehgestelle an den Drehzapfen und je zwei Radsätze an den Achsankern. Alle Wagen einer Reihe stehen so gleich auf dem Gleis und kuppeln gleich.",
+  "bausteine": [
+    "untergestell",
+    "drehgestell",
+    "radsatz",
+    "mittelpufferkupplung"
+  ],
+  "budgets": {
+    "modell.glb": 14000
+  },
+  "parameter": {
+    "kasten_laenge": "16 m",
+    "drehzapfen_z": "5,25 m",
+    "achsabstand": "1,8 m",
+    "rad_radius": "0,42 m"
+  },
+  "tipps": [
+    "Radsätze nicht von Hand setzen, sondern an die Anker achse_1 … des Drehgestells.",
+    "Schienenoberkante liegt bei y = 0 – passt zum Gleis-Modul.",
+    "Wagenkasten (KI oder eigener Bau) obendrauf auf boden_oben."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

@@ -33,7 +33,10 @@ Rückfragen) → umsetzen → chat_schreiben(text, projekt, bezug, antwort_auf=[
 Rückfragen an Timo mit chat_schreiben(frage=true). Statuswechsel der Aufträge erscheinen automatisch im Chat.
 Bewertungsrunden: Timo bewertet mehrere Modelle in einem Rutsch und bezieht sich dabei auf andere. Steht in chat_offen bzw.
 chat_warten runde_laeuft=true, nicht mit dem Bauen anfangen, sondern warten, bis „🏁 Runde n abgeschlossen“ kommt. Dann
-runde_lesen(projekt) → Plan zur Runde mit chat_schreiben(antwort_auf=[Abschlussnachricht]) (je Modell + „Querbezüge“) → bauen."""
+runde_lesen(projekt) → Plan zur Runde mit chat_schreiben(antwort_auf=[Abschlussnachricht]) (je Modell + „Querbezüge“) → bauen.
+Rezeptbuch: Vor jedem neuen Modell rezepte_suchen(text, art) → rezept_holen(id, projekt) (Vorlage-Code, Tipps, Vorbilder).
+Beim Ablegen landen die Erzeuger-Skripte als Bauplan in versionen/vN/erzeuger/ (bauplan_ablegen, bauplan_lesen).
+Gelungene, abgenommene Bauweisen: rezept_vorbild bzw. rezept_anlegen (Vorschlag, Timo gibt frei)."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -408,6 +411,12 @@ TOOLS += _ton_mcp.TOOLS
 # --- Ende Ton ----------------------------------------------------------------------------------------------------------
 
 
+# --- Rezeptbuch und Bauplan (WB1): Werkzeuge in core/dienste/rezepte_mcp.py -----------------------------------------------
+from core.dienste import rezepte_mcp as _rezepte_mcp  # noqa: E402
+TOOLS += _rezepte_mcp.TOOLS
+# --- Ende Rezeptbuch ---------------------------------------------------------------------------------------------------
+
+
 def tools() -> list[dict]:
     return [{"name": n, "description": h, "inputSchema": s, "annotations": {"readOnlyHint": ro}}
             for n, h, s, ro in TOOLS]
@@ -576,6 +585,8 @@ def call_tool(name: str, args: dict) -> dict:
             return _grundriss(a)
         if name in _ton_mcp.NAMEN:   # AU1
             return _ton_mcp.aufruf(name, a)
+        if name in _rezepte_mcp.NAMEN:   # WB1
+            return _rezepte_mcp.aufruf(name, a)
         return _fehler(f"Unbekanntes Werkzeug: {name}")
     except KeyError as e:
         return _fehler(f"Pflichtangabe fehlt: {e.args[0]}")

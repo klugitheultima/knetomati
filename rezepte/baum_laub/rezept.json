@@ -1,0 +1,38 @@
+{
+  "id": "baum_laub",
+  "titel": "Laubbaum mit Blattkarten",
+  "art": "baum",
+  "schlagwoerter": [
+    "baum",
+    "laubbaum",
+    "birke",
+    "blätter",
+    "vegetation",
+    "lod",
+    "zerstört"
+  ],
+  "beschreibung": "Laubbaum aus Skelett (Stamm, Äste, Zweige) und gekreuzten Blattkarten mit Blattmaske. Drei Detailstufen, Jungform und Zerstört-Fassung (umgeknickt) als versteckter Knoten.",
+  "bausteine": [
+    "bausteine_baum"
+  ],
+  "budgets": {
+    "modell.glb": 6500,
+    "modell_lod1.glb": 610,
+    "modell_lod2.glb": 104
+  },
+  "parameter": {
+    "art": "birke (Grundart)",
+    "ueberschreiben": "hoehe, breite, tiefe, kronenansatz, kronenform (oval|schirm|kegel|vase), budget …",
+    "name": "Knotenname"
+  },
+  "tipps": [
+    "Die Laubdichte stellt der Baustein selbst ein, bis das Budget erreicht ist.",
+    "Beurteilen in der 3D-Ansicht der App (dunkler Hintergrund) und aus Augenhöhe – nicht nur von außen.",
+    "Eine neue Baumart ist eine Kopie einer Art mit anderen Parametern."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}

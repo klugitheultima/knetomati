@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QScrollArea,
-                               QVBoxLayout, QWidget, QLabel)
+                               QStackedWidget, QVBoxLayout, QWidget, QLabel)
 
 from app import kern, merker
 from app.theme import FARBEN, STATUS, etikett_stil
@@ -223,9 +223,20 @@ class WissenAnsicht(QWidget):
     def __init__(self, fenster, kontext):
         super().__init__()
         self.kontext = kontext
-        l = QVBoxLayout(self)
-        l.setContentsMargins(14, 14, 14, 14)
-        l.addWidget(label("Wissen", "h1"))
+        aussen = QVBoxLayout(self)
+        aussen.setContentsMargins(14, 14, 14, 14)
+        aussen.addWidget(label("Wissen", "h1"))
+        # WB1: zwei Bereiche – Notizen (Projektwissen) und Rezepte (Bauweisen je Modellart)
+        self.b_notizen = knopf("📝 Notizen", klick=lambda: self.bereich_zeigen(0), checkbar=True,
+                               tip=("Notizen", "Budgets und Textnotizen deines Projekts."))
+        self.b_rezepte = knopf("📖 Rezepte", klick=lambda: self.bereich_zeigen(1), checkbar=True,
+                               tip=("Rezepte", "Erprobte Bauweisen je Modellart – mit Vorlage-Skript und Vorbildern."))
+        aussen.addWidget(zeile(self.b_notizen, self.b_rezepte, "|"))
+        self.stapel = QStackedWidget()
+        aussen.addWidget(self.stapel, 1)
+        notizen = QWidget()
+        l = QVBoxLayout(notizen)
+        l.setContentsMargins(0, 6, 0, 0)
         l.addWidget(label("Notizen, Budgets und Erfahrungen deines Projekts – für dich und für deine KI-Assistenten.", "dim", wort=True))
         self.frage = QLineEdit()
         self.frage.setPlaceholderText("Frag etwas: „Welche Polygonzahl für Gebäude?“")
@@ -243,6 +254,11 @@ class WissenAnsicht(QWidget):
         sc.setMaximumWidth(900)
         l.addWidget(sc, 1)
         l.addWidget(label("Deine KI-Assistenten können dieses Wissen auch abfragen (MCP).", "klein", wort=True))
+        self.stapel.addWidget(notizen)
+        from app.ui.rezepte import RezepteAnsicht
+        self.rezepte = RezepteAnsicht(fenster, kontext)
+        self.stapel.addWidget(self.rezepte)
+        self.bereich_zeigen(0)
         kontext.daten_geaendert.connect(self.neu)
         kontext.projekt_geaendert.connect(lambda _: self.neu())
         self.neu()
@@ -293,6 +309,12 @@ class WissenAnsicht(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         faul.nachholen(self, self.neu)
+
+    def bereich_zeigen(self, i: int):
+        """0 = Notizen, 1 = Rezepte."""
+        self.stapel.setCurrentIndex(i)
+        self.b_notizen.setChecked(i == 0)
+        self.b_rezepte.setChecked(i == 1)
 
     def _ordner(self):
         pd = kern.projekt_dir(self.kontext.projekt) if self.kontext.projekt else None

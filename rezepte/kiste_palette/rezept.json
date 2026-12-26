@@ -1,0 +1,42 @@
+{
+  "id": "kiste_palette",
+  "titel": "Kiste, Palette, Gitterbox oder Sackpalette",
+  "art": "kiste",
+  "schlagwoerter": [
+    "kiste",
+    "palette",
+    "gitterbox",
+    "sack",
+    "fracht",
+    "deko",
+    "zerstört",
+    "lod"
+  ],
+  "beschreibung": "Eine Familie aus Ladungsträgern mit gleicher Machart (harte Kanten, Alterung über Vertexfarbe, gleiche Materialplätze). Baut die Nahstufe, eine Fernstufe mit gleicher Außenkontur und bei Kisten eine Zerstört-Fassung.",
+  "bausteine": [
+    "kiste",
+    "palette",
+    "gitterbox",
+    "sackpalette"
+  ],
+  "budgets": {
+    "modell.glb": 1500,
+    "modell_lod1.glb": 250,
+    "modell_zerstoert.glb": 1500
+  },
+  "parameter": {
+    "art": "kiste | palette | gitterbox | sackpalette",
+    "parameter": "Bausteinparameter, z. B. {breite, tiefe, hoehe, abnutzung, seed, griffe}",
+    "zerstoert": "true (nur kiste)"
+  },
+  "tipps": [
+    "Standardwerte: Kiste 512 Dreiecke (fern 66), Palette 382 (fern 114), Gitterbox 1 192 (fern 164), Sackpalette ≈ 1 040.",
+    "Verschiedene seed-Werte geben Varianten derselben Kiste.",
+    "Im Projekt kommt die Zerstört-Fassung meist als versteckter Geschwisterknoten <name>_zerstoert ins Modell; die Vorlage schreibt sie der Einfachheit halber als eigene Datei."
+  ],
+  "version": 1,
+  "autor": "Knet-O-MatI",
+  "herkunft": "mitgeliefert (abgeleitet aus der Bauteil-Bibliothek)",
+  "lizenz": "wie das Programm",
+  "aufruf": "blender -b --factory-startup --python vorlage.py -- <ausgabeordner> [parameter.json]"
+}
