@@ -216,7 +216,6 @@ class EinstellungenAnsicht(QWidget):
         if hasattr(self.fenster, "zoom_geaendert"):
             self.fenster.zoom_geaendert()
         else:
-            zoom.live_anwenden()
             self.zoom_anzeigen()
 
     def zoom_anzeigen(self):

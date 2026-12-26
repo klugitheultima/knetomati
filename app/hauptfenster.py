@@ -564,9 +564,11 @@ class Hauptfenster(QMainWindow):
         self.zoom_geaendert()
 
     def zoom_geaendert(self):
-        """Nach jeder Änderung der Einstellung: Schrift sofort anpassen, Einstellungsseite nachziehen, Bescheid sagen."""
+        """Nach jeder Änderung der Einstellung: Einstellungsseite nachziehen, Bescheid sagen, Neustart anbieten.
+
+        Kein Sofort-Restyling mehr (26.12.): ``app.setStyleSheet`` über die ganze Oberfläche ließ das Programm minutenlang
+        hängen (jeder Tastendruck ein kompletter Neuaufbau aller Stile). Der Zoom wirkt nach dem Neustart."""
         from app import zoom
-        zoom.live_anwenden()
         seite = self.seiten.get("einstellungen") if hasattr(self, "seiten") else None
         if seite is not None and hasattr(seite, "zoom_anzeigen"):
             seite.zoom_anzeigen()
@@ -574,8 +576,8 @@ class Hauptfenster(QMainWindow):
         if zoom.gewuenscht() == zoom.angewandt():
             self._meldung(f"Schriftgröße / Zoom: {zoom.gewuenscht()} %{auto}", "info")
         else:
-            self._meldung(f"Schriftgröße / Zoom: {zoom.gewuenscht()} %{auto} – Schrift sofort, Abstände und Symbole nach "
-                          "einem Neustart", "info", knopf=("↻ Neu starten", self.neu_starten))
+            self._meldung(f"Schriftgröße / Zoom: {zoom.gewuenscht()} %{auto} – wirkt nach einem Neustart", "info",
+                          knopf=("↻ Neu starten", self.neu_starten))
 
     def neu_starten(self):
         """Programm beenden und gleich wieder starten (main.py übernimmt den Start). Fragt wie beim Schließen,

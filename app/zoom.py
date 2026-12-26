@@ -2,11 +2,9 @@
 
 Eine zentrale Größe statt hunderter einzelner px-Werte: Qt vergrößert über ``QT_SCALE_FACTOR`` alles gleichmäßig –
 Schriften, Abstände, feste Breiten, Symbole und Bilder. Diese Umgebungsvariable wirkt nur, wenn sie *vor* dem Anlegen der
-QApplication gesetzt ist (``vor_qapplication()`` in main.py). Eine Änderung im laufenden Programm wirkt deshalb in zwei
-Stufen:
-
-* sofort: die Schriftgrößen des globalen Stylesheets (``live_anwenden``) – eine Vorschau,
-* vollständig (Abstände, Symbole, Bilder): nach einem Neustart (Knopf „Jetzt neu starten“, ``neustart_gewuenscht``).
+QApplication gesetzt ist (``vor_qapplication()`` in main.py). Eine Änderung im laufenden Programm wirkt deshalb erst nach
+einem Neustart (Knopf „Jetzt neu starten“, ``neustart_gewuenscht``). Die frühere Sofort-Vorschau über
+``app.setStyleSheet`` (``live_anwenden``) wird nicht mehr automatisch aufgerufen: Sie ließ das Programm hängen.
 
 Gespeichert wird in ``<werkstatt>/oberflaeche.json`` (Schlüssel ``zoom``: Prozentzahl oder ``"auto"``). „Automatisch“
 richtet sich nach dem Bildschirm (``auto_prozent``); die letzte Messung liegt unter ``zoom_bildschirm``.
@@ -206,5 +204,4 @@ def text_status() -> str:
     g, a = gewuenscht(), angewandt()
     if g == a:
         return f"Aktiv: {a} %."
-    return (f"Neu: {g} % (gerade aktiv: {a} %). Die Schrift ist schon angepasst – Abstände, Symbole und Bilder "
-            "folgen nach einem Neustart.")
+    return f"Neu: {g} % (gerade aktiv: {a} %). Wirkt nach einem Neustart."
