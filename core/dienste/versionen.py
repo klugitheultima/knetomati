@@ -199,22 +199,55 @@ def _auftrag(projekt_id, auftrag):
     return auftrag
 
 
-def _punkt_materialplaetze(auftrag: dict | None, man: dict) -> dict | None:
+def glb_plaetze(glb_pfad) -> dict[str, dict]:
+    """Materialplätze, die das Modell selbst ausweist: ``materials[].extras.knetomati.platz``.
+    Rückgabe {norm(platz): {"platz", "materialien": [Namen], "textur": bool}} (leer ohne GLB oder ohne Angaben)."""
+    from core.dienste import glb_geometrie as gg
+    from core.dienste import materialien
+    try:
+        j, _ = gg._chunks(Path(glb_pfad))
+    except Exception:  # noqa: BLE001 – fehlendes/kaputtes GLB meldet ein anderer Punkt
+        return {}
+    out: dict[str, dict] = {}
+    for m in j.get("materials") or []:
+        kn = ((m.get("extras") or {}).get("knetomati") or {})
+        platz = kn.get("platz") if isinstance(kn, dict) else None
+        if not isinstance(platz, str) or not platz.strip():
+            continue
+        pbr = m.get("pbrMetallicRoughness") or {}
+        e = out.setdefault(materialien.norm(platz), {"platz": platz.strip(), "materialien": [], "textur": False})
+        e["materialien"].append(m.get("name") or "")
+        e["textur"] = e["textur"] or "baseColorTexture" in pbr
+    return out
+
+
+def _punkt_materialplaetze(auftrag: dict | None, man: dict, vd: Path | None = None) -> dict | None:
     """Prüfpunkt „Materialplätze“: angeforderte Plätze gegen `materialzuordnung.nicht_gefunden` und Warnungen.
-    Leere Team-/Fraktionsplätze (umfärbbar) sind in Ordnung, sie bekommen nur einen Hinweis."""
+    Leere Team-/Fraktionsplätze (umfärbbar) sind in Ordnung, sie bekommen nur einen Hinweis.
+    Plätze, die das Modell selbst über ``extras.knetomati.platz`` am Material ausweist, gelten als zugeordnet
+    (Hinweis, wenn ein solches Material keine Farbtextur hat)."""
     from core.dienste import materialien
     mz = man.get("materialzuordnung") or {}
-    verlangt = materialien.plaetze_aus_auftrag(auftrag or {}) or list(mz.get("plaetze") or [])
+    im_glb = glb_plaetze(vd / "modell.glb") if vd is not None and (vd / "modell.glb").is_file() else {}
+    verlangt = materialien.plaetze_aus_auftrag(auftrag or {}) or list(mz.get("plaetze") or []) \
+        or [e["platz"] for e in im_glb.values()]
     if not verlangt:
         return None   # nichts verlangt: Punkt entfällt
+    n = materialien.norm
+    ohne_tex = [im_glb[n(p)]["platz"] for p in verlangt if n(p) in im_glb and not im_glb[n(p)]["textur"]]
+    tex_hinweis = ["ohne Farbtextur: " + ", ".join(ohne_tex)] if ohne_tex else []
+    if im_glb and not mz:
+        fehlt_glb = [p for p in verlangt if n(p) not in im_glb]
+        teile = [f"alle {len(verlangt)} Plätze im Modell ausgewiesen (extras.knetomati.platz)" if not fehlt_glb
+                 else "nicht gefunden: " + ", ".join(fehlt_glb)]
+        return {"punkt": "Materialplätze", "ok": not fehlt_glb, "text": "; ".join(teile + tex_hinweis)}
     if not mz:
         return {"punkt": "Materialplätze", "ok": False,
                 "text": "verlangt: " + ", ".join(verlangt) + " – noch keinem Material zugeordnet"}
     if mz.get("fehler"):
         return {"punkt": "Materialplätze", "ok": False, "text": " ".join(mz.get("warnungen") or ["Zuordnung fehlgeschlagen"])}
-    n = materialien.norm
-    vorhanden = {n(p) for p in mz.get("plaetze") or []}
-    leer = {n(p) for p in mz.get("nicht_gefunden") or []}
+    vorhanden = {n(p) for p in mz.get("plaetze") or []} | set(im_glb)
+    leer = {n(p) for p in mz.get("nicht_gefunden") or []} - set(im_glb)
     umf = {n(p) for p in (mz.get("umfaerbbar") or {})}
     fehlt = [p for p in verlangt if n(p) not in vorhanden or (n(p) in leer and n(p) not in umf)]
     nur_hinweis = [p for p in verlangt if n(p) in leer and n(p) in umf and n(p) in vorhanden]
@@ -227,6 +260,7 @@ def _punkt_materialplaetze(auftrag: dict | None, man: dict) -> dict | None:
         teile.append("leer, aber umfärbbar: " + ", ".join(nur_hinweis))
     if mz.get("warnungen"):
         teile.append(f"{len(mz['warnungen'])} Warnung(en): " + " | ".join(mz["warnungen"][:3]))
+    teile += tex_hinweis
     return {"punkt": "Materialplätze", "ok": not fehlt, "text": "; ".join(teile)}
 
 
@@ -306,7 +340,7 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
                     "text": "Breite, Höhe und Tiefe wurden einzeln skaliert (höchstens 10 % Abweichung vom "
                             "gleichmäßigen Faktor)" + (f": {' / '.join(f'{v:.3f}' for v in f)}" if f else "")})
 
-    punkt_mat = _punkt_materialplaetze(auftrag, man)
+    punkt_mat = _punkt_materialplaetze(auftrag, man, vd)
     if punkt_mat:
         out.append(punkt_mat)
 
