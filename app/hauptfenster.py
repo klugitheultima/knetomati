@@ -49,6 +49,7 @@ WELTEN = {"3d": [k for k, _s, _t in ANSICHTEN], "ton": [k for k, _s, _t in TON_A
 WELT_START = {"3d": "auftraege", "ton": "ton_uebersicht"}
 SEITEN_TEXT.update(TON_SEITEN_TEXT)
 
+NAV_MIN_HOEHE = 58        # LA1: so niedrig dürfen die Knöpfe der Navigation werden
 MIN_BREITE = 1184          # Navigation 84 + Seiteninhalt mind. 1064 + Ränder; Projektbaum klappt darunter von selbst zu
 BAUM_AB = 1500
 
@@ -82,7 +83,10 @@ class NavKnopf(QToolButton):
         self.spaeter = spaeter
         self.setCheckable(True)
         self.setAutoExclusive(True)
-        self.setFixedSize(80, 72)
+        self.setFixedWidth(80)                 # LA1: Höhe 72, bei niedrigem Fenster bis 58 (sonst zwang die Leiste ~700 px auf)
+        self.setMinimumHeight(NAV_MIN_HOEHE)
+        self.setMaximumHeight(72)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         self.setObjectName("nav_" + schluessel)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
@@ -90,11 +94,15 @@ class NavKnopf(QToolButton):
     def sizeHint(self):
         return QSize(80, 72)
 
+    def minimumSizeHint(self):
+        return QSize(80, NAV_MIN_HOEHE)
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         an = self.isChecked()
         hover = self.underMouse() and not an
+        eng = max(0, min(6, (72 - self.height()) // 2))          # LA1: niedriger Knopf – Symbol und Text rücken hoch
         if hover:
             pill = organisch(QRectF(self.rect()).adjusted(6, 2, -6, -2), 20, 8, 20, 8)
             p.fillPath(pill, alpha(CYAN, 0.10))
@@ -106,15 +114,15 @@ class NavKnopf(QToolButton):
             fs = QFont(self.font())
             fs.setPixelSize(22)
             p.setFont(fs)
-            p.drawText(QRectF(0, 8, self.width(), 30), Qt.AlignCenter, self.symbol)
+            p.drawText(QRectF(0, 8 - eng, self.width(), 30), Qt.AlignCenter, self.symbol)
         else:
-            male_icon(p, self.schluessel, QPointF(self.width() / 2, 23), 22, farbe, leuchten=False)
+            male_icon(p, self.schluessel, QPointF(self.width() / 2, 23 - eng), 22, farbe, leuchten=False)
         f = QFont(self.font())
         f.setPixelSize(GROESSE["mini"])
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor(FARBEN["auf_akzent"]) if an else (QColor("#ffffff") if hover else QColor(FARBEN["dim"])))
-        p.drawText(0, 39, self.width(), 32, Qt.AlignHCenter | Qt.AlignTop, self.titel)
+        p.drawText(0, 39 - eng, self.width(), 32, Qt.AlignHCenter | Qt.AlignTop, self.titel)
         if self.zahl:
             p.setOpacity(1)
             p.setPen(QPen(QColor(FARBEN["bg"]), 2))
@@ -408,6 +416,9 @@ class Hauptfenster(QMainWindow):
         self.combo.setPlaceholderText("Noch kein Projekt")
         self.combo.setMinimumWidth(190)
         self.combo.activated.connect(self._combo_gewaehlt)
+        # LA1: ändert sich der Inhalt der Kopfleiste (Projektname), die Stufe neu wählen – sonst ragte sie bei 1184 px hinaus
+        self.combo.currentTextChanged.connect(lambda _t: QTimer.singleShot(0, self._kopf_anpassen))
+        self.combo.model().rowsInserted.connect(lambda *_: QTimer.singleShot(0, self._kopf_anpassen))
         self.b_baum = knopf("☰", checkbar=True, klick=self._baum_knopf,
                             tip=("Projektbaum", "Blendet die Liste aller Projekte und Modelle links ein oder aus.", "Strg+B"))
         self.b_baum.setObjectName("baum_toggle")
@@ -661,6 +672,12 @@ class Hauptfenster(QMainWindow):
         kurz = stufe >= 3                                          # AU1: Welt-Umschalter kürzer
         self.welt_schalter.knoepfe[0].setText("🧊 3D" if kurz else "🧊 3D kneten")
         self.welt_schalter.knoepfe[1].setText("🔊 Ton" if kurz else "🔊 Ton kneten")
+        # LA1: die Teile mit eigenem Layout (Pillen, Welt-Schalter) sofort neu messen – sonst galt beim Wählen der Stufe noch
+        # die alte (kurze) Breite der GPU-Pille, und die Kopfleiste ragte bei 1536 px (1920 bei 125 %) über sich hinaus
+        for w in (self.pille_gpu, self.pille_mcp, self.welt_schalter):
+            if w.layout() is not None:
+                w.layout().invalidate()
+                w.layout().activate()
         self._kopf.layout().invalidate()
         self._kopf.layout().activate()
 

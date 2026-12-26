@@ -29,7 +29,7 @@ def test_eigene_kachel_mit_zaehler_oeffnet_schublade(fenster, ws):
     assert not k.isHidden() and "3 zu prüfen" in k.info_text() and f"aus v{n}" in k.info_text()
     assert "zu prüfen" not in s.kacheln["wuensche"].info.text()           # nicht mehr in „Deine Wünsche“ gequetscht
     # die Kachel steht in der rechten Spalte direkt unter „Deine Wünsche“
-    rl = s.spalte.layout()
+    rl = s.spalte_innen.layout()                                             # LA1: die Spalte rollt (Scrollbereich)
     idx = [rl.indexOf(w) for w in (s.kacheln["wuensche"], k, s.kacheln["anpassen"])]
     assert idx == sorted(idx) and idx[1] == idx[0] + 1
     k.kachel.click()

@@ -17,7 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, QSize, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
+                               QListWidgetItem, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from app import kern, kneten, protokoll
 from app.ansicht3d import Ansicht3D
@@ -28,13 +28,18 @@ from app.ui.dialoge import _Dialog
 from app.ui.diktat_knopf import wache
 from app.ui.material_panel import MaterialAbschnitt
 from app.ui.hovercard import karte
-from app.ui.listenwahl import ListenWahl, viele as viele_eintraege
+from app.ui.listenwahl import ListenWahl, schoen, viele as viele_eintraege
 from app.theme import FARBEN, GROESSE
 from app.ui.versionsvergleich import kennzahlen, kennzahlen_zeilen, unterschiede, vergleichstext
 from app.ui.panel_stil import (BildFeld, Abschnitt, AktionsKnopf, FaltAbschnitt, GrosserKnopf, HauptKachel, Schublade, ampel_zeile,
                                banner, leeren, trennlinie)
 
 REDUZIER_MIN, REDUZIER_MAX = 2_000, 100_000
+SPALTE_BREITE = 296          # rechte Kachelspalte
+VERSIONEN_HOEHE = 124       # Versionsleiste: Kachel 72 + Beschriftung + Rollbalken (LA1: 136 → 124)
+SPALTE_MIN = 272             # so schmal darf sie bei wenig Platz werden (die Kacheln brauchen ~266 px)
+SCHUBLADE_MAX = 520          # so breit wird die Schublade höchstens (36 % der Seite)
+ABSTAND = 10                 # Abstand zwischen Bühne, Schublade und Kachelspalte (hl.setSpacing)
 
 
 def _meter(v) -> str:
@@ -124,7 +129,7 @@ class _Eingabeansicht(QWidget):
         l = QVBoxLayout(self)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(0)
-        self.feld = BildFeld("EINGABE", platzhalter="kein Eingabebild", min_groesse=(300, 260))
+        self.feld = BildFeld("EINGABE", platzhalter="kein Eingabebild", min_groesse=(300, 160))
         l.addWidget(self.feld, 1)
         self.b_zurueck = knopf("✕ Zurück zum Modell", "primaer", lambda: self.zurueck.emit(),
                                ("Zurück zum Modell", "Schließt das Bild und zeigt wieder die zuletzt gewählte Version in 3D."))
@@ -143,6 +148,27 @@ class _Eingabeansicht(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._platz()
+
+
+class _RollInnen(QWidget):
+    """Inhalt eines Scrollbereichs, der nur unterhalb seiner MINDESThöhe rollt. Mit umbrechenden Texten fragt QScrollArea
+    sonst ``heightForWidth`` – das ist die Wunschhöhe aller Teile (3D-Ansicht, Versionsleiste …), und die Seite rollte schon
+    bei 1080p, obwohl alles hineinpasst."""
+
+    def __init__(self):
+        super().__init__()
+        self.umbrechend: list[QWidget] = []     # Teile, die bei schmaler Breite in mehr Zeilen umbrechen (Fluss-Leisten, Texte)
+
+    def heightForWidth(self, w: int) -> int:
+        """Mindesthöhe – plus das, was umbrechende Leisten bei ihrer jetzigen Breite mehr brauchen (sonst würden Bühne und
+        Clip-Leiste unter ihre Mindesthöhe gedrückt und überlappten)."""
+        extra = 0
+        for eintrag in self.umbrechend:
+            t, nachbar = eintrag if isinstance(eintrag, tuple) else (eintrag, None)
+            if t.isVisibleTo(self) and t.hasHeightForWidth() and t.width() > 0:
+                zeile = max(t.minimumSizeHint().height(), nachbar.minimumSizeHint().height() if nachbar is not None else 0)
+                extra += max(0, t.heightForWidth(t.width()) - zeile)     # steht ein höherer Knopf daneben, zählt nur der Rest
+        return self.minimumSizeHint().height() + extra
 
 
 class _KopfTitel(QLabel):
@@ -198,9 +224,33 @@ class Ansicht3DSeite(QWidget):
         self._vgl_version: int | None = None     # Vergleichsmodus: Version auf der rechten Seite (None = aus)
         self._vgl_fuer: tuple | None = None      # (Projekt, Bereich, Modell), für das der Vergleich gilt
         self._pruef_hinweise = 0
-        raster = QVBoxLayout(self)
+        # LA1: der ganze Inhalt liegt in einem senkrechten Scrollbereich. So bestimmt die Seite nie die Mindesthöhe des
+        # Fensters (viele Clips/Zustände, Prüfliste, Runden- und Warteleiste zusammen brauchten bis zu ~1250 px):
+        # ist das Fenster niedriger als der Inhalt, rollt die Seite, statt das Fenster aufzuzwingen.
+        aussen = QVBoxLayout(self)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        aussen.setSpacing(0)
+        self.rollbereich = QScrollArea()
+        self.rollbereich.setObjectName("ansicht3d_rollbereich")
+        self.rollbereich.setWidgetResizable(True)
+        self.rollbereich.setFrameShape(QFrame.NoFrame)
+        self.rollbereich.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)   # nur Notnagel (Projektbaum + Schublade)
+        self.rollbereich.setStyleSheet("QScrollArea#ansicht3d_rollbereich { background: transparent; }")
+        self.rollbereich.viewport().setAutoFillBackground(False)
+        innen = _RollInnen()
+        innen.setObjectName("ansicht3d_innen")
+        innen.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.rollbereich.setWidget(innen)
+        aussen.addWidget(self.rollbereich)
+        self._innen = innen
+        self._platz_timer = QTimer(self)                   # Inhalt geändert (Zustandsnamen, Leisten): Aufteilung neu prüfen
+        self._platz_timer.setSingleShot(True)
+        self._platz_timer.setInterval(0)
+        self._platz_timer.timeout.connect(self._platz_ordnen)
+        innen.installEventFilter(self)
+        raster = QVBoxLayout(innen)
         raster.setContentsMargins(0, 0, 0, 0)
-        raster.setSpacing(6)
+        raster.setSpacing(4)                              # LA1: 6 → 4, damit 1080p bei 125 % ohne Rollen passt
 
         # --- Kopf: welches Modell ist das? Groß und klar (Projekt › Bereich › Modell · Version, dazu der Auftragstitel)
         kopf = QWidget()
@@ -243,12 +293,12 @@ class Ansicht3DSeite(QWidget):
         raster.addWidget(self.rundenleiste)
         hl = QHBoxLayout()
         hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(10)
+        hl.setSpacing(ABSTAND)
         raster.addLayout(hl, 1)
 
         # --- links: Bühne
         links = QVBoxLayout()
-        links.setSpacing(8)
+        links.setSpacing(6)
         leiste = rahmen("leiste", "fluss", 4, (8, 6, 8, 6))
         self.modi = QButtonGroup(self)
         self.modi.setExclusive(True)
@@ -359,7 +409,7 @@ class Ansicht3DSeite(QWidget):
         links.addWidget(self.vgl_leiste)
 
         self.ansicht = Ansicht3D()
-        self.ansicht.setMinimumSize(320, 200)                      # UI13: 200 statt 240 – Platz für die Clip-Leiste darunter
+        self.ansicht.setMinimumSize(320, 160)                      # UI13/LA1: 160 statt 240 – Platz für Clip-Leiste, 1080p bei 125 %
         self.ansicht.markiert.connect(self._markiert)
         self.ansicht.markierung_gewaehlt.connect(self._marke_fokus)
         self.ansicht.webgl_status.connect(self._webgl)
@@ -422,6 +472,8 @@ class Ansicht3DSeite(QWidget):
         self.clipleiste.beendet.connect(self._clip_beendet)
         self.clipleiste.zweizeilig.connect(lambda _z: self._hilfe_sichtbar())
         self.clipleiste.pose_geaendert.connect(lambda: self._marken_senden())    # CL1: Marker dieser Clip-Stelle voll zeigen
+        self.clipleiste.pose_geaendert.connect(self._zustand_sicht_pruefen)     # LA1: Zustandsknopf zeigt die Clip-Pose
+        self.clipleiste.angehalten.connect(self._zustand_sicht_pruefen)
         cl = QHBoxLayout()
         cl.setContentsMargins(8, 2, 8, 0)
         cl.addWidget(self.clipleiste)
@@ -451,7 +503,8 @@ class Ansicht3DSeite(QWidget):
         self.versionen.setWrapping(False)
         self.versionen.setGridSize(QSize(100, 108))
         self.versionen.setIconSize(QSize(72, 72))
-        self.versionen.setMinimumHeight(136)                      # Platz für Kachel + Beschriftung + evtl. Rollbalken
+        self.versionen.setMinimumHeight(VERSIONEN_HOEHE)          # Platz für Kachel + Beschriftung + evtl. Rollbalken
+        self.versionen.setMaximumHeight(VERSIONEN_HOEHE + 12)     # LA1: der übrige Platz gehört der 3D-Bühne (vorher ~200 px leer)
         self.versionen.viewport().installEventFilter(self)
         self.versionen.setMouseTracking(True)
         self.versionen.setObjectName("versionen")
@@ -468,6 +521,9 @@ class Ansicht3DSeite(QWidget):
         unten_reihe.addWidget(self.kennzahlen, 3)
         links.addLayout(unten_reihe)
         hl.addLayout(links, 1)
+        self._links = links
+        self._innen.umbrechend = [self.warteleiste, self.rundenleiste, self.werkzeugleiste, self.vgl_leiste, self.vergleich,
+                                  (self.info, self.b_rechts), self.ego_hinweis]
 
         # --- Mitte: Schublade (öffnet sich per Kachel, die 3D-Ansicht bleibt daneben sichtbar)
         self.schublade = Schublade()
@@ -497,10 +553,9 @@ class Ansicht3DSeite(QWidget):
         self._ps_timer.timeout.connect(self._pruefstand_stand_pruefen)
 
         # --- rechts: vier große Kacheln; „Entscheiden“ hat die großen Knöpfe direkt dabei
-        spalte = QWidget()
-        spalte.setObjectName("kachelspalte")
-        spalte.setFixedWidth(296)
-        rl = QVBoxLayout(spalte)
+        spalte_innen = QWidget()
+        spalte_innen.setObjectName("kachelspalte")
+        rl = QVBoxLayout(spalte_innen)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(10)
         self.kacheln: dict[str, HauptKachel] = {}
@@ -525,8 +580,21 @@ class Ansicht3DSeite(QWidget):
         s4.add(self.status_hinweis)
         u = s4.inhalt
         rl.addWidget(self.entscheid_karte)
+        # LA1: die Kacheln rollen bei niedrigem Fenster (vorher bestimmten sie mit ~560 px die Mindesthöhe der Seite)
+        spalte = QScrollArea()
+        spalte.setObjectName("kachelspalte_rollbereich")
+        spalte.setWidgetResizable(True)
+        spalte.setFrameShape(QFrame.NoFrame)
+        spalte.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        spalte.setStyleSheet("QScrollArea#kachelspalte_rollbereich { background: transparent; }")
+        spalte.viewport().setAutoFillBackground(False)
+        spalte_innen.setAttribute(Qt.WA_TranslucentBackground, True)
+        spalte.setWidget(spalte_innen)
+        spalte.setFixedWidth(SPALTE_BREITE)
+        spalte.setMinimumHeight(120)
         hl.addWidget(spalte)
         self.spalte = spalte
+        self.spalte_innen = spalte_innen
 
         # Seite 1: Modell & Prüfung
         m1 = sm["modell"]
@@ -751,6 +819,8 @@ class Ansicht3DSeite(QWidget):
         offen = self.schublade.ist_offen()
         self._hilfe_sichtbar()
         self.vergleich.setVisible(not offen and self._vgl_version is None)
+        if not offen:
+            self._platz_ordnen()
 
     def _hilfe_sichtbar(self):
         """Hilfezeile unter der Bühne nur, wenn Platz ist: nicht bei offener Schublade, nicht im Begehen (Hinweis oben)
@@ -868,6 +938,7 @@ class Ansicht3DSeite(QWidget):
             self.b_bewegung.setChecked(False)
         if hasattr(self, "spalte"):
             self.spalte.show()
+            QTimer.singleShot(0, self._platz_ordnen)   # LA1: bei schmalem Fenster bleibt die Spalte ggf. weiter zu
         if hasattr(self, "zustand_leiste"):
             self._zustaende_sperren(False)
 
@@ -879,12 +950,102 @@ class Ansicht3DSeite(QWidget):
             self.schublade_oeffnen(schluessel)
 
     def _schublade_breite(self):
-        """Breit genug zum Arbeiten, aber die 3D-Ansicht bleibt daneben gut sichtbar."""
-        self.schublade.setFixedWidth(max(360, min(520, int(self.width() * 0.36))))
+        """Breit genug zum Arbeiten, aber die 3D-Ansicht bleibt daneben gut sichtbar (LA1: siehe ``_platz_ordnen``)."""
+        self._platz_ordnen()
+
+    def _buehne_min(self) -> int:
+        """Mindestbreite der linken Spalte (Werkzeugleiste, Bühne mit Clip-Leiste, Versionen)."""
+        return max(320, self._links.minimumSize().width()) if hasattr(self, "_links") else 320
+
+    def _schublade_min(self) -> int:
+        """Mindestbreite der offenen Schublade: Kopf (Nummer, Titel, „✕ Schließen“) und Inhalt der gezeigten Seite samt
+        Rollbalken (z. B. die Knopfzeile „Erledigt · Ändern · Löschen“ unter jedem Wunsch). Bei 1184 px bekam sie vorher
+        fest 360 px, brauchte aber ~380 – Kopf und Knöpfe ragten unter Kacheln und Chat."""
+        kopf = self.schublade.minimumSizeHint().width()
+        sc = self.schublade.scroll()
+        inhalt = 0
+        if sc is not None and sc.widget() is not None:
+            fl = self.schublade.flaeche.layout().contentsMargins()
+            inhalt = (sc.widget().minimumSizeHint().width() + sc.verticalScrollBar().sizeHint().width()
+                      + fl.left() + fl.right() + 2 * sc.frameWidth())
+        return max(360, kopf, inhalt)
+
+    def platz_plan(self, breite: int | None = None) -> dict:
+        """LA1: Wie wird die Breite der Seite aufgeteilt? Rückgabe {schublade, spalte, spalte_breite, chat_einklappen}.
+
+        Reihenfolge, wenn es eng wird: erst die Kachelspalte etwas schmaler (296 → 272), dann – nur bei offener Schublade –
+        die Kachelspalte ausblenden (wie beim Prüfstand; „✕ Schließen“ bringt sie zurück), zuletzt die Chat-Leiste
+        vorübergehend einklappen. So überlappt nie etwas; bei 1184 px mit offener Chat-Leiste bekam die Schublade vorher
+        360 statt ~380 px und schob sich unter Kacheln und Chat."""
+        if breite is None:
+            vsb = self.rollbereich.verticalScrollBar()
+            b = self.width() - (vsb.sizeHint().width() if vsb.isVisible() else 0)
+        else:
+            b = int(breite)
+        bm, sm = self._buehne_min(), self._schublade_min()
+        pruefstand = self.pruefstand_offen()
+
+        def spalte_fuer(rest: int) -> int:
+            return max(SPALTE_MIN, min(SPALTE_BREITE, rest))
+        if not self.schublade.ist_offen():
+            return {"schublade": 0, "spalte": not pruefstand, "spalte_breite": spalte_fuer(b - bm - ABSTAND),
+                    "chat_einklappen": False}
+        wunsch = min(SCHUBLADE_MAX, int(b * 0.36))
+        if not pruefstand:
+            frei = b - bm - SPALTE_MIN - 2 * ABSTAND
+            if frei >= sm:
+                sw = max(sm, min(wunsch, frei))
+                return {"schublade": sw, "spalte": True, "spalte_breite": spalte_fuer(b - bm - sw - 2 * ABSTAND),
+                        "chat_einklappen": False}
+        frei = b - bm - ABSTAND
+        if frei >= sm:
+            return {"schublade": max(sm, min(max(wunsch, 360), frei)), "spalte": False, "spalte_breite": SPALTE_BREITE,
+                    "chat_einklappen": False}
+        return {"schublade": sm, "spalte": False, "spalte_breite": SPALTE_BREITE, "chat_einklappen": True}
+
+    def _chat_leiste(self):
+        cl = getattr(self.fenster, "chat_leiste", None)
+        return cl if cl is not None and hasattr(cl, "ist_offen") and hasattr(cl, "oeffnen") else None
+
+    def _platz_ordnen(self):
+        """Schubladenbreite, Kachelspalte und (zur Not) Chat-Leiste so setzen, dass nichts überlappt."""
+        if not hasattr(self, "spalte"):
+            return
+        plan = self.platz_plan()
+        if plan["schublade"] and self.schublade.width() != plan["schublade"]:
+            self.schublade.setFixedWidth(plan["schublade"])
+        if self.spalte.width() != plan["spalte_breite"]:
+            self.spalte.setFixedWidth(plan["spalte_breite"])
+        self.spalte.setVisible(plan["spalte"])
+        cl = self._chat_leiste()
+        if cl is None:
+            return
+        if plan["chat_einklappen"] and cl.isVisible() and cl.ist_offen() and self.isVisible():
+            if getattr(self, "_chat_eingeklappt", False):
+                # Die Chat-Leiste wurde trotz offener Schublade wieder aufgeklappt: Chat hat Vorrang, die Schublade geht zu
+                self._chat_eingeklappt = False
+                QTimer.singleShot(0, self.schublade.schliessen)
+            else:
+                self._chat_eingeklappt = True
+                cl.oeffnen(False, merken=False)
+        elif getattr(self, "_chat_eingeklappt", False) and not self.schublade.ist_offen():
+            self._chat_wieder_auf()
+
+    def _chat_wieder_auf(self):
+        """Die vorübergehend eingeklappte Chat-Leiste wieder aufklappen (Schublade zu, Seite verlassen)."""
+        self._chat_eingeklappt = False
+        cl = self._chat_leiste()
+        if cl is not None and not cl.ist_offen():
+            cl.oeffnen(True, merken=False)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._schublade_breite()
+        self._platz_ordnen()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        if getattr(self, "_chat_eingeklappt", False):
+            self._chat_wieder_auf()
 
     def _kacheln_markieren(self):
         for k_, kach in self.kacheln.items():
@@ -1023,6 +1184,10 @@ class Ansicht3DSeite(QWidget):
         self.versionen.blockSignals(False)
 
     def eventFilter(self, obj, ev):
+        if obj is getattr(self, "_innen", None):
+            if ev.type() == QEvent.LayoutRequest:
+                self._platz_timer.start()
+            return False
         """Handcursor nur über Einträgen, die auch etwas tun. Strg+Enter im Feld „Allgemeiner Wunsch“ fügt ihn hinzu."""
         if obj is getattr(self, "anmerkung", None) and ev.type() == QEvent.KeyPress \
                 and ev.key() in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ControlModifier:
@@ -1239,7 +1404,7 @@ class Ansicht3DSeite(QWidget):
         self.vergleich.setVisible(not an and not self.schublade.ist_offen())
         self.versionen.setIconSize(QSize(48, 48) if an else QSize(72, 72))
         self.versionen.setGridSize(QSize(92, 84) if an else QSize(100, 108))
-        self.versionen.setMinimumHeight(112 if an else 136)
+        self.versionen.setMinimumHeight(112 if an else VERSIONEN_HOEHE)
         self.versionen.setMinimumWidth(200 if an else 0)
 
     def vergleich_aktiv(self) -> tuple[int, int] | None:
@@ -2211,6 +2376,56 @@ class Ansicht3DSeite(QWidget):
         self.z_platz.addWidget(self.zustand_segment)
         self._abspielen_knopf_pruefen()
         self.zustand_leiste.show()
+        self._zustand_sicht_pruefen()
+
+    def sicht_text(self) -> str | None:
+        """LA1: Was die Bühne gerade zeigt, wenn es KEIN Zustand ist: „Clip: Gehen, Pose 0,8 s“ (Clip angehalten bzw.
+        mit dem Regler gezogen), „Clip: Gehen läuft“ oder bei Gelenk-Bewegungen „Bewegung: Ausgefahren @ 0,7 s“.
+        None = es gilt der gewählte Zustand."""
+        cl = getattr(self, "clipleiste", None)
+        if cl is None or self._vgl_version is not None:
+            return None
+        e = cl.eintrag() or {}
+        if cl.laeuft() and e.get("art") == "clip":
+            return f"Clip: {schoen(e['name'])} läuft"
+        p = cl.pose()
+        if not p:
+            return None
+        if p.get("art") == "clip":
+            return f"Clip: {schoen(p['clip'])}, Pose {float(p.get('zeit') or 0):.1f} s".replace(".", ",")
+        return f"Bewegung: {p.get('name', '')}"
+
+    def zustand_anzeige(self) -> str:
+        """Der Text, den der Zustandsknopf bzw. die Zustands-Chips gerade zeigen (für Tests und Bildschirmfotos)."""
+        seg = self.zustand_segment
+        if isinstance(seg, ListenWahl):
+            return seg.angezeigt()
+        if not self.clipleiste.z_sicht.isHidden():
+            return self.clipleiste.z_sicht.text()
+        return seg.text() if seg is not None else ""
+
+    def _zustand_sicht_pruefen(self, *_):
+        """Zustandsknopf/-Chips an das anpassen, was man sieht: steht ein Clip an einer Stelle, nicht mehr den alten Zustand."""
+        seg = self.zustand_segment
+        t = self.sicht_text()
+        z = self.clipleiste.z_sicht
+        if isinstance(seg, ListenWahl):
+            seg.vorlaeufig(t)
+            z.hide()
+            self.clipleiste.zeilen_pruefen()
+            return
+        if seg is not None:
+            if t:
+                seg.setze_keinen()
+            else:
+                i = next((i for i, zz in enumerate(self._zdaten.get("zustaende", [])) if zz["id"] == self._zustand_id), 0)
+                if seg.index() != i:
+                    seg.blockSignals(True)
+                    seg.setze(i)
+                    seg.blockSignals(False)
+        z.setText(f"🎬 {t}" if t else "")
+        z.setVisible(bool(t) and seg is not None)
+        self.clipleiste.zeilen_pruefen()
 
     def zustand(self) -> dict | None:
         """Der gewählte Zustand (Eintrag aus zustaende.ermitteln) oder None, wenn das Modell keine Zustände hat."""
@@ -2257,6 +2472,7 @@ class Ansicht3DSeite(QWidget):
             self.zustand_segment.blockSignals(True)
             self.zustand_segment.setze(i)
             self.zustand_segment.blockSignals(False)
+        self._zustand_sicht_pruefen()
         self._marken_senden()
 
     def _abspielen_knopf_pruefen(self):

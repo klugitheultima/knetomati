@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSlider, QVBoxLayout, QWidget
 
 from app.theme import FARBEN, GROESSE
@@ -83,6 +83,12 @@ class ClipLeiste(QWidget):
         self.z_platz = QHBoxLayout()
         self.z_platz.setContentsMargins(0, 0, 0, 0)
         zl.addLayout(self.z_platz)
+        # LA1: zeigt die Bühne gerade eine Clip-Pose statt eines Zustands, steht das hier (die Chips sind dann alle aus)
+        self.z_sicht = label("", "fett")
+        self.z_sicht.setObjectName("zustand_sicht")
+        self.z_sicht.setStyleSheet(f"color: {FARBEN['accent2']}; font-size: {GROESSE['text']}px;")
+        self.z_sicht.hide()
+        zl.addWidget(self.z_sicht)
 
         # --- Spieler
         self.spieler = QWidget()
@@ -114,7 +120,7 @@ class ClipLeiste(QWidget):
         self.regler = QSlider(Qt.Horizontal)
         self.regler.setObjectName("clipregler")
         self.regler.setRange(0, 1000)
-        self.regler.setMinimumWidth(80)
+        self.regler.setMinimumWidth(50)
         self.regler.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.regler.sliderMoved.connect(self._gezogen)
         karte(self.regler, "Zeitregler", "Ziehen stellt das Modell an diese Stelle der Bewegung (hält dabei an).")
@@ -430,8 +436,39 @@ class ClipLeiste(QWidget):
         self._einzeilig = einzeilig
         self.zweizeilig.emit(not einzeilig)
 
+    def _rand(self) -> int:
+        m = self.layout().contentsMargins()
+        return m.left() + m.right()
+
+    def einzeilig_braucht(self) -> int:
+        """LA1: so breit muss die Leiste sein, damit Zustände und Spieler in EINE Zeile passen."""
+        teile = [self.zustand_leiste, self.spieler] + ([self.z_hinweis] if not self.z_hinweis.isHidden() else [])
+        sichtbar = [w for w in teile if not w.isHidden()]
+        return (sum(w.minimumSizeHint().width() for w in sichtbar) + self.zeile1.spacing() * max(0, len(sichtbar) - 1)
+                + self._rand())
+
+    def minimumSizeHint(self):
+        """LA1: Mindestbreite ist die der zweizeiligen Form. Vorher galt die der aktuellen Form – stand die Leiste einmal
+        einzeilig, konnte sie nicht mehr schmaler werden als beide Teile nebeneinander (die Bühne drückte dann Schublade
+        und Kacheln zusammen)."""
+        s = super().minimumSizeHint()
+        zwei = max([w.minimumSizeHint().width() for w in (self.zustand_leiste, self.spieler, self.z_hinweis)
+                    if not w.isHidden()] or [0]) + self._rand()
+        return QSize(zwei, s.height())
+
+    def _breit_genug(self) -> bool:
+        return self.width() >= max(ZWEI_ZEILEN_UNTER, self.einzeilig_braucht())
+
+    def zeilen_pruefen(self):
+        """Ein- oder zweizeilig – je nach Breite und Inhalt (lange Zustandsnamen brauchen mehr Platz)."""
+        if self._breit_genug() != getattr(self, "_einzeilig", None):
+            QTimer.singleShot(0, self._zeilen_jetzt)
+
+    def _zeilen_jetzt(self):
+        b = self._breit_genug()
+        if b != getattr(self, "_einzeilig", None):
+            self._zeilen(b)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        breit = self.width() >= ZWEI_ZEILEN_UNTER
-        if breit != getattr(self, "_einzeilig", None):
-            QTimer.singleShot(0, lambda b=breit: self._zeilen(b))
+        self.zeilen_pruefen()

@@ -268,8 +268,16 @@ class Segment(QFrame):
     def setze(self, i: int):
         self.knoepfe[i].setChecked(True)
 
+    def setze_keinen(self):
+        """Keinen Knopf aktiv zeigen (LA1: z. B. solange eine Clip-Pose statt eines Zustands zu sehen ist)."""
+        self._gruppe.setExclusive(False)
+        for b in self.knoepfe:
+            b.setChecked(False)
+        self._gruppe.setExclusive(True)
+
     def text(self) -> str:
-        return self._gruppe.checkedButton().text()
+        b = self._gruppe.checkedButton()
+        return b.text() if b is not None else ""
 
 
 class Optionen(QWidget):

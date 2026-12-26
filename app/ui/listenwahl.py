@@ -261,6 +261,16 @@ class ListenWahl(QWidget):
     def text(self) -> str:
         return self.eintraege[self._i]["text"] if 0 <= self._i < len(self.eintraege) else ""
 
+    def vorlaeufig(self, text: str | None):
+        """LA1: Statt des gewählten Eintrags vorübergehend etwas anderes zeigen (z. B. „Clip: Gehen, Pose 0,8 s“, wenn die
+        Clip-Leiste das Modell gerade in einer Clip-Pose zeigt). ``None`` zeigt wieder den gewählten Eintrag."""
+        self._vorlaeufig = text or None
+        self._anzeigen()
+
+    def angezeigt(self) -> str:
+        """Der Text, der gerade auf dem Knopf steht (ohne ▾)."""
+        return self.knopf.text().removesuffix("▾").strip()
+
     # ---------- Bedienung ----------
     def blaettern(self, schritt: int):
         if not self.eintraege:
@@ -303,8 +313,9 @@ class ListenWahl(QWidget):
     def _gewaehlt(self, i: int):
         if not (0 <= i < len(self.eintraege)):
             return
-        geaendert = i != self._i
+        geaendert = i != self._i or getattr(self, "_vorlaeufig", None) is not None
         self._i = i
+        self._vorlaeufig = None
         self._anzeigen()
         if geaendert:
             self.geaendert.emit(i)
@@ -312,8 +323,9 @@ class ListenWahl(QWidget):
     def _anzeigen(self):
         e = self.eintraege[self._i] if 0 <= self._i < len(self.eintraege) else {}
         n = len(self.eintraege)
-        self.knopf.setText(f"{e.get('text', '–')}   ▾")
-        self.knopf.setAccessibleName(f"{self._titel}: {e.get('text', '')} ({self._i + 1} von {n})")
+        v = getattr(self, "_vorlaeufig", None)
+        self.knopf.setText(f"{v or e.get('text', '–')}   ▾")
+        self.knopf.setAccessibleName(f"{self._titel}: {v or e.get('text', '')}" + ("" if v else f" ({self._i + 1} von {n})"))
         self.knopf.setToolTip("")
         for b in (self.b_zurueck, self.b_vor):
             b.setEnabled(n > 1)

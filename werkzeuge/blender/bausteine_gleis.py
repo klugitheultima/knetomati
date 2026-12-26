@@ -2076,7 +2076,9 @@ def weiche_zerstoert(teile, geo, sw, q, weg_r=0.75):
     sig.abbilden(lambda p: (p[0], -p[2], p[1]))                       # um x gekippt: Tafeln liegen flach
     sig.abbilden(lambda p: (p[0] * cg - p[2] * sg, p[1], p[0] * sg + p[2] * cg))
     (mnx, mny, _), (mxx, _, _) = sig.bbox()
-    lx = seite * 2.85 - (mxx if seite > 0 else mnx)                  # Außenkante 2,85 m: in der Hülle (Antrieb)
+    # Außenkante 2,75 m: in der Hülle (Antrieb) und noch auf der Böschung (der organische Bettfuß franst bis zu
+    # 16 cm nach innen aus; weiter außen läge der Kopf getrennt vom Modell auf dem Gelände)
+    lx = seite * 2.75 - (mxx if seite > 0 else mnx)
     sig.abbilden(lambda p: (p[0] + lx, p[1] - mny, p[2] + sz - 0.35))
     # liegt auf dem Boden auf (folgt der Böschung, 5 mm eingesunken)
     sig.abbilden(lambda p: (p[0], p[1] + boden_hoehe(p[0], p[2]) - 0.005, p[2]))
