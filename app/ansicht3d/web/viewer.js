@@ -293,6 +293,15 @@ const api = {
   sichtProbe(pfade) { return (pfade || []).map(p => { const o = modell && findeKnoten(modell, p); if (!o) return null;
     for (let k = o; k; k = k.parent) { if (!k.visible) return false; if (k === modell) break; } return true; }); },
   kameraRichtung() { return renderer ? kamera.position.clone().sub(steuerung.target).normalize().toArray() : null; },
+  // für Tests (EG4): voller Kamera- und Steuerungszustand – nach dem Begehen muss alles wieder wie vorher sein
+  orbitInfo() {
+    if (!renderer) return null;
+    const s = steuerung, d = s._sphericalDelta, p = s._panOffset;
+    return { pos: kamera.position.toArray(), ziel: s.target.toArray(), up: kamera.up.toArray(), near: kamera.near,
+      far: kamera.far, zoom: kamera.zoom, enabled: s.enabled, state: s.state, zeiger: (s._pointers || []).length,
+      rest: d ? Math.abs(d.theta) + Math.abs(d.phi) + (p ? p.length() : 0) + Math.abs((s._scale || 1) - 1) : 0,
+      flug: !!flug, rechts: s.mouseButtons.RIGHT, ego: !!(ego && ego.aktiv()) };
+  },
 };
 // Modus „Bewegung“ (Gelenke, Clips, Skelett, Durchdringung) – eigene Datei bewegung.js
 const bew = renderer ? erstelleBewegung({ szene, holeModell: () => modell, sende }) : null;
@@ -307,7 +316,8 @@ if (pst) Object.assign(api, pst.api);
 // Ego-Kamera (Augenhöhe 1,7 m, WASD + Maus, Esc = zurück) – eigene Datei ego.js
 const ego = renderer ? erstelleEgo({ kamera, steuerung, element: renderer.domElement, holeModell: () => modell, sende,
   istKollision, istAusgeblendet, istGlas, kollisionZeigen: an => { kollisionSichtbar = !!an; kollisionAnwenden(); },
-  kollisionSichtbar: () => kollisionSichtbar, szene }) : null;
+  kollisionSichtbar: () => kollisionSichtbar, szene, beruhigen: orbitBeruhigen, einpassen: () => { if (modell) einpassen(); },
+  rechtsVerschiebt: () => steuerung.mouseButtons.RIGHT === THREE.MOUSE.PAN }) : null;
 if (ego) Object.assign(api, ego.api);
 window.viewer = api;
 window.viewerKollision = kollision;            // für Tests: die reine Kollisionsrechnung (kollision.js)
@@ -383,6 +393,24 @@ function einpassenAnimiert() {
   const dir = kamera.position.clone().sub(steuerung.target).normalize();
   fliegeZu(mitte, mitte.clone().addScaledVector(dir, abstand));
   sende('ansichtGewaehlt', 'einpassen');
+}
+// EG4: Orbit-Steuerung zur Ruhe bringen – laufenden Kameraflug abschließen, Dreh-/Zoom-/Schiebe-Schwung (Damping) verwerfen,
+// hängende Zeiger lösen. Sonst friert der Schwung während des Begehens ein und dreht die Kamera nach dem Ausstieg weiter
+// (bei Schwung nach oben bis in die Draufsicht, wo waagerechtes Ziehen das Bild nur noch um sich selbst dreht).
+function orbitBeruhigen() {
+  if (!steuerung) return;
+  if (flug) { flug.t0 = -1e9; flugSchritt(); }
+  const s = steuerung;
+  if (s._sphericalDelta) s._sphericalDelta.set(0, 0, 0);
+  if (s._panOffset) s._panOffset.set(0, 0, 0);
+  if (typeof s._scale === 'number') s._scale = 1;
+  if (s._pointers && s._pointers.length) {
+    const doc = s.domElement.ownerDocument;
+    s._pointers.forEach(id => { try { s.domElement.releasePointerCapture(id); } catch (e) { /* schon frei */ } });
+    s._pointers.length = 0;
+    doc.removeEventListener('pointermove', s._onPointerMove); doc.removeEventListener('pointerup', s._onPointerUp);
+  }
+  s.state = -1;                                   // _STATE.NONE
 }
 function fliegeZu(ziel, pos) {
   if (ego && ego.aktiv()) ego.stopp();            // Ansichtswürfel/Einpassen führen zurück zur Orbit-Kamera

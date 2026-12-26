@@ -1,6 +1,7 @@
 // Knet-O-MatI 3D-Ansicht: Ego-Kamera (Augenhöhe 1,7 m), um Modelle wie im Ego-Modus eines Spiels zu begehen.
 // WASD/Pfeiltasten laufen (1,5 m/s, mit Umschalt schneller), Maus ziehen (links oder rechts) sieht sich um,
-// Esc führt zurück zur Orbit-Kamera. Start vor dem Modell auf der −Z-Seite mit Blick darauf (+Z).
+// Esc führt zurück zur Orbit-Kamera – genau wie vor dem Begehen (EG4: ohne Dreh-Schwung; passt sie nicht mehr, wird eingepasst),
+// danach erklärt ein kurzer Hinweis die Maus. Start vor dem Modell auf der −Z-Seite mit Blick darauf (+Z).
 // Kollision (Taste C schaltet auf freies Fliegen um): Der Spieler ist ein Zylinder (Radius 0,3 m, Höhe 1,8 m), gleitet an
 // Wänden entlang, fällt auf den Boden und steigt Stufen bis 0,35 m. Hat das Modell Kollisionskörper (Godot-Suffixe
 // -colonly/-convcolonly …), prallt man genau an diesen ab – so lassen sich die Boxen prüfen; sonst an der sichtbaren Form.
@@ -59,7 +60,8 @@ function boxMatrix(b) {
 }
 
 export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, istKollision, istAusgeblendet,
-  istGlas = () => false, kollisionZeigen, kollisionSichtbar, szene = null }) {
+  istGlas = () => false, kollisionZeigen, kollisionSichtbar, szene = null, beruhigen = () => {}, einpassen = null,
+  rechtsVerschiebt = () => false }) {
   let aktiv = false;
   let yaw = 0, pitch = 0, fuss = 0, boden = 0, vy = 0, amBoden = true;   // vy: senkrechte Geschwindigkeit (+ = hoch)
   let klettert = null;               // {id, achse: [x, z], halte: [Vector3 …]} auf einer Leiter
@@ -71,7 +73,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   let kollision = true;              // false = freies Fliegen (durch Wände, ohne Schwerkraft)
   const auge = new THREE.Vector3();
   const gedrueckt = new Set();
-  let orbit = null;                  // gemerkte Orbit-Kamera {pos, ziel, near}
+  let orbit = null;                  // gemerkte Orbit-Kamera {pos, ziel, up, near, far, zoom}
   let zieht = null;
   // Kollisionsnetze je three.js-Netz (Weltkoordinaten), neu gebaut, wenn sich die Weltmatrix ändert (Tür geht auf …)
   const cache = new Map();           // mesh -> {elemente, netz}
@@ -592,19 +594,57 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     if (!aktiv) return info();
     dachSetzen(false); tuerenZu();
     aktiv = false; gedrueckt.clear(); zieht = null;
+    // EG4: Orbit-Kamera genau wie vor dem Begehen – ohne Dreh-Schwung (Damping) von vorher, ohne hängende Zeiger.
+    // Fehlt die gemerkte Kamera oder passt sie nicht mehr zum Modell (anderes Modell geladen), Modell einpassen.
+    beruhigen();
+    if (orbitGueltig()) {
+      kamera.position.copy(orbit.pos); steuerung.target.copy(orbit.ziel); kamera.up.copy(orbit.up);
+      kamera.near = orbit.near; kamera.far = orbit.far; kamera.zoom = orbit.zoom; kamera.updateProjectionMatrix();
+    } else if (einpassen) einpassen();
     steuerung.enabled = true;
-    if (orbit) {
-      kamera.position.copy(orbit.pos); steuerung.target.copy(orbit.ziel);
-      kamera.near = orbit.near; kamera.updateProjectionMatrix(); steuerung.update();
-    }
+    steuerung.update();
+    beruhigen();
+    orbit = null;
     element.style.cursor = 'grab';
     uiZeigen();
+    tippZeigen('zurueck');
     if (sagen) melden();
     return info();
   }
 
+  // Passt die gemerkte Orbit-Kamera noch? Endliche Werte, Abstand > 0, Ziel nahe am Modell, nicht absurd weit weg.
+  function orbitGueltig() {
+    if (!orbit) return false;
+    const ok = v => v && [v.x, v.y, v.z].every(Number.isFinite);
+    if (!ok(orbit.pos) || !ok(orbit.ziel) || !ok(orbit.up) || !(orbit.near > 0) || !(orbit.far > orbit.near)) return false;
+    const d = orbit.pos.distanceTo(orbit.ziel);
+    if (!(d > 1e-4)) return false;
+    const m = holeModell(); if (!m) return true;
+    const box = new THREE.Box3().setFromObject(m); if (box.isEmpty()) return true;
+    const r = Math.max(...box.getSize(new THREE.Vector3()).toArray(), 0.01);
+    return box.clone().expandByScalar(r).containsPoint(orbit.ziel) && d < r * 150;
+  }
+
+  // ---------- kurzer Hinweis nach dem Begehen (bzw. bei W A S D ohne Begehen): wie man die Ansicht bewegt ----------
+  let tippUhr = null;
+  function tippText(art) {
+    const schieben = rechtsVerschiebt() ? 'rechte Taste oder Mausrad gedrückt ziehen' : 'Mausrad gedrückt ziehen';
+    return (art === 'wasd' ? '<b>W A S D</b> gehen nur beim <b>👣 Begehen</b>.<br>' : '<b>Zurück in der normalen Ansicht.</b><br>')
+      + 'Maus ziehen = <b>drehen</b> · Mausrad = <b>zoomen</b> · ' + schieben + ' = <b>verschieben</b>'
+      + (art === 'wasd' ? '' : ' · <b>W A S D</b> nur beim Begehen');
+  }
+  function tippZeigen(art) {
+    const el = document.getElementById('ego_tipp'); if (!el) return;
+    el.innerHTML = tippText(art); el.dataset.art = art; el.style.display = 'block';
+    clearTimeout(tippUhr); tippUhr = setTimeout(tippWeg, 7000);
+  }
+  function tippWeg() { const el = document.getElementById('ego_tipp'); if (el) el.style.display = 'none'; clearTimeout(tippUhr); }
+
   window.addEventListener('keydown', e => {
-    if (!aktiv) return;
+    if (!aktiv) {                    // W A S D ohne Begehen: kurz erklären, statt still nichts zu tun
+      if (/^Key[WASD]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) tippZeigen('wasd');
+      return;
+    }
     if (e.code === 'Escape') { e.preventDefault(); stopp(); return; }
     if (e.code === 'KeyC' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); if (!e.repeat) { kollisionSetzen(!kollision); melden(); } return;
@@ -622,8 +662,10 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   });
   window.addEventListener('keyup', e => { const t = TASTEN[e.code]; if (t) gedrueckt.delete(t); });
   window.addEventListener('blur', () => gedrueckt.clear());
+  element.addEventListener('wheel', () => { if (!aktiv) tippWeg(); }, { passive: true });
   element.addEventListener('pointerdown', e => {
-    if (!aktiv || (e.button !== 0 && e.button !== 2)) return;
+    if (!aktiv) { tippWeg(); return; }
+    if (e.button !== 0 && e.button !== 2) return;
     zieht = [e.clientX, e.clientY];
     element.focus && element.focus();
   });
@@ -637,7 +679,11 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   const api = {
     // Ego-Kamera an: Start vor dem Modell (−Z-Seite), Blick auf seine Mitte
     egoStart() {
-      if (!aktiv) orbit = { pos: kamera.position.clone(), ziel: steuerung.target.clone(), near: kamera.near };
+      if (!aktiv) {                  // EG4: erst Schwung und laufenden Kameraflug beenden, dann die Orbit-Kamera merken
+        beruhigen(); tippWeg();
+        orbit = { pos: kamera.position.clone(), ziel: steuerung.target.clone(), up: kamera.up.clone(), near: kamera.near,
+          far: kamera.far, zoom: kamera.zoom };
+      }
       cache.clear(); teileSammeln();
       luecken.durch = 0; luecken.haengen = 0; luecken.orte = []; haengtSeit = 0; letzteDurch = null;
       const box = huelle();
@@ -662,6 +708,8 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       return info();
     },
     egoStopp() { return stopp(false); },
+    egoTipp() { const el = document.getElementById('ego_tipp');
+      return { sichtbar: !!(el && el.style.display === 'block'), art: el ? el.dataset.art || '' : '', text: el ? el.textContent : '' }; },
     dachAusblenden(an) { return dachSetzen(!!an && aktiv); },
     dachInfo() { return { aus: dachWeg.length, namen: dachWeg.map(o => o.name) }; },
     egoInfo: info,
