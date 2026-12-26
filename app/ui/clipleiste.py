@@ -8,13 +8,18 @@ clipSchleife/clipStopp`` in web/bewegung.js), die auch das Bewegungspanel des Pr
 denselben Stand (Signal ``clip_stand``). Gelenk-Zustände ohne Clip (nur ``knetomati.beweglich``) fährt die Leiste über
 ``viewer.zustandAnteil`` (web/zustaende.js) zwischen Ruhe und Zustand. Nur im Vergleich (zwei Modelle) spielt sie über
 ``viewer.zustandAbspielen``, weil nur das beide Seiten bewegt; Regler und Schleife ruhen dann.
+
+AU4: Töne am Clip – „🔊“ hinter der Clip-Auswahl (``ton_knoepfe``), „🔊“ an Clips mit Ton in der Auswahl
+(``ton_markieren``) und ▼-Marken auf dem Zeitregler (``ton_marken``); Logik und Wiedergabe in app/ui/clip_ton.py.
 """
 from __future__ import annotations
 
+import re
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSlider, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPolygonF
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSizePolicy, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget
 
 from app.theme import FARBEN, GROESSE
 from app.ui.bausteine import knopf, label
@@ -27,6 +32,38 @@ ZWEI_ZEILEN_UNTER = 700       # px: schmaler als das, steht der Spieler in einer
 
 def _sek(x: float) -> str:
     return f"{x:.1f}".replace(".", ",")
+
+
+class _Regler(QSlider):
+    """Zeitregler mit kleinen Marken (AU4): wo im Clip ein Ton erklingt (▼ über der Rille)."""
+
+    def __init__(self):
+        super().__init__(Qt.Horizontal)
+        self.marken: list[float] = []          # Anteile 0 … 1
+
+    def setze_marken(self, anteile: list[float]):
+        neu = [max(0.0, min(1.0, float(a))) for a in anteile]
+        if neu != self.marken:
+            self.marken = neu
+            self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self.marken:
+            return
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        rille = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+        griff = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        x0, breite = rille.x() + griff.width() / 2, max(1, rille.width() - griff.width())
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(FARBEN["cyan"]))
+        for a in self.marken:
+            x = x0 + a * breite
+            p.drawPolygon(QPolygonF([QPointF(x - 5, 0), QPointF(x + 5, 0), QPointF(x, 7)]))
+        p.end()
 
 
 class ClipLeiste(QWidget):
@@ -46,6 +83,8 @@ class ClipLeiste(QWidget):
         self.setStyleSheet("QWidget#clipleiste { background: rgba(255, 138, 42, 16); "
                            "border: 1px solid rgba(255, 138, 42, 110); border-radius: 14px; }")
         self.eintraege: list[dict] = []          # {art: clip|gelenke, name, dauer, (zustand)}
+        self._ton_anzahl: dict[str, int] = {}    # AU4: Clip -> Zahl der zugeordneten Töne (🔊 in der Auswahl)
+        self.b_ton = None                        # AU4: von app/ui/clip_ton.TonKnoepfe eingesetzt
         self._vergleich = False
         self._stand: dict = {"name": "", "zeit": 0.0, "dauer": 0.0, "laeuft": False}
         self._beendet_bei: str | None = None     # nach „einmal abspielen“: Name, Regler bleibt am Ende stehen
@@ -95,7 +134,7 @@ class ClipLeiste(QWidget):
         self.spieler.setObjectName("clipspieler")
         sl = QHBoxLayout(self.spieler)
         sl.setContentsMargins(0, 0, 0, 0)
-        sl.setSpacing(6)
+        sl.setSpacing(4)                      # AU4: 6 → 4, Platz für „🔊“ am Clip (1184 px mit Chat)
         self.titel = label("🎬", "fett")
         self.titel.setStyleSheet(f"color: {FARBEN['accent2']}; font-size: {GROESSE['text']}px;")
         karte(self.titel, "Bewegungen", "Die Clips aus der Datei (z. B. Tür öffnen/schließen) – abspielen, anhalten, mit dem Regler "
@@ -117,16 +156,15 @@ class ClipLeiste(QWidget):
         self.b_play.setObjectName("clip_play")
         self.b_play.setMinimumWidth(40)
         sl.addWidget(self.b_play)
-        self.regler = QSlider(Qt.Horizontal)
+        self.regler = _Regler()
         self.regler.setObjectName("clipregler")
         self.regler.setRange(0, 1000)
-        self.regler.setMinimumWidth(50)
+        self.regler.setMinimumWidth(40)
         self.regler.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.regler.sliderMoved.connect(self._gezogen)
         karte(self.regler, "Zeitregler", "Ziehen stellt das Modell an diese Stelle der Bewegung (hält dabei an).")
         sl.addWidget(self.regler, 1)
         self.zeit = label("0,0 / 0,0 s", "klein")
-        self.zeit.setMinimumWidth(70)
         sl.addWidget(self.zeit)
         self.b_schleife = knopf("🔁", "werkzeug", checkbar=True, klick=self._schleife,
                                 tip=("Schleife", "An: die Bewegung läuft immer wieder. Aus: einmal, danach steht das Modell im "
@@ -153,7 +191,7 @@ class ClipLeiste(QWidget):
         self.wahl.blockSignals(True)
         self.wahl.clear()
         for e in self.eintraege:
-            self.wahl.addItem(f"{e['name']}  ·  {_sek(e['dauer'])} s" if e["art"] == "clip" else e["name"], e["name"])
+            self.wahl.addItem(self._eintrag_text(e), e["name"])
         self.wahl.blockSignals(False)
         self._liste_bauen()
         self.spieler.setVisible(bool(self.eintraege))
@@ -203,13 +241,52 @@ class ClipLeiste(QWidget):
         if not viele(len(self.eintraege)):
             self.wahl.show()
             return
-        eintr = [{"text": schoen(e["name"]) if e["art"] == "clip" else e["name"], "schluessel": e["name"],
-                  "detail": (f"Clip „{e['name']}“ · {_sek(e['dauer'])} s" if e["art"] == "clip" else "Gelenk-Bewegung")}
+        eintr = [{"text": schoen(e["name"]) if e["art"] == "clip" else e["name"],
+                  "schluessel": e["name"],
+                  "detail": (f"Clip „{e['name']}“ · {_sek(e['dauer'])} s" + self._ton_detail(e) if e["art"] == "clip"
+                             else "Gelenk-Bewegung")}
                  for e in self.eintraege]
         self.wahl_liste = ListenWahl(eintr, max(self.wahl.currentIndex(), 0), "Bewegung wählen", "clipliste")
         self.wahl_liste.geaendert.connect(self._aus_liste)
         self._sl.insertWidget(self._sl.indexOf(self.wahl) + 1, self.wahl_liste)
         self.wahl.hide()
+
+    # ---------- Ton am Clip (AU4) ----------
+    def _ton_zusatz(self, e: dict) -> str:
+        return "  🔊" if self._ton_anzahl.get(e["name"]) else ""
+
+    def _ton_detail(self, e: dict) -> str:
+        n = self._ton_anzahl.get(e["name"], 0)
+        return f" · 🔊 {n} {'Ton' if n == 1 else 'Töne'}" if n else ""
+
+    def _eintrag_text(self, e: dict) -> str:
+        return f"{e['name']}  ·  {_sek(e['dauer'])} s{self._ton_zusatz(e)}" if e["art"] == "clip" else e["name"]
+
+    def ton_knoepfe(self, b_ton):
+        """„🔊“ direkt hinter die Clip-Auswahl. (🔇 steht unter der Bühne neben „Rechte Taste“ – in der Leiste wäre bei
+        1184 px mit Chat kein Platz mehr.)"""
+        self.b_ton = b_ton
+        self._sl.insertWidget(self._sl.indexOf(self.wahl_liste if self.wahl_liste is not None else self.wahl) + 1, b_ton)
+
+    def ton_markieren(self, anzahl: dict[str, int]):
+        """Clips mit Ton tragen „🔊“ in der Auswahl (Ausklappfeld bzw. Liste)."""
+        anzahl = {k: int(v) for k, v in (anzahl or {}).items() if v}
+        if anzahl == self._ton_anzahl:
+            return
+        self._ton_anzahl = anzahl
+        for i, e in enumerate(self.eintraege):
+            self.wahl.setItemText(i, self._eintrag_text(e))
+        if self.wahl_liste is not None:
+            self._liste_bauen()
+
+    def ton_marken(self, zeiten: list[float]):
+        """Marken auf dem Zeitregler: hier erklingt ein Ton (Sekunden im gewählten Clip)."""
+        e = self.eintrag()
+        d = float((e or {}).get("dauer") or 0.0)
+        self.regler.setze_marken([z / d for z in zeiten] if d > 0 else [])
+
+    def ton_anzahl(self) -> dict[str, int]:
+        return dict(self._ton_anzahl)
 
     def _aus_liste(self, i: int):
         self.wahl.setCurrentIndex(i)
@@ -410,7 +487,10 @@ class ClipLeiste(QWidget):
 
     # ---------- Anzeige ----------
     def _anzeigen(self, zeit: float, dauer: float, laeuft: bool):
-        self.zeit.setText(f"{_sek(zeit)} / {_sek(dauer)} s")
+        t = f"{_sek(zeit)} / {_sek(dauer)} s"
+        self.zeit.setText(t)
+        muster = re.sub(r"[0-9]", "0", f"{_sek(dauer)} / {_sek(dauer)} s")      # feste Breite je Clip (kein Zappeln)
+        self.zeit.setMinimumWidth(self.zeit.fontMetrics().horizontalAdvance(muster) + 6)
         if not self.regler.isSliderDown():
             self.regler.blockSignals(True)
             self.regler.setValue(int(1000 * zeit / dauer) if dauer else 0)
@@ -440,20 +520,21 @@ class ClipLeiste(QWidget):
         m = self.layout().contentsMargins()
         return m.left() + m.right()
 
+    def _summe(self, teile) -> int:
+        sichtbar = [w for w in teile if w is not None and not w.isHidden()]
+        return sum(w.minimumSizeHint().width() for w in sichtbar) + self.zeile1.spacing() * max(0, len(sichtbar) - 1)
+
     def einzeilig_braucht(self) -> int:
         """LA1: so breit muss die Leiste sein, damit Zustände und Spieler in EINE Zeile passen."""
-        teile = [self.zustand_leiste, self.spieler] + ([self.z_hinweis] if not self.z_hinweis.isHidden() else [])
-        sichtbar = [w for w in teile if not w.isHidden()]
-        return (sum(w.minimumSizeHint().width() for w in sichtbar) + self.zeile1.spacing() * max(0, len(sichtbar) - 1)
-                + self._rand())
+        return self._summe([self.zustand_leiste, self.spieler, self.z_hinweis]) + self._rand()
 
     def minimumSizeHint(self):
         """LA1: Mindestbreite ist die der zweizeiligen Form. Vorher galt die der aktuellen Form – stand die Leiste einmal
         einzeilig, konnte sie nicht mehr schmaler werden als beide Teile nebeneinander (die Bühne drückte dann Schublade
-        und Kacheln zusammen)."""
+        und Kacheln zusammen). AU4: erste Zeile = Zustände + Hinweis nebeneinander."""
         s = super().minimumSizeHint()
-        zwei = max([w.minimumSizeHint().width() for w in (self.zustand_leiste, self.spieler, self.z_hinweis)
-                    if not w.isHidden()] or [0]) + self._rand()
+        zwei = max(self._summe([self.zustand_leiste, self.z_hinweis]),
+                   self.spieler.minimumSizeHint().width() if not self.spieler.isHidden() else 0) + self._rand()
         return QSize(zwei, s.height())
 
     def _breit_genug(self) -> bool:

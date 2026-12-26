@@ -326,6 +326,20 @@ class TonDetail(QWidget):
         return self.kopf, self.kopf.rect()
 
     # ---------- Laden
+    def zum_modell(self, bz: dict) -> bool:
+        """AU4: zum 3D-Modell aus ``bezug`` wechseln und den Clip vorwählen."""
+        f = self.fenster
+        if not bz.get("modell") or not hasattr(f, "seiten"):
+            return False
+        self.spieler.stop()
+        self.kontext.waehle(bz.get("bereich", ""), bz["modell"], None)
+        f.zeige("ansicht")
+        s = f.seiten.get("ansicht")
+        if s is not None and bz.get("clip") and hasattr(s, "clipleiste"):
+            s.clipleiste.waehle(bz["clip"])
+            s.ton_knoepfe.aktualisieren()
+        return True
+
     def oeffnen(self, tid: str | None, version: int | None = None):
         self.spieler.stop()
         self._entprellen.stop()
@@ -737,6 +751,13 @@ class TonDetail(QWidget):
         for a, b in felder:
             if b:
                 il.addWidget(label(f"<b>{a}:</b> {b}", "text", wort=True))
+        bz = self.t.get("bezug") or {}
+        if bz.get("modell") and bz.get("bereich") and not bz.get("zustand"):     # AU4: zurück zum 3D-Modell (Clip)
+            self.b_zum_modell = knopf("🧊 Zum Modell", "leise", lambda _=False, bz=dict(bz): self.zum_modell(bz),
+                                      ("Zum Modell", "Öffnet das 3D-Modell, an dessen Clip dieser Ton hängt – dort hörst du "
+                                       "ihn beim Abspielen mit."))
+            self.b_zum_modell.setObjectName("ton_zum_modell")
+            il.addWidget(zeile(self.b_zum_modell, "|"))
         er = self.man.get("erkannt")
         if er:
             farbe = FARBEN["ok"] if er.get("passt") else FARBEN["warn"]

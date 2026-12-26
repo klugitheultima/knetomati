@@ -33,6 +33,15 @@ def leisten_text(st: dict) -> str:
     return t
 
 
+def leisten_text_kurz(st: dict) -> str:
+    """AU4: kurze Form für die gemeinsame Zeile mit „Wartet auf dich“ (3D-Ansicht): „📋 Runde 3: 2 Rückgaben · 4 min“."""
+    if not st.get("laeuft"):
+        return ""
+    t = f"📋 Runde {st.get('runde')}: {st.get('text') or 'noch kein Urteil'}"
+    rest = int(st.get("rest_s") or 0)
+    return t + (f" · {max(1, round(rest / 60))} min" if rest >= 60 else f" · {rest} s")
+
+
 class RundenLeiste(QFrame):
     """Zeigt die laufende Bewertungsrunde des aktuellen Projekts mit „Runde fertig – an die KI“."""
 
@@ -57,6 +66,7 @@ class RundenLeiste(QFrame):
                                                "Ohne Klick endet die Runde nach 5 Minuten Pause von selbst."))
         self.b_fertig.setObjectName("rundenleiste_fertig")
         h.addWidget(self.b_fertig)
+        self._kompakt = False
         self.hide()
         _LEISTEN.add(self)
         self._timer = QTimer(self)
@@ -77,7 +87,26 @@ class RundenLeiste(QFrame):
         st = kern.wert("runden.stand", p, standard={}) or {}
         self.setVisible(bool(st.get("laeuft")))
         if st.get("laeuft"):
-            self.text.setText(leisten_text(st))
+            lang = leisten_text(st)
+            self.text.setText(leisten_text_kurz(st) if self._kompakt else lang)
+            self.text.setToolTip(lang + "\n\n" + self.TIP if self._kompakt else self.TIP)
+
+    TIP = ("Alle Urteile, die du in einem Rutsch gibst, gehören zu einer Runde. Die KI liest die ganze Runde – auch was du "
+           "über andere Modelle sagst („wie beim …“) – und schreibt dir erst einen Plan.")
+
+    def kompakt(self, an: bool):
+        """AU4: kurze Form (Text ohne Wünsche, Knopf „✓ Runde fertig“), wenn die Leiste neben „Wartet auf dich“ steht."""
+        an = bool(an)
+        if an == self._kompakt:
+            return
+        self._kompakt = an
+        self.text.setWordWrap(not an)
+        self.b_fertig.setText("✓ Runde fertig" if an else "Runde fertig – an die KI")
+        self.layout().setContentsMargins(*((10, 2, 4, 2) if an else (12, 5, 8, 5)))
+        self.aktualisieren()
+
+    def ist_kompakt(self) -> bool:
+        return self._kompakt
 
     def fertig(self):
         p = getattr(self.kontext, "projekt", None)

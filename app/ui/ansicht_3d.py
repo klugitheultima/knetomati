@@ -36,9 +36,11 @@ from app.ui.panel_stil import (BildFeld, Abschnitt, AktionsKnopf, FaltAbschnitt,
 
 REDUZIER_MIN, REDUZIER_MAX = 2_000, 100_000
 SPALTE_BREITE = 296          # rechte Kachelspalte
+VERSIONEN_KLEIN = 112       # AU4/Vergleich: Versionsleiste mit kleinen Kacheln
 VERSIONEN_HOEHE = 124       # Versionsleiste: Kachel 72 + Beschriftung + Rollbalken (LA1: 136 → 124)
 SPALTE_MIN = 272             # so schmal darf sie bei wenig Platz werden (die Kacheln brauchen ~266 px)
 SCHUBLADE_MAX = 520          # so breit wird die Schublade höchstens (36 % der Seite)
+BUEHNE_ZIEL = 300            # AU4: so hoch soll die 3D-Bühne mindestens bleiben (sonst entfällt die Vergleichszeile)
 ABSTAND = 10                 # Abstand zwischen Bühne, Schublade und Kachelspalte (hl.setSpacing)
 
 
@@ -287,10 +289,21 @@ class Ansicht3DSeite(QWidget):
         self.warteleiste = rahmen("leiste", "fluss", 6, (10, 6, 10, 6))
         self.warteleiste.setObjectName("warteleiste")
         self.warteleiste.hide()
-        raster.addWidget(self.warteleiste)
         from app.ui.runden_leiste import RundenLeiste        # RU1: laufende Bewertungsrunde mit „Runde fertig – an die KI“
         self.rundenleiste = RundenLeiste(kontext)
-        raster.addWidget(self.rundenleiste)
+        # AU4: Warte- und Rundenleiste teilen sich EINE Zeile (beide sichtbar: kurze Texte, Runde rechts). Vorher standen sie
+        # untereinander und nahmen bei 1080p/125 % zusammen ~90 px – die Bühne war dann nur noch ~190 px hoch.
+        self.leisten_reihe = QWidget()
+        self.leisten_reihe.setObjectName("leisten_reihe")
+        lr = QHBoxLayout(self.leisten_reihe)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(6)
+        lr.addWidget(self.warteleiste, 1)
+        lr.addWidget(self.rundenleiste, 1)
+        self._leisten_kompakt = False
+        raster.addWidget(self.leisten_reihe)
+        for w_ in (self.warteleiste, self.rundenleiste):
+            w_.installEventFilter(self)
         hl = QHBoxLayout()
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(ABSTAND)
@@ -474,6 +487,10 @@ class Ansicht3DSeite(QWidget):
         self.clipleiste.pose_geaendert.connect(lambda: self._marken_senden())    # CL1: Marker dieser Clip-Stelle voll zeigen
         self.clipleiste.pose_geaendert.connect(self._zustand_sicht_pruefen)     # LA1: Zustandsknopf zeigt die Clip-Pose
         self.clipleiste.angehalten.connect(self._zustand_sicht_pruefen)
+        # AU4: Töne aus „Ton kneten“ an Clips – „🔊“ am Clip, 🔇, synchrones Mitspielen (app/ui/clip_ton.py)
+        from app.ui.clip_ton import ClipTon, TonKnoepfe
+        self.clip_ton = ClipTon(self.ansicht, self)
+        self.ton_knoepfe = TonKnoepfe(self, self.clipleiste, self.clip_ton)
         cl = QHBoxLayout()
         cl.setContentsMargins(8, 2, 8, 0)
         cl.addWidget(self.clipleiste)
@@ -486,6 +503,7 @@ class Ansicht3DSeite(QWidget):
         self.b_rechts = knopf("🖱 Rechte Taste: drehen", "werkzeug", checkbar=True, klick=self._rechte_taste,
                               tip=("Rechte Maustaste", "Legt fest, was Ziehen mit der rechten Taste macht: das Modell drehen oder es verschieben.",
                                    "", "Die mittlere Taste verschiebt immer, das Mausrad zoomt. Links ziehen dreht immer."))
+        fuss.addWidget(self.ton_knoepfe.b_stumm)          # AU4: Clip-Töne stumm (nur sichtbar, wenn es welche gibt)
         fuss.addWidget(self.b_rechts)
         buehne.layout().addLayout(fuss)
         self._webgl(True, "")
@@ -818,9 +836,30 @@ class Ansicht3DSeite(QWidget):
         damit die schmalere 3D-Ansicht ihre Höhe behält."""
         offen = self.schublade.ist_offen()
         self._hilfe_sichtbar()
-        self.vergleich.setVisible(not offen and self._vgl_version is None)
+        self.vergleich.setVisible(self._vergleich_zeile_erlaubt())
         if not offen:
             self._platz_ordnen()
+
+    def _vergleich_zeile_erlaubt(self) -> bool:
+        """Die Zeile „v2 gegenüber v1: …“ über der Versionsleiste – nicht bei offener Schublade, nicht im Vergleich und
+        (AU4) nicht, wenn die Bühne sonst unter BUEHNE_ZIEL px Höhe fiele (der Text steht auch in „Modell & Prüfung“)."""
+        return not self.schublade.ist_offen() and self._vgl_version is None and not getattr(self, "_hoehe_knapp", False)
+
+    def _hoehe_pruefen(self):
+        """AU4: Wird die Bühne niedriger als BUEHNE_ZIEL (z. B. 1080p mit 125 % und Warte- und Rundenleiste), entfällt die
+        Vergleichszeile unter der Bühne und die Versionsleiste zeigt kleine Kacheln; ist wieder Platz, kommt beides zurück."""
+        if not hasattr(self, "stapel_3d") or not self.isVisible():
+            return
+        war = getattr(self, "_hoehe_knapp", False)
+        normal = self.stapel_3d.height() - (self._knapp_gewinn if war else 0)    # so hoch wäre die Bühne ohne Sparen
+        knapp = normal < BUEHNE_ZIEL
+        if knapp != war:
+            if knapp:
+                zeile = (self.vergleich.height() + self._links.spacing()) if self.vergleich.isVisible() else 0
+                self._knapp_gewinn = zeile + max(0, self.versionen.height() - VERSIONEN_KLEIN)
+            self._hoehe_knapp = knapp
+            self.vergleich.setVisible(self._vergleich_zeile_erlaubt())
+            self._versionen_klein(knapp or self._vgl_version is not None)
 
     def _hilfe_sichtbar(self):
         """Hilfezeile unter der Bühne nur, wenn Platz ist: nicht bei offener Schublade, nicht im Begehen (Hinweis oben)
@@ -1011,6 +1050,8 @@ class Ansicht3DSeite(QWidget):
         """Schubladenbreite, Kachelspalte und (zur Not) Chat-Leiste so setzen, dass nichts überlappt."""
         if not hasattr(self, "spalte"):
             return
+        self._werkzeug_kurz_pruefen()
+        self._hoehe_pruefen()
         plan = self.platz_plan()
         if plan["schublade"] and self.schublade.width() != plan["schublade"]:
             self.schublade.setFixedWidth(plan["schublade"])
@@ -1044,6 +1085,8 @@ class Ansicht3DSeite(QWidget):
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        if hasattr(self, "clip_ton"):
+            self.clip_ton.alles_stopp()                    # AU4: Seite verlassen – Clip-Töne aus
         if getattr(self, "_chat_eingeklappt", False):
             self._chat_wieder_auf()
 
@@ -1185,8 +1228,12 @@ class Ansicht3DSeite(QWidget):
 
     def eventFilter(self, obj, ev):
         if obj is getattr(self, "_innen", None):
-            if ev.type() == QEvent.LayoutRequest:
+            if ev.type() in (QEvent.LayoutRequest, QEvent.Resize):     # AU4: auch Größe (Bühnenhöhe neu prüfen)
                 self._platz_timer.start()
+            return False
+        if obj in (getattr(self, "warteleiste", None), getattr(self, "rundenleiste", None)):
+            if ev.type() in (QEvent.ShowToParent, QEvent.HideToParent):     # AU4: eine oder beide Leisten – Zeile neu ordnen
+                self._leisten_reihe_ordnen()
             return False
         """Handcursor nur über Einträgen, die auch etwas tun. Strg+Enter im Feld „Allgemeiner Wunsch“ fügt ihn hinzu."""
         if obj is getattr(self, "anmerkung", None) and ev.type() == QEvent.KeyPress \
@@ -1401,11 +1448,16 @@ class Ansicht3DSeite(QWidget):
 
     def _leiste_kompakt(self, an: bool):
         """Im Vergleich braucht die Bühne die Höhe: Versionsleiste kleiner, die Textzeile steckt dann in den Kennzahlen."""
-        self.vergleich.setVisible(not an and not self.schublade.ist_offen())
+        self.vergleich.setVisible(not an and self._vergleich_zeile_erlaubt())
+        self._versionen_klein(an or getattr(self, "_hoehe_knapp", False))
+        self.versionen.setMinimumWidth(200 if an else 0)
+
+    def _versionen_klein(self, an: bool):
+        """Versionsleiste mit kleinen Kacheln (Vergleich; AU4 auch bei knapper Höhe)."""
         self.versionen.setIconSize(QSize(48, 48) if an else QSize(72, 72))
         self.versionen.setGridSize(QSize(92, 84) if an else QSize(100, 108))
-        self.versionen.setMinimumHeight(112 if an else VERSIONEN_HOEHE)
-        self.versionen.setMinimumWidth(200 if an else 0)
+        self.versionen.setMinimumHeight(VERSIONEN_KLEIN if an else VERSIONEN_HOEHE)
+        self.versionen.setMaximumHeight(VERSIONEN_KLEIN if an and getattr(self, "_hoehe_knapp", False) else VERSIONEN_HOEHE + 12)
 
     def vergleich_aktiv(self) -> tuple[int, int] | None:
         """(links, rechts) im Vergleichsmodus, sonst None."""
@@ -1685,6 +1737,56 @@ class Ansicht3DSeite(QWidget):
             self.wl_uebersicht = knopf("Zurück zur Übersicht", "primaer", lambda: self.kontext.gehe_zu.emit("abnahme"))
             lay.addWidget(self.wl_uebersicht)
         self.warteleiste.show()
+        self._leisten_reihe_ordnen(neu=True)
+
+    def leisten_kompakt(self) -> bool:
+        """AU4: stehen Warte- und Rundenleiste gerade gemeinsam (kurz) in einer Zeile?"""
+        return self._leisten_kompakt
+
+    def _leisten_reihe_ordnen(self, neu: bool = False):
+        """AU4: Sind Warte- und Rundenleiste beide da, teilen sie sich eine Zeile: „Wartet auf dich …“ links (‹ ›
+        statt „‹ Vorheriges · Nächstes ›“), rechts die Runde kurz („📋 Runde 2: 1 Rückgabe · 4 min  ✓ Runde fertig“, der
+        volle Text steht im Tooltip). Ist nur eine da, bekommt sie die ganze Breite und die langen Texte."""
+        if not hasattr(self, "leisten_reihe"):
+            return
+        beide = not self.warteleiste.isHidden() and not self.rundenleiste.isHidden()
+        if beide != self._leisten_kompakt or neu:
+            self._leisten_kompakt = beide
+            self.rundenleiste.kompakt(beide)
+            lr = self.leisten_reihe.layout()
+            lr.setStretchFactor(self.rundenleiste, 0 if beide else 1)
+            for b, lang, kurz in ((getattr(self, "wl_zurueck", None), "‹ Vorheriges", "‹"),
+                                  (getattr(self, "wl_vor", None), "Nächstes ›", "›")):
+                if b is not None:
+                    b.setText(kurz if beide else lang)
+                    b.setMinimumWidth(34 if beide else 0)
+        self.leisten_reihe.setVisible(not self.warteleiste.isHidden() or not self.rundenleiste.isHidden())
+
+    WERKZEUG_KURZ = (("b_ego", "👣 Begehen (Ego)", "👣 Begehen"), ("draht", "🕸️ Drahtgitter", "🕸️ Draht"),
+                     ("b_vergleich", "⇄ Vergleichen", "⇄ Vergleich"), ("ohne_farbe", "⬜ Ohne Farbe", "⬜ Grau"))
+
+    def _werkzeug_kurz_pruefen(self):
+        """AU4: Bräche die Werkzeugleiste mit den langen Beschriftungen in eine zweite Zeile um, werden einige Texte kürzer
+        (Begehen, Draht, Vergleich, Grau – die Hovercards erklären weiter). Spart bei 1080p/125 % eine ganze Zeile."""
+        leiste = getattr(self, "werkzeugleiste", None)
+        if leiste is None or leiste.width() <= 0:
+            return
+        teile = [(self.knoepfe.get(n) if n in self.knoepfe else getattr(self, n, None), lang, kurz)
+                 for n, lang, kurz in self.WERKZEUG_KURZ]
+        lay = leiste.layout()
+        m = lay.contentsMargins()
+        sichtbar = [lay.itemAt(i).widget() for i in range(lay.count())
+                    if lay.itemAt(i).widget() is not None and not lay.itemAt(i).widget().isHidden()]
+        lang_breite = {b: b.fontMetrics().horizontalAdvance(lang) - b.fontMetrics().horizontalAdvance(b.text())
+                       for b, lang, _k in teile if b is not None}
+        braucht = (sum(w.sizeHint().width() + lang_breite.get(w, 0) for w in sichtbar)
+                   + getattr(lay, "_abstand", lay.spacing()) * max(0, len(sichtbar) - 1) + m.left() + m.right())
+        kurz_an = braucht > leiste.width()
+        if kurz_an != getattr(self, "_werkzeug_kurz", False):
+            self._werkzeug_kurz = kurz_an
+            for b, lang, kurz in teile:
+                if b is not None:
+                    b.setText(kurz if kurz_an else lang)
 
     def _wl_waehle(self, v: dict):
         self._wl_hinweis = None
@@ -2330,6 +2432,7 @@ class Ansicht3DSeite(QWidget):
         """Zustände der gezeigten Version ermitteln und als Chips zeigen. Gleiches Modell: der gewählte Zustand bleibt
         (wenn es ihn in der neuen Version gibt), sonst Ruhe."""
         glb = Path(glb) if glb else None
+        self._clip_ton_laden(glb)
         alt = self.zustand()
         daten = kern.wert("zustaende.ermitteln", glb, standard=None) if glb is not None and glb.is_file() else None
         self._zdaten = daten or {"zustaende": [], "gelenke": [], "clips": []}
@@ -2347,6 +2450,14 @@ class Ansicht3DSeite(QWidget):
             self.ansicht.zustand_setzen(self.zustand_spec(), weich=False)
             self._setze_abspielen(False)
 
+    def _clip_ton_laden(self, glb: Path | None):
+        """AU4: Töne der gezeigten Version (beilagen/ton.json) für die Clip-Leiste lesen."""
+        k = self.kontext
+        if glb is None or not k.projekt or k.version is None:
+            self.clip_ton.laden(None, None, None, None)
+        else:
+            self.clip_ton.laden(k.projekt, k.bereich, k.modell, k.version)
+
     def _zustand_leiste_bauen(self):
         zs = self._zdaten.get("zustaende", [])
         if self.zustand_segment is not None:
@@ -2355,6 +2466,7 @@ class Ansicht3DSeite(QWidget):
             self.zustand_segment = None
         self.clipleiste.setze(self._zdaten)
         self.clipleiste.vergleich(self._vgl_version is not None)
+        self.ton_knoepfe.aktualisieren()
         self._hilfe_sichtbar()
         if len(zs) < 2:
             self.zustand_leiste.hide()

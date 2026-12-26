@@ -249,7 +249,9 @@ def test_entscheiden_leiste_und_runde_fertig(fenster, ws):
     assert not s.rundenleiste.isVisibleTo(s)
     s._abnehmen()
     warte(sek=0.2)
-    assert s.rundenleiste.isVisibleTo(s) and "Bewertungsrunde 2: 1 Abnahme" in s.rundenleiste.text.text()
+    # AU4: neben „Wartet auf dich“ steht die Runde kurz („📋 Runde 2: …“), der lange Text im Tooltip
+    assert s.rundenleiste.isVisibleTo(s) and "Runde 2: 1 Abnahme" in s.rundenleiste.text.text()
+    assert "Bewertungsrunde 2: 1 Abnahme" in (s.rundenleiste.text.text() + s.rundenleiste.text.toolTip())
     assert runden.stand(p)["modelle"] == ["kleinwagen"]
 
 

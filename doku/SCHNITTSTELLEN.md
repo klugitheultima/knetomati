@@ -351,5 +351,43 @@ herkunft {werkzeug, modell, lizenz, instruct, text, seed}}`. Referenz 5–30 s (
   „🎲 Neu erzeugen …“ (gezeigte Variante neu, Basis = gezeigte Version) und „➕ Variante anlegen“, Versionsliste
   „v<n> · Variante <k>“; Aufnahme „🤖 Alle Zeilen einer Figur …“ und „de | en nebeneinander“. `GeraeuschDialog`,
   `erzeugen.einreihen(fenster, kontext, tid, prompt, …)`, `erzeugen.neu_erzeugen(fenster, kontext, daten, tid?, auftrag?)`.
-- **Später (3D-Welt, noch kein Knopf):** siehe AU3-Bericht – Knopf „🔊 Ton an Clip“ in der Clipleiste ruft
-  `ton_clip.ton_an_clip` und spielt den Ton synchron zum Clip.
+- **3D-Welt:** seit AU4 gebaut, siehe §11.
+
+## 11. Ton am Clip in der 3D-Welt, Layout bei 1080p/125 % (AU4) – `app/ui/clip_ton.py`, `core/dienste/ton_clip.py`
+
+- **Kern (ohne Qt):**
+  - `ton_clip.wiedergabe(projekt, bereich, modell, version)` → `{clips: {clip: [ereignis …]}, zustaende: {…}, fehlt: [ids]}`.
+    Jedes Ereignis ist die Kopie aus `beilagen/ton.json` plus `tid`, `name` (des Ton-Objekts), `lokal` (Master
+    `ton.wav` je Variante, neueste nicht verworfene Version) und `bereich_s` ((start, ende) in s aus
+    `loop_start_sample`/`loop_end_sample`/`sample_rate_hz`, sonst None). Je Clip nach `zeit_s` sortiert.
+  - `ton_clip.lokale_dateien(projekt, tid)`, `ton_clip.ereignis_text(e, name)` („Name · bei 0,4 s · einmal · am Knoten X“),
+    `ton_clip.ton_auswahl(projekt, modell, clip)` (Töne mit Version, ohne Stimmen; `passt` 2 = Bezug auf diesen Clip,
+    1 = dieses Modell; `schleife`), `ton_clip.neue_id(projekt, bereich, modell, tid, clip, art, version)`
+    (`<ton>_<clip>_<art>`, frei: `_2`, `_3` …), `ton_clip.knoten_pfade(glb_json)`; `modell_info` hat zusätzlich `pfade`.
+- **Wiedergabe `ClipTon(ansicht, parent, ausgabe=None)`:** hört auf `Ansicht3D.clip_stand` ({name, zeit, dauer, laeuft,
+  tempo, schleife, ende}) und rechnet mit einem 15-ms-Takt dazwischen weiter (abgewickelte Zeit = Durchlauf × Dauer +
+  Zeit). Jedes Ereignis löst je Durchlauf genau einmal aus. `einmal` spielt eine zufällige Variante; `start` startet die
+  Schleife `loop_id` (Anlauf von vorn, danach nur `bereich_s`); `stop` beendet sie (anderer Ton als beim Start: einmal
+  als Auslauf). Pause, Ziehen am Regler, Stopp, anderer Clip, `hideEvent` der Seite und Stumm beenden alles; Clip-Ende
+  ohne Schleife: Rest auslösen, Schleifen aus. Spieler = `app.ui.ton.spieler.Spieler` (QtMultimedia). Offscreen
+  (`platformName` offscreen/minimal) oder `KNETOMATI_STUMM=1`: keine Spieler, nur `protokoll` und Signal
+  `ausgeloest({id, art, clip, zeit_s, datei, stumm, aktion, loop_id})`. `laden(projekt, bereich, modell, version)`,
+  `neu_laden()`, `ereignisse(clip)`, `anzahl()`, `stumm_setzen(an)` (Merker `clip_ton_stumm`), `probe(e)`,
+  `alles_stopp()`, `laeuft()` (aktive Schleifen).
+- **Oberfläche:** `TonKnoepfe(seite, clipleiste, clip_ton)`: „🔊 n“ bzw. „🔊+“ direkt hinter der Clip-Auswahl
+  (`ClipLeiste.ton_knoepfe`), Hovercard listet die Töne; Klick ohne Ton öffnet `TonZuordnenDialog`, sonst ein Menü je
+  Ton mit Probehören / Ändern … / In „Ton kneten“ öffnen (`fenster.ton_oeffnen`) / Entfernen und „➕ Ton zuordnen …“.
+  „🔈 Ton an / 🔇 Ton aus“ steht unter der Bühne neben „Rechte Taste“ (nur wenn die Version Clip-Töne hat).
+  `ClipLeiste.ton_markieren({clip: n})` setzt „🔊“ hinter Clips mit Ton im Ausklappfeld bzw. „· 🔊 n Töne“ in der Liste,
+  `ClipLeiste.ton_marken([s])` zeichnet ▼-Marken auf den Zeitregler. `TonZuordnenDialog(seite, (p, b, m, v), clips, clip,
+  zeit, knoten, ereignis?)`: Ton (passende mit ★ zuerst), Clip, Zeitpunkt (Vorgabe: Stelle des Clips), Art (Segment
+  einmal / Schleife an / Schleife aus mit Erklärung), Knoten (Pfade aus dem GLB, frei editierbar; Vorgabe: im Prüfstand
+  gewähltes Gelenk), Ampel aus `ton_an_clip(nur_pruefen=True)`. Ändern behält die ID, solange Clip und Art gleich
+  bleiben; sonst neue ID und die alte wird entfernt. Ton-Detail: „🧊 Zum Modell“ (über `bezug`, nicht bei `zustand`).
+- **Layout (Rest aus LA1):** Warte- und Rundenleiste stehen in `Ansicht3DSeite.leisten_reihe` nebeneinander. Sind beide
+  sichtbar, sind sie kurz (`leisten_kompakt()`; `RundenLeiste.kompakt(an)` / `ist_kompakt()`: „📋 Runde n: … · x min“
+  und „✓ Runde fertig“, der lange Text im Tooltip; Warteleiste „‹“/„›“). Die Werkzeugleiste kürzt Beschriftungen
+  (`WERKZEUG_KURZ`: Begehen, Draht, Vergleich, Grau), wenn sie sonst umbräche. Fiele die Bühne unter `BUEHNE_ZIEL` = 300
+  px, entfällt die Vergleichszeile („v2 gegenüber v1 …“, steht auch in „Modell & Prüfung“) und die Versionsleiste
+  zeigt kleine Kacheln (`VERSIONEN_KLEIN` = 112). Ergebnis bei 1536×832 mit beiden Leisten: Bühne ≈ 320 px (einzeilige
+  Clip-Leiste) bzw. ≈ 290 px (zweizeilige, z. B. bei langer Clip-Pose).

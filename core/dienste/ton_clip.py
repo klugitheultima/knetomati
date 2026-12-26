@@ -11,7 +11,11 @@ Format der Spiel-Session (siehe ``ton.beilage_pruefen``)::
 ``ton_an_clip`` hängt ein Ton-Objekt (alle Varianten) an einen Clip bzw. Zustand: ``dateien`` sind die Lieferpfade der
 Varianten nach dem Projektprofil (``ton.lieferpfad``, z. B. ``…_{nr}.ogg``). Zusätzlich zur Formatprüfung wird gegen das
 Modell geprüft (gibt es den Clip, liegt ``zeit_s`` im Clip, gibt es den Knoten?) – das sind Warnungen, keine Fehler.
-Das Ton-Objekt bekommt ``bezug`` {modell, clip}. Ohne Qt; die App bekommt später einen Knopf in der 3D-Welt.
+Das Ton-Objekt bekommt ``bezug`` {modell, clip}. Ohne Qt.
+
+AU4 (3D-Welt): ``wiedergabe`` liefert je Clip die Ereignisse mit den **lokalen** Master-Dateien (ton.wav je Variante),
+damit die Clip-Leiste den Ton beim Abspielen synchron mitspielen kann; ``ton_auswahl`` die Töne für den Dialog „Ton
+zuordnen“ (passender Bezug zuerst), ``neue_id`` eine stabile, freie Ereignis-ID.
 """
 from __future__ import annotations
 
@@ -20,6 +24,8 @@ from pathlib import Path
 from core.dienste import _datei as d
 
 DATEI = "ton.json"
+ARTEN = ("einmal", "start", "stop")
+ART_TEXT = {"einmal": "einmal", "start": "Schleife an", "stop": "Schleife aus"}
 
 
 def _version_dir(projekt: str, bereich: str, modell: str, version: int | None) -> Path:
@@ -49,11 +55,34 @@ def modell_info(vd) -> dict:
     """{clips: {name: dauer_s}, knoten: {name …}} aus modell.glb (leer, wenn es kein GLB gibt)."""
     glb = Path(vd) / "modell.glb"
     if not glb.is_file():
-        return {"clips": {}, "knoten": set(), "glb": False}
+        return {"clips": {}, "knoten": set(), "glb": False, "pfade": []}
     from core.dienste import gelenke, glb as glb_info
     j = glb_info._json_chunk(glb)
     return {"clips": {c["name"]: c["dauer_s"] for c in gelenke.clips(j)},
-            "knoten": {n.get("name") for n in j.get("nodes", []) if n.get("name")}, "glb": True}
+            "knoten": {n.get("name") for n in j.get("nodes", []) if n.get("name")}, "glb": True,
+            "pfade": knoten_pfade(j)}
+
+
+def knoten_pfade(j: dict) -> list[str]:
+    """AU4: lokale Knotenpfade („Wurzel/Tuer“) aller benannten Knoten der Szene, in Baumreihenfolge."""
+    nodes = j.get("nodes") or []
+    szenen = j.get("scenes") or []
+    wurzeln = (szenen[int(j.get("scene") or 0)].get("nodes") if szenen else None) or \
+        [i for i in range(len(nodes)) if not any(i in (n.get("children") or []) for n in nodes)]
+    out: list[str] = []
+
+    def gehe(i: int, vor: str, tiefe: int):
+        if not (0 <= i < len(nodes)) or tiefe > 64:
+            return
+        name = nodes[i].get("name") or ""
+        pfad = f"{vor}/{name}" if vor and name else (name or vor)
+        if name:
+            out.append(pfad)
+        for k in nodes[i].get("children") or []:
+            gehe(int(k), pfad, tiefe + 1)
+    for w in wurzeln:
+        gehe(int(w), "", 0)
+    return out
 
 
 def gegen_modell(daten: dict, info: dict) -> list[str]:
@@ -166,3 +195,109 @@ def ton_an_clip(projekt: str, bereich: str, modell: str, version: int | None = N
                 pass
     return {"pfad": str(vd / "beilagen" / DATEI), "version": int(vd.name[1:]), "daten": daten, "fehler": fehler,
             "warnungen": warnungen, "geschrieben": geschrieben}
+
+
+# ---------------------------------------------------------------------------------------------- AU4: 3D-Welt
+def lokale_dateien(projekt: str, tid: str) -> list[str]:
+    """Master-Dateien (``ton.wav``) aller Varianten eines Ton-Objekts zum Vorhören – je Variante die neueste nicht
+    verworfene Version. Leer, wenn es keine gibt."""
+    from core.dienste import geraeusche, ton
+    try:
+        td = ton.ton_pfad(projekt, tid)
+    except FileNotFoundError:
+        return []
+    out = []
+    for _nr, vs in geraeusche.varianten(projekt, tid).items():
+        for n in reversed(vs):
+            vd = td / "versionen" / f"v{n}"
+            if ton.manifest_lesen(vd).get("status") != "verworfen" and (vd / "ton.wav").is_file():
+                out.append(str(vd / "ton.wav"))
+                break
+    return out
+
+
+def ereignis_text(e: dict, name: str = "") -> str:
+    """„Tür knallt · 0,4 s · einmal“ (für Menü, Tooltip, Liste)."""
+    wann = (f"Zustand {e['zustand']}" if e.get("zustand") else
+            f"bei {float(e.get('zeit_s') or 0):.1f} s".replace(".", ","))
+    teile = [name or str(e.get("ton") or e.get("id") or "Ton"), wann, ART_TEXT.get(e.get("art"), str(e.get("art") or ""))]
+    if e.get("knoten"):
+        teile.append(f"am Knoten {str(e['knoten']).split('/')[-1]}")
+    return " · ".join(t for t in teile if t)
+
+
+def wiedergabe(projekt: str, bereich: str, modell: str, version: int | None = None) -> dict:
+    """Ereignisse der Beilage zum Vorhören in der 3D-Ansicht.
+
+    Rückgabe {clips: {clip: [ereignis …]}, zustaende: {zustand: [ereignis …]}, fehlt: [ids ohne lokale Datei]}. Jedes
+    Ereignis ist eine Kopie aus ``beilagen/ton.json`` plus ``name`` (des Ton-Objekts), ``tid``, ``lokal`` (Master-Dateien
+    der Varianten) und ``bereich_s`` ((start, ende) in s aus loop_start_sample/loop_end_sample, sonst None).
+    Je Clip nach ``zeit_s`` sortiert."""
+    from core.dienste import ton
+    try:
+        vd = _version_dir(projekt, bereich, modell, version)
+    except (FileNotFoundError, ValueError):
+        return {"clips": {}, "zustaende": {}, "fehlt": []}
+    daten = lesen(vd)
+    clips: dict[str, list[dict]] = {}
+    zustaende: dict[str, list[dict]] = {}
+    fehlt = []
+    namen: dict[str, str] = {}
+    for e in daten.get("ereignisse") or []:
+        if not isinstance(e, dict):
+            continue
+        x = dict(e)
+        tid = ton.ton_id(str(x.get("ton") or "")) if x.get("ton") else ""
+        x["tid"] = tid
+        if tid and tid not in namen:
+            try:
+                namen[tid] = ton.lade(projekt, tid).get("name", tid)
+            except FileNotFoundError:
+                namen[tid] = tid
+        x["name"] = namen.get(tid) or (str(x.get("dateien", [""])[0]).rsplit("/", 1)[-1] if x.get("dateien") else x.get("id", ""))
+        x["lokal"] = lokale_dateien(projekt, tid) if tid else []
+        if not x["lokal"]:
+            fehlt.append(x.get("id"))
+        sr = x.get("sample_rate_hz")
+        x["bereich_s"] = ((float(x["loop_start_sample"]) / float(sr), float(x["loop_end_sample"]) / float(sr))
+                          if sr and x.get("loop_start_sample") is not None and x.get("loop_end_sample") is not None else None)
+        if x.get("zustand"):
+            zustaende.setdefault(str(x["zustand"]), []).append(x)
+        elif x.get("clip") is not None:
+            clips.setdefault(str(x["clip"]), []).append(x)
+    for liste in clips.values():
+        liste.sort(key=lambda e: float(e.get("zeit_s") or 0))
+    return {"clips": clips, "zustaende": zustaende, "fehlt": fehlt}
+
+
+def ton_auswahl(projekt: str, modell: str | None = None, clip: str | None = None) -> list[dict]:
+    """Töne für „Ton zuordnen“: alle Ton-Objekte mit mindestens einer Version (keine Stimmen), passende zuerst –
+    Bezug = dieser Clip, dann = dieses Modell, dann der Rest nach Name. Je Eintrag aus ``ton.liste`` plus ``passt``
+    (2 Clip, 1 Modell, 0 sonst) und ``schleife`` (gespeicherte Schleife vorhanden)."""
+    from core.dienste import ton
+    out = []
+    for t in ton.liste(projekt):
+        if not t.get("versionen") or t.get("art") == "stimme":
+            continue
+        try:
+            voll = ton.lade(projekt, t["id"])
+        except FileNotFoundError:
+            continue
+        bz = voll.get("bezug") or {}
+        passt = 2 if modell and bz.get("modell") == modell and clip and bz.get("clip") == clip else \
+            (1 if modell and bz.get("modell") == modell else 0)
+        out.append({**t, "passt": passt, "schleife": bool(voll.get("schleife"))})
+    out.sort(key=lambda t: (-t["passt"], str(t.get("name", "")).lower()))
+    return out
+
+
+def neue_id(projekt: str, bereich: str, modell: str, tid: str, clip: str, art: str, version: int | None = None) -> str:
+    """Stabile, in der Beilage noch freie Ereignis-ID: ``<ton>_<clip>_<art>`` (bei Bedarf ``_2``, ``_3`` …)."""
+    try:
+        vorhanden = {e.get("id") for e in lesen(_version_dir(projekt, bereich, modell, version)).get("ereignisse") or []
+                     if isinstance(e, dict)}
+    except FileNotFoundError:
+        vorhanden = set()
+    from core.dienste import ton
+    basis = d.slug(f"{ton.ton_id(tid)}_{clip}_{art}")
+    return d.eindeutig(basis, lambda k: k in vorhanden)
