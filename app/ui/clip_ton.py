@@ -13,6 +13,12 @@
 - Wiedergabe über ``app.ui.ton.spieler.Spieler`` (QtMultimedia) wie in der Ton-Welt. Offscreen (Tests,
   ``--offscreen-test``) oder mit ``KNETOMATI_STUMM=1`` entstehen keine Spieler: alles läuft stumm, die Auslösungen
   stehen in ``protokoll`` (Signal ``ausgeloest``).
+- AU5: Ereignisse mit ``zustand`` statt Clip spielen beim **Umschalten des Zustands** (``zustand_wechsel``): Zustands-
+  Chips der Clip-Leiste (Quelle ``leiste``) bzw. Schadenszustand im Prüfstand (Quelle ``pruefstand``). Verglichen wird
+  über ``ton_clip.zustand_kandidaten`` (id, Name, ``zustand``; „Ruhe“ = „intakt“). ``einmal`` spielt beim Betreten,
+  ``start`` startet eine Schleife, die läuft, solange der Zustand gilt (Dauerbetrieb), ``stop`` beendet eine Schleife
+  (anderer Ton: Auslauf). Gleicher Zustand noch einmal: nichts. Ein Clip stoppt diese Töne nicht; Seitenwechsel, 🔇,
+  neues Modell und das Schließen des Prüfstands schon.
 - ``TonKnoepfe``: „🔊“ am Clip (Zahl der Töne; Klick: Menü mit Probehören, Ändern, „In Ton kneten öffnen“, Entfernen,
   „Ton zuordnen …“) und „🔈 Ton an / 🔇 Ton aus“ unter der Bühne zum Stummschalten (gemerkt; nur sichtbar, wenn die
   Version Clip-Töne hat). ``TonZuordnenDialog``: Ton, Clip, Zeitpunkt, Art, Knoten –
@@ -81,6 +87,9 @@ class ClipTon(QObject):
         self._anker = (0.0, 0.0, 1.0)                  # (abgewickelte Zeit, monotonic, Tempo) der letzten Meldung
         self._einmal: dict[tuple, object] = {}         # (Ereignis-ID, Datei) -> Spieler
         self._schleifen: dict[str, tuple] = {}         # loop_id -> (Spieler, tid)
+        self._z_einmal: dict[tuple, object] = {}       # AU5: Zustands-Töne (eigene Spieler, ein Clip stoppt sie nicht)
+        self._z_schleifen: dict[str, tuple] = {}       # loop_id -> (Spieler, tid, Quelle)
+        self._z_stand: dict[str, frozenset] = {}       # Quelle (leiste|pruefstand) -> Schlüssel des aktuellen Zustands
         self._takt = QTimer(self)
         self._takt.setInterval(TAKT_MS)
         self._takt.timeout.connect(self._schritt)
@@ -92,9 +101,11 @@ class ClipTon(QObject):
         self.alles_stopp()
         self._clip = None
         self._takt.stop()
-        for sp in self._einmal.values():
+        for sp in list(self._einmal.values()) + list(self._z_einmal.values()):
             sp.deleteLater()
         self._einmal = {}
+        self._z_einmal = {}
+        self._z_stand = {}
         self.fuer = (projekt, bereich, modell, version) if projekt and bereich and modell and version is not None else None
         if self.fuer is None:
             self.plan = {"clips": {}, "zustaende": {}, "fehlt": []}
@@ -114,7 +125,17 @@ class ClipTon(QObject):
         return {c: len(l) for c, l in (self.plan.get("clips") or {}).items() if l}
 
     def hat_toene(self) -> bool:
-        return bool(self.anzahl())
+        return bool(self.anzahl()) or bool(self.zustand_anzahl())
+
+    def zustand_anzahl(self) -> dict[str, int]:
+        """AU5: {zustand: Zahl der Töne} der Version."""
+        return {z: len(l) for z, l in (self.plan.get("zustaende") or {}).items() if l}
+
+    def zustand_ereignisse(self, zustand) -> list[dict]:
+        """AU5: Ereignisse, die zu einem Zustand (Eintrag aus zustaende.ermitteln oder Name) gehören."""
+        from core.dienste.ton_clip import zustand_kandidaten, zustand_schluessel
+        k = zustand_kandidaten(zustand)
+        return [e for z, l in (self.plan.get("zustaende") or {}).items() if zustand_schluessel(z) in k for e in l]
 
     def stumm_setzen(self, an: bool):
         self.stumm = bool(an)
@@ -138,7 +159,7 @@ class ClipTon(QObject):
             return
         if not name or not st.get("laeuft"):                          # Pause, Regler gezogen, Stopp
             if self._clip is not None or self._schleifen:
-                self.alles_stopp()
+                self.clip_stopp()
             self._clip = None
             self._takt.stop()
             return
@@ -148,7 +169,7 @@ class ClipTon(QObject):
         jetzt = time.monotonic()
         if name != self._clip:
             if self._clip is not None:
-                self.alles_stopp()
+                self.clip_stopp()
             self._clip, self._dauer = name, dauer
             self._pos = -1e-6 if zeit < 0.02 else zeit                 # vom Anfang: auch Töne bei 0 s
             self._anker = (max(zeit, 0.0), jetzt, tempo)
@@ -240,32 +261,36 @@ class ClipTon(QObject):
             return None
         return sp
 
-    def _einmal_spielen(self, e: dict, datei: str):
+    def _einmal_spielen(self, e: dict, datei: str, ablage: dict | None = None):
+        ablage = self._einmal if ablage is None else ablage
         key = (e.get("id"), datei)
-        sp = self._einmal.get(key)
+        sp = ablage.get(key)
         if sp is None:
-            if len(self._einmal) >= EINMAL_MAX:
+            if len(ablage) >= EINMAL_MAX:
                 return
             sp = self._spieler()
             if sp is None:
                 return
             sp.laden(datei)
-            self._einmal[key] = sp
+            ablage[key] = sp
         sp.stop()
         sp.abspielen()
 
     def _schleife_an(self, e: dict, datei: str):
         lid = e.get("loop_id") or e.get("id")
+        self._schleifen[lid] = (self._schleife_spieler(e, datei), e.get("tid"))
+
+    def _schleife_spieler(self, e: dict, datei: str):
+        """Spieler für eine Schleife (None ohne Ausgabe: dann wird die Schleife nur gemerkt, Tests sehen sie)."""
         sp = self._spieler()
         if sp is None:
-            self._schleifen[lid] = (None, e.get("tid"))                  # stumm: nur merken (Tests sehen die Schleife)
-            return
+            return None
         sp.laden(datei)
         sp.schleife = True
         sp.bereich = None
         sp.abspielen()                                                  # Anlauf von vorn …
         sp.bereich = e.get("bereich_s")                                 # … danach nur der Schleifenbereich
-        self._schleifen[lid] = (sp, e.get("tid"))
+        return sp
 
     def _schleife_aus(self, e: dict, datei: str | None):
         lid = e.get("loop_id") or e.get("id")
@@ -283,11 +308,86 @@ class ClipTon(QObject):
                 sp.deleteLater()
         self._schleifen = {}
 
-    def alles_stopp(self):
-        """Alle Töne aus (Pause, Ziehen, Stopp, Seitenwechsel, 🔇)."""
+    def clip_stopp(self):
+        """Töne der Clips aus (Pause, Ziehen, Stopp, anderer Clip) – Zustands-Töne laufen weiter."""
         for sp in self._einmal.values():
             sp.stop()
         self._schleifen_stopp()
+
+    def alles_stopp(self):
+        """Alle Töne aus (Seitenwechsel, 🔇, neues Modell) – auch die der Zustände."""
+        self.clip_stopp()
+        for sp in self._z_einmal.values():
+            sp.stop()
+        self._z_schleifen_stopp()
+
+    def laeuft_zustand(self) -> list[str]:
+        """AU5: loop_ids der gerade klingenden Zustands-Schleifen (für Tests)."""
+        return list(self._z_schleifen)
+
+    # ---------- AU5: Zustände ----------
+    def _z_schleifen_stopp(self, quelle: str | None = None, ausser: set | None = None):
+        for lid in [l for l, (_sp, _t, q) in self._z_schleifen.items()
+                    if (quelle is None or q == quelle) and l not in (ausser or set())]:
+            sp, _tid, _q = self._z_schleifen.pop(lid)
+            if sp is not None:
+                sp.stop()
+                sp.deleteLater()
+
+    def zustand_merken(self, quelle: str, zustand):
+        """Zustand als „aktuell“ merken, ohne etwas abzuspielen (z. B. beim Öffnen des Prüfstands)."""
+        from core.dienste.ton_clip import zustand_kandidaten
+        self._z_stand[quelle] = frozenset(zustand_kandidaten(zustand))
+
+    def zustand_ende(self, quelle: str):
+        """Die Zustände dieser Quelle gelten nicht mehr (Prüfstand zu): ihre Schleifen enden."""
+        self._z_schleifen_stopp(quelle)
+        self._z_stand.pop(quelle, None)
+
+    def zustand_wechsel(self, quelle: str, zustand) -> list[dict]:
+        """Zustand umgeschaltet (``zustand``: Eintrag aus zustaende.ermitteln bzw. Name des Prüfstand-Zustands).
+        Spielt die Ereignisse dieses Zustands; Schleifen des vorigen Zustands derselben Quelle enden, außer der neue
+        Zustand startet dieselbe Schleife. Rückgabe: die ausgelösten Protokolleinträge."""
+        from core.dienste.ton_clip import zustand_kandidaten
+        k = frozenset(zustand_kandidaten(zustand))
+        if self._z_stand.get(quelle) == k:
+            return []
+        self._z_stand[quelle] = k
+        liste = self.zustand_ereignisse(zustand)
+        bleiben = {e.get("loop_id") or e.get("id") for e in liste if e.get("art") == "start"}
+        self._z_schleifen_stopp(quelle, ausser=bleiben)
+        out = []
+        for e in liste:
+            out.append(self._zustand_ausloesen(e, quelle))
+        return out
+
+    def _zustand_ausloesen(self, e: dict, quelle: str) -> dict:
+        art = e.get("art") or "einmal"
+        datei = random.choice(e["lokal"]) if e.get("lokal") else None
+        lid = e.get("loop_id") or e.get("id")
+        if art == "einmal":
+            aktion = "spielen" if datei else "nichts"
+        elif art == "start":
+            aktion = "nichts" if (lid in self._z_schleifen or not datei) else "schleife_an"
+        else:
+            aktion = "schleife_aus"
+        eintrag = {"id": e.get("id"), "art": art, "clip": None, "zustand": e.get("zustand"), "quelle": quelle,
+                   "zeit_s": None, "datei": datei, "stumm": self.stumm, "aktion": aktion, "loop_id": e.get("loop_id")}
+        self.protokoll = (self.protokoll + [eintrag])[-200:]
+        if not self.stumm:
+            if aktion == "spielen":
+                self._einmal_spielen(e, datei, self._z_einmal)
+            elif aktion == "schleife_an":
+                self._z_schleifen[lid] = (self._schleife_spieler(e, datei), e.get("tid"), quelle)
+            elif aktion == "schleife_aus":
+                sp, tid, _q = self._z_schleifen.pop(lid, (None, None, None))
+                if sp is not None:
+                    sp.stop()
+                    sp.deleteLater()
+                if datei and tid is not None and e.get("tid") and e.get("tid") != tid:
+                    self._einmal_spielen(e, datei, self._z_einmal)        # anderer Ton: Auslauf
+        self.ausgeloest.emit(eintrag)
+        return eintrag
 
     def probe(self, e: dict):
         """Ein Ereignis einmal vorhören (Menü „▶ Probehören“) – auch ohne laufenden Clip."""
@@ -310,8 +410,9 @@ class TonKnoepfe(QObject):
         self.b_stumm = knopf("🔈 Ton an", "werkzeug", checkbar=True, klick=lambda an: self.ton.stumm_setzen(bool(an)))
         self.b_stumm.setObjectName("clip_ton_stumm")
         self.b_stumm.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        karte(self.b_stumm, "Clip-Töne stumm", "Schaltet die Töne aus, die beim Abspielen der Clips mitlaufen – und wieder "
-              "an. Die Zuordnung bleibt.", "", "Wird gemerkt, bis du wieder klickst.")
+        karte(self.b_stumm, "Clip-Töne stumm", "Schaltet die Töne aus, die beim Abspielen der Clips und beim Umschalten "
+              "der Zustände (z. B. Tür auf/zu, Schaden) mitlaufen – und wieder an. Die Zuordnung bleibt.", "",
+              "Wird gemerkt, bis du wieder klickst.")
         self.b_stumm.setChecked(ton.stumm)
         self._stumm_anzeigen(ton.stumm)
         self.menue: QMenu | None = None
@@ -336,7 +437,8 @@ class TonKnoepfe(QObject):
         liste = self.ton.ereignisse(clip)
         an_clip = clip is not None and self.ton.fuer is not None
         self.b_ton.setVisible(an_clip)
-        self.b_stumm.setVisible(an_clip and self.ton.hat_toene())
+        self.b_stumm.setVisible((an_clip and self.ton.hat_toene()) or (self.ton.fuer is not None
+                                                                         and bool(self.ton.zustand_anzahl())))
         n = len(liste)
         self.b_ton.setText(f"🔊 {n}" if n else "🔊+")
         self.b_ton.setStyleSheet(f"color: {FARBEN['cyan']}; font-weight: 700;" if n else f"color: {FARBEN['dim']};")
@@ -432,10 +534,13 @@ class TonKnoepfe(QObject):
         erg = d.ergebnis
         if not erg:
             return None
-        if erg.get("warnungen"):
-            self.seite._meld("Ton zugeordnet – Hinweis: " + "; ".join(erg["warnungen"]), ok=False)
+        # AU5: der Hinweis „abgenommen – erst mit der nächsten Bereitstellung“ stand schon im Dialog
+        warnungen = [w for w in erg.get("warnungen") or [] if w != getattr(d, "hinweis_abgenommen", None)]
+        if warnungen:
+            self.seite._meld("Ton zugeordnet – Hinweis: " + "; ".join(warnungen), ok=False)
         else:
-            self.seite._meld("Ton zugeordnet – spielt beim Abspielen des Clips mit.")
+            self.seite._meld("Ton zugeordnet – spielt beim Abspielen des Clips mit."
+                             + (" Ins Paket kommt er mit der nächsten Bereitstellung." if erg.get("warnungen") else ""))
         self.ton.neu_laden()
         return erg
 
@@ -458,6 +563,12 @@ class TonZuordnenDialog(_Basis):
         clip = ereignis.get("clip") or clip
         self.lay.insertWidget(0, label("Wähle einen Ton aus „Ton kneten“ und die Stelle im Clip, an der er erklingt. "
                                        "Beim Abspielen in der 3D-Ansicht hörst du ihn dann mit.", "dim", wort=True))
+        # AU5: abgenommene/gelieferte Version – gleich sagen, dass die Beilage erst mit der nächsten Bereitstellung mitgeht
+        self.hinweis_abgenommen = kern.wert("ton_clip.hinweis_abgenommen", seite.kontext.version_dir(), standard="") or ""
+        self.hinweis = label(f"ℹ {self.hinweis_abgenommen}", "warn", wort=True)
+        self.hinweis.setObjectName("tz_hinweis_abgenommen")
+        self.hinweis.setVisible(bool(self.hinweis_abgenommen))
+        self.lay.insertWidget(1, self.hinweis)
         # Ton
         self.toene = kern.wert("ton_clip.ton_auswahl", p, mo, clip, standard=[]) or []
         self.ton = QComboBox()

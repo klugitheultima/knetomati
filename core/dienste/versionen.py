@@ -341,6 +341,12 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
         out += grundriss.pruefpunkte(vd)
     except Exception as e:  # noqa: BLE001
         out.append({"punkt": "Grundriss", "ok": False, "text": f"Grundriss nicht prüfbar: {e}"})
+    # AU5: Ton-Beilage (beilagen/ton.json): Format, Clips/Zustände/Zeitpunkte gegen das Modell, Töne abgenommen – nur wenn da
+    try:
+        from core.dienste import ton_clip
+        out += ton_clip.pruefpunkte(projekt_id, vd)
+    except Exception as e:  # noqa: BLE001
+        out.append({"punkt": "Ton-Beilage", "ok": False, "text": f"Ton-Beilage nicht prüfbar: {e}"})
 
     # VS1: abgelegte Version noch vollständig? (leer trotz Manifest, Dateien fehlen oder geändert) – nur bei Befund
     try:

@@ -16,6 +16,9 @@ Das Ton-Objekt bekommt ``bezug`` {modell, clip}. Ohne Qt.
 AU4 (3D-Welt): ``wiedergabe`` liefert je Clip die Ereignisse mit den **lokalen** Master-Dateien (ton.wav je Variante),
 damit die Clip-Leiste den Ton beim Abspielen synchron mitspielen kann; ``ton_auswahl`` die Töne für den Dialog „Ton
 zuordnen“ (passender Bezug zuerst), ``neue_id`` eine stabile, freie Ereignis-ID.
+
+AU5: Zustände (``zustand_namen``, ``zustand_kandidaten``) für Töne beim Umschalten, ``pruefpunkte`` (Punkt „Ton-Beilage“
+der Prüfliste) und ``hinweis_abgenommen`` für den Dialog.
 """
 from __future__ import annotations
 
@@ -51,16 +54,67 @@ def lesen(vd) -> dict:
     return j
 
 
-def modell_info(vd) -> dict:
-    """{clips: {name: dauer_s}, knoten: {name …}} aus modell.glb (leer, wenn es kein GLB gibt)."""
+def modell_info(vd, mit_zustaenden: bool = False) -> dict:
+    """{clips: {name: dauer_s}, knoten: {name …}} aus modell.glb (leer, wenn es kein GLB gibt). ``mit_zustaenden``
+    (AU5): zusätzlich ``zustaende`` = {Schlüssel: Anzeigename} aller Zustände des Modells (siehe ``zustand_namen``)."""
     glb = Path(vd) / "modell.glb"
     if not glb.is_file():
-        return {"clips": {}, "knoten": set(), "glb": False, "pfade": []}
+        return {"clips": {}, "knoten": set(), "glb": False, "pfade": [], **({"zustaende": {}} if mit_zustaenden else {})}
     from core.dienste import gelenke, glb as glb_info
     j = glb_info._json_chunk(glb)
-    return {"clips": {c["name"]: c["dauer_s"] for c in gelenke.clips(j)},
+    info = {"clips": {c["name"]: c["dauer_s"] for c in gelenke.clips(j)},
             "knoten": {n.get("name") for n in j.get("nodes", []) if n.get("name")}, "glb": True,
             "pfade": knoten_pfade(j)}
+    if mit_zustaenden:
+        info["zustaende"] = zustand_namen(glb)
+    return info
+
+
+# ---------------------------------------------------------------------------------------------- AU5: Zustände
+GRUNDZUSTAENDE = ("ruhe", "intakt")
+
+
+def zustand_schluessel(x) -> str:
+    """Vergleichsschlüssel eines Zustandsnamens: „Tür offen“, „tuer_offen“ und „Tuer-Offen“ sind gleich."""
+    return d.slug(str(x or "")) if str(x or "").strip() else ""
+
+
+def zustand_kandidaten(z: dict | str | None) -> set[str]:
+    """Alle Schlüssel, unter denen ein Zustand in ``ton.json`` gemeint sein kann: id, Name und ``zustand`` (Schaden/
+    Kennzeichen); „Ruhe“ gilt auch als „intakt“."""
+    if z is None:
+        return set()
+    if isinstance(z, str):
+        return {zustand_schluessel(z)} - {""}
+    out = {zustand_schluessel(z.get(k)) for k in ("id", "name", "zustand")}
+    if z.get("art") == "ruhe":
+        out |= set(GRUNDZUSTAENDE)
+    return out - {""}
+
+
+def zustand_namen(glb) -> dict[str, str]:
+    """{Schlüssel: Anzeigename} aller Zustände eines Modells: Zustandsleiste (Ruhe, Clip-/Gelenkstellungen, Zustände aus
+    der Datei), Schadens- und Kennzeichen-Zustände sowie die des Prüfstands. „ruhe“ und „intakt“ gibt es immer."""
+    out = {k: k for k in GRUNDZUSTAENDE}
+    glb = Path(glb)
+    if not glb.is_file():
+        return out
+    try:
+        from core.dienste import zustaende
+        for z in zustaende.ermitteln(glb, mit_schaden=True).get("zustaende") or []:
+            for k in zustand_kandidaten(z):
+                out.setdefault(k, str(z.get("name") or k))
+    except Exception:  # noqa: BLE001 – Zustände sind eine Hilfe
+        pass
+    try:
+        from core.dienste import pruefstand
+        for z in pruefstand.schaden_lesen(glb).get("zustaende") or []:
+            k = zustand_schluessel(z.get("name"))
+            if k:
+                out.setdefault(k, str(z.get("name")))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def knoten_pfade(j: dict) -> list[str]:
@@ -86,25 +140,112 @@ def knoten_pfade(j: dict) -> list[str]:
 
 
 def gegen_modell(daten: dict, info: dict) -> list[str]:
-    """Warnungen: Clip fehlt im GLB, zeit_s außerhalb des Clips, Knoten unbekannt."""
-    w = []
+    """Warnungen: Clip fehlt im GLB, zeit_s außerhalb des Clips, Zustand unbekannt (nur wenn ``info`` ``zustaende``
+    hat), Knoten unbekannt."""
+    return [t for _art, t in befunde_modell(daten, info)]
+
+
+def befunde_modell(daten: dict, info: dict) -> list[tuple[str, str]]:
+    """Wie ``gegen_modell``, aber je Befund mit Art: ``fehler`` (Clip/Zustand fehlt, Zeit außerhalb des Clips) bzw.
+    ``hinweis`` (Knoten unbekannt, kein modell.glb)."""
+    w: list[tuple[str, str]] = []
     if not info.get("glb"):
-        return ["Version ohne modell.glb – Clips und Knoten nicht geprüft"]
+        return [("hinweis", "Version ohne modell.glb – Clips und Knoten nicht geprüft")]
     for e in daten.get("ereignisse") or []:
         if not isinstance(e, dict):
             continue
         wo = f"Ereignis {e.get('id', '?')}"
-        if e.get("clip"):
+        if e.get("clip") and not e.get("zustand"):
             if e["clip"] not in info["clips"]:
-                w.append(f"{wo}: Clip „{e['clip']}“ gibt es im Modell nicht"
-                         + (f" (vorhanden: {', '.join(sorted(info['clips']))})" if info["clips"] else " (Modell ohne Clips)"))
+                w.append(("fehler", f"{wo}: Clip „{e['clip']}“ gibt es im Modell nicht"
+                          + (f" (vorhanden: {', '.join(sorted(info['clips']))})" if info["clips"] else " (Modell ohne Clips)")))
             elif isinstance(e.get("zeit_s"), (int, float)) and info["clips"][e["clip"]] and \
                     not 0 <= float(e["zeit_s"]) <= float(info["clips"][e["clip"]]) + 1e-6:
-                w.append(f"{wo}: zeit_s {e['zeit_s']} liegt außerhalb des Clips (0 … {info['clips'][e['clip']]} s)")
+                w.append(("fehler", f"{wo}: zeit_s {e['zeit_s']} liegt außerhalb des Clips (0 … {info['clips'][e['clip']]} s)"))
+        elif e.get("zustand") and "zustaende" in info and zustand_schluessel(e["zustand"]) not in info["zustaende"]:
+            vorhanden = sorted({v for k, v in info["zustaende"].items() if k not in GRUNDZUSTAENDE})
+            w.append(("fehler", f"{wo}: Zustand „{e['zustand']}“ gibt es im Modell nicht"
+                      + (f" (vorhanden: {', '.join(vorhanden)})" if vorhanden else " (Modell ohne Zustände)")))
         kn = str(e.get("knoten") or "").strip().strip("/")
         if kn and kn not in (".", "") and kn.split("/")[-1] not in info["knoten"]:
-            w.append(f"{wo}: Knoten „{kn}“ gibt es im Modell nicht")
+            w.append(("hinweis", f"{wo}: Knoten „{kn}“ gibt es im Modell nicht"))
     return w
+
+
+def toene_pruefen(projekt: str, daten: dict) -> list[str]:
+    """AU5: Hinweise zu den Ton-Objekten der Ereignisse (``ton: "ton:<id>"``): gibt es sie, und ist je Variante eine
+    Version abgenommen bzw. bereitgestellt? Ereignisse ohne ``ton`` (fremd geschrieben) werden übersprungen."""
+    from core.dienste import geraeusche, ton
+    out, gesehen = [], set()
+    for e in daten.get("ereignisse") or []:
+        if not isinstance(e, dict) or not e.get("ton"):
+            continue
+        tid = ton.ton_id(str(e["ton"]))
+        if tid in gesehen:
+            continue
+        gesehen.add(tid)
+        try:
+            t = ton.lade(projekt, tid)
+        except FileNotFoundError:
+            out.append(f"Ton-Objekt „{tid}“ (Ereignis {e.get('id', '?')}) gibt es nicht mehr")
+            continue
+        name = t.get("name") or tid
+        td = ton.ton_pfad(projekt, tid)
+        offen = []
+        varianten = geraeusche.varianten(projekt, tid) or {}
+        for nr, vs in sorted(varianten.items()):
+            if not any(ton.manifest_lesen(td / "versionen" / f"v{n}").get("status") in ("abgenommen", "bereitgestellt")
+                       for n in vs):
+                offen.append(nr)
+        if not varianten:
+            out.append(f"Ton „{name}“ hat noch keine Version")
+        elif offen:
+            out.append(f"Ton „{name}“ ist noch nicht abgenommen"
+                       + (f" (Variante {', '.join(str(n) for n in offen)})" if len(varianten) > 1 else ""))
+    return out
+
+
+def pruefpunkte(projekt: str | None, version_dir) -> list[dict]:
+    """AU5: Eintrag „Ton-Beilage“ für ``versionen.pruefliste`` – leer, wenn die Version keine ``beilagen/ton.json`` hat.
+
+    ok False: kein gültiges JSON, Formatfehler (``ton.beilage_pruefen``), Clip bzw. Zustand fehlt im Modell, Zeitpunkt
+    außerhalb des Clips. ok None (Hinweis): Knoten unbekannt, kein modell.glb, Ton-Objekt fehlt oder ist nicht
+    abgenommen. Sonst ok True."""
+    import json
+    from core.dienste import ton
+    vd = Path(version_dir)
+    p = vd / "beilagen" / DATEI
+    if not p.is_file():
+        return []
+    punkt = "Ton-Beilage"
+    try:
+        daten = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [{"punkt": punkt, "ok": False, "text": f"beilagen/ton.json ist kein gültiges JSON: {e}"}]
+    fehler = list(ton.beilage_pruefen(daten))
+    if fehler:
+        return [{"punkt": punkt, "ok": False, "text": "Format: " + "; ".join(fehler[:6])
+                 + (f" (+{len(fehler) - 6} weitere)" if len(fehler) > 6 else "")}]
+    ereignisse = [e for e in daten.get("ereignisse") or [] if isinstance(e, dict)]
+    info = modell_info(vd, mit_zustaenden=any(e.get("zustand") for e in ereignisse))
+    hinweise = []
+    for art, text in befunde_modell(daten, info):
+        (fehler if art == "fehler" else hinweise).append(text)
+    if projekt:
+        try:
+            hinweise += toene_pruefen(projekt, daten)
+        except Exception as e:  # noqa: BLE001 – Hinweis, kein Abbruch der Prüfliste
+            hinweise.append(f"Töne nicht prüfbar: {e}")
+    n_clip = sum(1 for e in ereignisse if not e.get("zustand"))
+    n_zust = len(ereignisse) - n_clip
+    menge = ", ".join(x for x in (f"{n_clip} am Clip" if n_clip else "", f"{n_zust} am Zustand" if n_zust else "") if x)
+    kopf = f"{len(ereignisse)} Ton-Ereignis{'se' if len(ereignisse) != 1 else ''}" + (f" ({menge})" if menge else "")
+    if fehler:
+        return [{"punkt": punkt, "ok": False, "text": f"{kopf}: " + "; ".join(fehler + hinweise)}]
+    if hinweise:
+        return [{"punkt": punkt, "ok": None, "text": f"{kopf}, Format in Ordnung. Hinweis: " + "; ".join(hinweise)}]
+    return [{"punkt": punkt, "ok": True, "text": f"{kopf}: Format, Clips, Zeitpunkte und Zustände passen, alle Töne "
+                                                  "abgenommen" if ereignisse else "keine Ereignisse"}]
 
 
 def dateien_des_tons(projekt: str, tid: str) -> list[str]:
@@ -151,6 +292,18 @@ def ereignis_bauen(projekt: str, ton_: str, clip: str | None = None, zeit_s: flo
     return e
 
 
+HINWEIS_ABGENOMMEN = ("Diese Version ist schon abgenommen bzw. geliefert – die Beilage kommt erst mit der nächsten "
+                      "Bereitstellung ins Paket.")
+
+
+def hinweis_abgenommen(vd) -> str:
+    """AU5: Hinweis für den Dialog „Ton zuordnen“, wenn die Version schon abgenommen bzw. bereitgestellt ist (sonst "")."""
+    if vd is None:
+        return ""
+    man = d.json_lesen(Path(vd) / "manifest.json", {}) or {}
+    return HINWEIS_ABGENOMMEN if man.get("status") in ("abgenommen", "bereitgestellt") else ""
+
+
 def ton_an_clip(projekt: str, bereich: str, modell: str, version: int | None = None, ton: str | None = None,
                 clip: str | None = None, zeit_s: float | None = None, zustand: str | None = None, knoten: str = "",
                 art: str = "einmal", loop_id: str | None = None, id: str | None = None,
@@ -177,11 +330,10 @@ def ton_an_clip(projekt: str, bereich: str, modell: str, version: int | None = N
         liste = [x for x in liste if not (isinstance(x, dict) and x.get("id") == e.get("id"))] + [e]
     daten["ereignisse"] = liste
     fehler = ton_dienst.beilage_pruefen(daten)
-    warnungen = gegen_modell(daten, modell_info(vd))
-    man = d.json_lesen(vd / "manifest.json", {}) or {}
-    if man.get("status") in ("abgenommen", "bereitgestellt") and not nur_pruefen and (neue or entfernen):
-        warnungen.append("Diese Version ist schon abgenommen bzw. geliefert – die Beilage kommt erst mit der nächsten "
-                         "Bereitstellung ins Paket.")
+    warnungen = gegen_modell(daten, modell_info(vd, mit_zustaenden=any(isinstance(e, dict) and e.get("zustand")
+                                                                        for e in liste)))
+    if not nur_pruefen and (neue or entfernen) and hinweis_abgenommen(vd):
+        warnungen.append(HINWEIS_ABGENOMMEN)
     geschrieben = False
     if not nur_pruefen and not fehler and (neue or entfernen):
         ton_dienst.beilage_schreiben(vd, daten)

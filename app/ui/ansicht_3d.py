@@ -565,6 +565,7 @@ class Ansicht3DSeite(QWidget):
         self.ansicht.ego_stand.connect(self._ego_stand)
         self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefstand_stand_pruefen())
         self.pruefstand.zustand_gewaehlt.connect(lambda _z: self._pruefkoerper_senden())
+        self.pruefstand.zustand_gewaehlt.connect(lambda z: self.clip_ton.zustand_wechsel("pruefstand", z))   # AU5
         self._ps_stand: str | None = None
         self._ps_timer = QTimer(self)                      # Stand (Zustand, Gelenke, Clip) für Wunschtext und blasse Marken
         self._ps_timer.setInterval(400)
@@ -890,6 +891,7 @@ class Ansicht3DSeite(QWidget):
         self._zustaende_sperren(True)             # die Schublade stellt Gelenke selbst – vorher zurück in die Ruhe
         vd = self.kontext.version_dir()
         self.pruefstand.aktivieren(vd / "modell.glb" if vd is not None else None)
+        self.clip_ton.zustand_merken("pruefstand", self.pruefstand.zustand)   # AU5: Start im Grundzustand, ohne Ton
         self.pruefstand.wuensche_zeigen(self._marken)
         self._ps_stand = None
         self._pruefstand_stand_pruefen()
@@ -980,6 +982,8 @@ class Ansicht3DSeite(QWidget):
             QTimer.singleShot(0, self._platz_ordnen)   # LA1: bei schmalem Fenster bleibt die Spalte ggf. weiter zu
         if hasattr(self, "zustand_leiste"):
             self._zustaende_sperren(False)
+        if hasattr(self, "clip_ton"):
+            self.clip_ton.zustand_ende("pruefstand")       # AU5: Schadenszustand gilt nicht mehr – seine Schleifen enden
 
     def schublade_umschalten(self, schluessel: str):
         """Klick auf eine Kachel: öffnet ihre Schublade; ist sie schon offen, klappt sie zu."""
@@ -2445,6 +2449,7 @@ class Ansicht3DSeite(QWidget):
         self._z_glb = glb
         self._zustand_id = neu["id"] if neu else "ruhe"
         self._zustand_leiste_bauen()
+        self.clip_ton.zustand_merken("leiste", neu or "ruhe")      # AU5: Laden ist kein Umschalten – kein Ton
         if geaendert:
             self.ansicht.zustaende_definieren(self._zdaten.get("gelenke"), self._zdaten.get("zustaende"))
             self.ansicht.zustand_setzen(self.zustand_spec(), weich=False)
@@ -2568,6 +2573,7 @@ class Ansicht3DSeite(QWidget):
         if i is None:
             return False
         self.clipleiste.stopp(still=True)
+        self.clip_ton.zustand_wechsel("leiste", zs[i])              # AU5: Töne mit „zustand“ (Tür auf/zu …)
         self._zustand_setzen_still(zid)
         self.ansicht.zustand_setzen(self.zustand_spec(), weich=weich)
         self._abspielen_knopf_pruefen()
@@ -2580,6 +2586,8 @@ class Ansicht3DSeite(QWidget):
         if i is None:
             return
         self._zustand_id = zid
+        if hasattr(self, "clip_ton"):
+            self.clip_ton.zustand_merken("leiste", zs[i])            # AU5: per Clip erreicht – merken, nicht abspielen
         if self.zustand_segment is not None and self.zustand_segment.index() != i:
             self.zustand_segment.blockSignals(True)
             self.zustand_segment.setze(i)

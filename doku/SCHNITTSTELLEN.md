@@ -351,7 +351,7 @@ herkunft {werkzeug, modell, lizenz, instruct, text, seed}}`. Referenz 5–30 s (
   „🎲 Neu erzeugen …“ (gezeigte Variante neu, Basis = gezeigte Version) und „➕ Variante anlegen“, Versionsliste
   „v<n> · Variante <k>“; Aufnahme „🤖 Alle Zeilen einer Figur …“ und „de | en nebeneinander“. `GeraeuschDialog`,
   `erzeugen.einreihen(fenster, kontext, tid, prompt, …)`, `erzeugen.neu_erzeugen(fenster, kontext, daten, tid?, auftrag?)`.
-- **3D-Welt:** seit AU4 gebaut, siehe §11.
+- **3D-Welt:** seit AU4 gebaut, siehe §11 (Zustands-Töne, Prüfpunkt „Ton-Beilage“: §12).
 
 ## 11. Ton am Clip in der 3D-Welt, Layout bei 1080p/125 % (AU4) – `app/ui/clip_ton.py`, `core/dienste/ton_clip.py`
 
@@ -391,3 +391,35 @@ herkunft {werkzeug, modell, lizenz, instruct, text, seed}}`. Referenz 5–30 s (
   px, entfällt die Vergleichszeile („v2 gegenüber v1 …“, steht auch in „Modell & Prüfung“) und die Versionsleiste
   zeigt kleine Kacheln (`VERSIONEN_KLEIN` = 112). Ergebnis bei 1536×832 mit beiden Leisten: Bühne ≈ 320 px (einzeilige
   Clip-Leiste) bzw. ≈ 290 px (zweizeilige, z. B. bei langer Clip-Pose).
+
+## 12. Zustands-Töne, Prüfpunkt „Ton-Beilage“, faster-whisper nur mit Audiodaten (AU5)
+
+- **Zustände (Kern, ohne Qt):** `ton_clip.zustand_schluessel(name)` (Vergleich über `slug`: „Tür offen“ =
+  „tuer_offen“), `ton_clip.zustand_kandidaten(zustand|name)` (id, Name, `zustand`; Art „ruhe“ zusätzlich `ruhe` und
+  `intakt`), `ton_clip.zustand_namen(glb)` → `{Schlüssel: Anzeigename}` aus `zustaende.ermitteln(mit_schaden=True)` und
+  `pruefstand.schaden_lesen` (immer mit `ruhe`/`intakt`). `modell_info(vd, mit_zustaenden=True)` hat dann `zustaende`;
+  `gegen_modell` meldet unbekannte Zustände. `befunde_modell(daten, info)` → `[(fehler|hinweis, text)]`
+  (Fehler: Clip/Zustand fehlt, Zeit außerhalb des Clips; Hinweis: Knoten unbekannt, kein GLB).
+- **Wiedergabe:** `ClipTon.zustand_wechsel(quelle, zustand)` – Quelle `leiste` (Zustands-Chips,
+  `Ansicht3DSeite.zustand_waehlen`) bzw. `pruefstand` (Signal `PruefstandPanel.zustand_gewaehlt`, Name des
+  Schadenszustands). Spielt die Ereignisse mit passendem `zustand`: `einmal` beim Betreten, `start` = Schleife, solange
+  der Zustand gilt (Dauerbetrieb; endet beim Wechsel derselben Quelle, außer der neue Zustand startet dieselbe
+  `loop_id`), `stop` beendet sie (anderer Ton: Auslauf). Gleicher Zustand noch einmal: nichts. `zustand_merken(quelle,
+  zustand)` merkt ohne Ton (Laden des Modells, per Clip erreichter Zustand, Öffnen des Prüfstands),
+  `zustand_ende(quelle)` (Prüfstand zu) beendet ihre Schleifen. Eigene Spieler: `clip_stopp()` (Pause/Ziehen/anderer
+  Clip) lässt Zustands-Töne weiterlaufen; `alles_stopp()` (Seitenwechsel, 🔇, neues Laden) beendet alles. 🔇 gilt auch
+  hier (Protokoll mit `stumm`). Protokolleinträge tragen `zustand` und `quelle` (`clip` = None). Weiter:
+  `zustand_anzahl()`, `zustand_ereignisse(zustand)`, `laeuft_zustand()`; `hat_toene()` zählt Zustands-Töne mit (der
+  🔇-Knopf erscheint auch bei Modellen nur mit Zustands-Tönen).
+- **Prüfliste:** `versionen.pruefliste` hat den Punkt **„Ton-Beilage“** aus `ton_clip.pruefpunkte(projekt, vd)` – nur
+  wenn `beilagen/ton.json` existiert. `ok False`: kein gültiges JSON, Formatfehler (`ton.beilage_pruefen`, Text beginnt
+  mit „Format:“), Clip bzw. Zustand fehlt im Modell, Zeit außerhalb des Clips. `ok None` (Hinweis): Knoten unbekannt,
+  kein GLB, Ton-Objekt fehlt oder nicht je Variante abgenommen/bereitgestellt (`ton_clip.toene_pruefen(projekt,
+  daten)`; Ereignisse ohne `ton` werden übersprungen). Sonst `ok True`. Text: „n Ton-Ereignisse (x am Clip, y am
+  Zustand) …“.
+- **Abgenommene Versionen:** `ton_clip.hinweis_abgenommen(vd)` → `HINWEIS_ABGENOMMEN` bzw. "". Der Dialog „Ton
+  zuordnen“ zeigt ihn oben (`tz_hinweis_abgenommen`); die Live-Ampel bleibt davon unberührt. `ton_an_clip` liefert ihn
+  beim Schreiben weiter in `warnungen`; die Meldung nach dem Dialog wiederholt ihn nicht als Warnung.
+- **faster-whisper:** `transcribe` bekommt überall ein numpy-Array (`ton.transkribieren` liest die WAV selbst mit
+  `pcm_lesen(rate=16000, mono=True)`, `Diktat.stop` nimmt die Aufnahme), nie einen Dateipfad – PyAV in der App-venv
+  bricht beim Öffnen von Pfaden ab. `tests/test_au5.py` prüft alle Aufrufe per AST (erstes Argument `audio`) und mit Stubs.
