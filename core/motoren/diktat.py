@@ -32,11 +32,15 @@ class Diktat:
         return True, "bereit"
 
     def modell_laden(self) -> None:
-        """Lädt das Whisper-Modell einmal (beim ersten Mal Download nach HF_HOME)."""
+        """Lädt das Whisper-Modell einmal: zuerst nur aus dem lokalen Speicher (keine Anfrage ins Netz), nur wenn es
+        dort fehlt, einmalig herunterladen (nach HF_HOME)."""
         with self._sperre:
             if self._modell is None:
                 from faster_whisper import WhisperModel
-                self._modell = WhisperModel("small", device="cpu", compute_type="int8")
+                try:
+                    self._modell = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
+                except Exception:  # noqa: BLE001 – noch nicht heruntergeladen
+                    self._modell = WhisperModel("small", device="cpu", compute_type="int8")
 
     def start(self) -> None:
         ok, grund = self.verfuegbar()
