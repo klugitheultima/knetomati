@@ -526,7 +526,7 @@ class Ansicht3D(QWidget):
 
     # ---------- Ego-Kamera (Augenhöhe 1,7 m; siehe web/ego.js) ----------
     def ego(self, an: bool):
-        """Ego-Kamera an (Start vor dem Modell auf der −Z-Seite, Blick darauf) bzw. zurück zur Orbit-Kamera."""
+        """Ego-Kamera an (Start dort, wohin die Ansicht schaut; sonst vor dem Modell) bzw. zurück zur Orbit-Kamera."""
         self._js("viewer.egoStart && viewer.egoStart()" if an else "viewer.egoStopp && viewer.egoStopp()")
         if an and self._ansicht is not None:
             self._ansicht.setFocus(Qt.OtherFocusReason)     # Tasten (WASD, Pfeile, Esc) gehen an die Ansicht

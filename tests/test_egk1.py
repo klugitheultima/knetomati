@@ -1,7 +1,7 @@
 """EG4/EGK1: Nach dem Begehen (Ego-Kamera) ist die Orbit-Kamera genau wie vorher – auch wenn vor dem Einstieg noch
 Dreh-Schwung (Damping) lief; der fror sonst ein und drehte die Kamera nach dem Ausstieg weiter, bei Schwung nach oben
 bis in die Draufsicht. Drehen, Zoomen und Verschieben gehen sofort wieder; ein kurzer Hinweis erklärt die Maus, W A S D
-ohne Begehen erklärt sich selbst. Passt die gemerkte Kamera nicht mehr zum Modell, wird eingepasst.
+schiebt (KW1) auch ohne Begehen die Ansicht – der Hinweis nennt das. Passt die gemerkte Kamera nicht mehr zum Modell, wird eingepasst.
 Offscreen, nur synthetische Demodaten."""
 
 from __future__ import annotations
@@ -133,8 +133,8 @@ def test_rechte_taste_verschiebt_nach_dem_begehen_wenn_eingestellt(fenster, ws):
 
 
 def test_hinweis_nach_dem_begehen_und_bei_wasd(fenster, ws):
-    """Nach dem Ausstieg: kurzer, verständlicher Hinweis (drehen, zoomen, verschieben, W A S D nur beim Begehen);
-    Klick ins Bild blendet ihn aus. W A S D ohne Begehen erklärt, dass Laufen nur beim Begehen geht."""
+    """Nach dem Ausstieg: kurzer, verständlicher Hinweis (drehen, zoomen, verschieben, W A S D schieben);
+    Klick ins Bild blendet ihn aus. W A S D ohne Begehen schiebt die Ansicht (KW1) statt eines Hinweises."""
     s, a3, _ = _laden(fenster, _trog, "Trog")
     assert not _js(a3, "JSON.stringify(viewer.egoTipp())")["sichtbar"]
     s.b_ego.click()
@@ -144,14 +144,14 @@ def test_hinweis_nach_dem_begehen_und_bei_wasd(fenster, ws):
     t = _js(a3, "JSON.stringify(viewer.egoTipp())")
     assert t["sichtbar"] and t["art"] == "zurueck"
     for wort in ("normalen Ansicht", "ziehen = drehen", "Mausrad = zoomen", "Mausrad gedrückt ziehen = verschieben",
-                 "W A S D nur beim Begehen"):
+                 "W A S D = Ansicht schieben"):
         assert wort in t["text"], wort
     _ziehen(a3, Qt.LeftButton, 30, 0)
     assert not _js(a3, "JSON.stringify(viewer.egoTipp())")["sichtbar"]
     _js(a3, "window.dispatchEvent(new KeyboardEvent('keydown', {code: 'KeyW', key: 'w'})); "
             "window.dispatchEvent(new KeyboardEvent('keyup', {code: 'KeyW', key: 'w'})); 1")
     t = _js(a3, "JSON.stringify(viewer.egoTipp())")
-    assert t["sichtbar"] and t["art"] == "wasd" and "nur beim" in t["text"] and "Begehen" in t["text"]
+    assert not t["sichtbar"]                                         # kein „nur beim Begehen“ mehr
     # beim nächsten Begehen verschwindet er
     s.b_ego.click()
     assert not _js(a3, "JSON.stringify(viewer.egoTipp())")["sichtbar"]

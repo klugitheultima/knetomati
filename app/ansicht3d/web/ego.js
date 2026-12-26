@@ -1,7 +1,8 @@
 // Knet-O-MatI 3D-Ansicht: Ego-Kamera (Augenhöhe 1,7 m), um Modelle wie im Ego-Modus eines Spiels zu begehen.
 // WASD/Pfeiltasten laufen (1,5 m/s, mit Umschalt schneller), Maus ziehen (links oder rechts) sieht sich um,
 // Esc führt zurück zur Orbit-Kamera – genau wie vor dem Begehen (EG4: ohne Dreh-Schwung; passt sie nicht mehr, wird eingepasst),
-// danach erklärt ein kurzer Hinweis die Maus. Start vor dem Modell auf der −Z-Seite mit Blick darauf (+Z).
+// danach erklärt ein kurzer Hinweis die Maus. KW1: Start dort, wohin die Orbit-Kamera schaut (Blickstrahl-Treffer bzw. Ziel),
+// abgesetzt auf der obersten begehbaren Fläche darunter; ist dort nichts, vor dem Modell auf der −Z-Seite mit Blick darauf (+Z).
 // Kollision (Taste C schaltet auf freies Fliegen um): Der Spieler ist ein Zylinder (Radius 0,3 m, Höhe 1,8 m), gleitet an
 // Wänden entlang, fällt auf den Boden und steigt Stufen bis 0,35 m. Hat das Modell Kollisionskörper (Godot-Suffixe
 // -colonly/-convcolonly …), prallt man genau an diesen ab – so lassen sich die Boxen prüfen; sonst an der sichtbaren Form.
@@ -12,7 +13,7 @@
 // (Clip/Gelenk), begehbare Flächen aus grundriss.json sind Boden. Danach Kollisionsknoten im GLB, zuletzt die sichtbare Form.
 // EG3: Treppen aus grundriss.json (ladders mit art „treppe“) sind begehbare Rampen – man folgt ihrer Höhe auch über die
 // Stufengrenze hinaus; Leitern: davor W bzw. E drücken = hinaufklettern, oben Q = hinunter, A/D = absteigen; die Stops
-// sind die Ausstiege. Leertaste springt (etwa 0,5 m). Marker-Knoten im GLB (Ladder_*_Bottom/_Top) haben Vorrang.
+// sind die Ausstiege. Leertaste springt (etwa 0,5 m); KW1: in der Luft nochmal Leertaste = Jetpack (steigt, solange gehalten). Marker-Knoten im GLB (Ladder_*_Bottom/_Top) haben Vorrang.
 // Taste F öffnet bzw. schließt die nächste Tür mit Scharnier (extras.knetomati.beweglich); beim Verlassen wieder zu.
 import * as THREE from 'three';
 import { netzBauen, bewegen, bodenHoehe, eindringen, streckeTrifft } from './kollision.js';
@@ -27,6 +28,7 @@ const STUFE = 0.35;                  // so hoch darf eine Fläche über den Fü�
 const SCHWERE = 9.81;
 const SPRUNG = 0.5;                  // Sprunghöhe in m
 const SPRUNG_V = Math.sqrt(2 * SCHWERE * SPRUNG);
+const JETPACK_V = 3.0;               // m/s Steigen mit dem Jetpack (mit Umschalt schneller), ohne Grenze nach oben
 const KLETTERN = 1.0;                // m/s auf der Leiter (mit Umschalt doppelt)
 const LEITER_NAH = 0.8;              // so nah (waagrecht) an den Sprossen beginnt das Klettern
 const LANDUNG = 0.35;
@@ -64,6 +66,10 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   rechtsVerschiebt = () => false }) {
   let aktiv = false;
   let yaw = 0, pitch = 0, fuss = 0, boden = 0, vy = 0, amBoden = true;   // vy: senkrechte Geschwindigkeit (+ = hoch)
+  let jetpack = false;               // KW1: in der Luft nochmal Sprungtaste → steigen, solange gehalten
+  let sprungNeu = false;             // Sprungtaste frisch gedrückt (seit dem letzten Schritt)
+  let startArt = 'blick';            // KW1: 'blick' = wohin die Orbit-Kamera schaut, 'vorne' = vor dem Modell (alt)
+  let startQuelle = 'vorne';         // wie das letzte Begehen tatsächlich begann
   let klettert = null;               // {id, achse: [x, z], halte: [Vector3 …]} auf einer Leiter
   let leiterNah = null;              // Hinweis: 'hoch' | 'runter' | null
   let aufstieg = { treppen: [], leitern: [] };   // aus grundriss.json (unabhängig von der Prüfkörper-Quelle)
@@ -392,11 +398,11 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     if (!kollision) {                // freies Fliegen: durch Wände, E/Q bzw. Bild auf/ab = hoch/runter
       auge.x += dx; auge.z += dz;
       fuss += ((gedrueckt.has('hoch') ? 1 : 0) - (gedrueckt.has('runter') ? 1 : 0)) * tempo * dt;
-      vy = 0; klettert = null;
+      vy = 0; klettert = null; jetpack = false;
       anwenden();
       return;
     }
-    if (klettert || leiterBeginnen()) { klettern(dt); anwenden(); return; }
+    if (klettert || leiterBeginnen()) { jetpack = false; sprungNeu = false; klettern(dt); anwenden(); return; }
     const w = welt();
     const x0 = auge.x, z0 = auge.z;
     let blockiert = false;
@@ -407,12 +413,18 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     // Schwerkraft: höchste Fläche bis Stufenhöhe über den Füßen; keine = Grundebene. Am Boden folgt man der Fläche
     // auch abwärts (Treppe hinunter), Leertaste springt.
     const unten = bodenBei(auge.x, auge.z, fuss, w);
-    if (amBoden && gedrueckt.has('sprung')) { vy = SPRUNG_V; amBoden = false; }
-    if (vy <= 0 && (unten >= fuss - 1e-6 || (amBoden && fuss - unten <= STUFE))) { fuss = unten; vy = 0; amBoden = true; }
+    const frisch = sprungNeu; sprungNeu = false;
+    if (amBoden && gedrueckt.has('sprung')) { vy = SPRUNG_V; amBoden = false; jetpack = false; }
+    else if (!amBoden && frisch) jetpack = true;                         // KW1: in der Luft nochmal → Jetpack
+    if (jetpack && !gedrueckt.has('sprung')) { jetpack = false; vy = Math.min(vy, 0); }   // losgelassen: normal fallen
+    if (jetpack) {
+      fuss += JETPACK_V * (gedrueckt.has('schnell') ? SCHNELL : 1) * dt; vy = 0; amBoden = false;
+    } else if (vy <= 0 && (unten >= fuss - 1e-6 || (amBoden && fuss - unten <= STUFE))) { fuss = unten; vy = 0; amBoden = true; }
     else {
       fuss += vy * dt - 0.5 * SCHWERE * dt * dt; vy -= SCHWERE * dt;
       if (fuss <= unten) { fuss = unten; vy = 0; amBoden = true; } else amBoden = false;
     }
+    if (amBoden) jetpack = false;
     lueckenPruefen(x0, z0, auge.x, auge.z, Math.hypot(dx, dz), blockiert, dt);
     leiterHinweis(); tuerHinweis();
     anwenden();
@@ -532,7 +544,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
     return { aktiv, pos: kamera.position.toArray(), ziel: steuerung.target.toArray(), fuss, boden, vy, amBoden,
       klettert: klettert ? klettert.id : null, leiterNah, tuerNah, tuerenOffen: [...offen.keys()].map(o => o.name),
       aufstieg: { treppen: aufstieg.treppen.length, leitern: aufstieg.leitern.length },
-      sprung: SPRUNG,
+      sprung: SPRUNG, jetpack, start: startQuelle,
       yaw: THREE.MathUtils.radToDeg(yaw), pitch: THREE.MathUtils.radToDeg(pitch), augenhoehe: AUGENHOEHE, tempo: TEMPO,
       kollision, quelle: quelle(), koerper: teile.koerper.length,
       pruefkoerper: pk ? { quelle: pk.quelle, text: pk.text, zustand: pk.zustand || null, ...pkStand } : null, radius: RADIUS, hoehe: HOEHE, stufe: STUFE,
@@ -560,7 +572,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
         + (leiterNah && !klettert && q !== 'frei' ? '<br><b>🪜 Leiter: ' + (leiterNah === 'hoch' ? '<b>W</b>/<b>E</b> hinaufklettern'
           : '<b>Q</b> hinunterklettern') + '</b>' : '')
         + (tuerNah && !klettert && q !== 'frei' ? '<br><b>🚪 <b>F</b>: Tür ' + (tuerNah === 'auf' ? 'öffnen' : 'schließen') + '</b>' : '')
-        + '<br><small><b>C</b>: ' + (kollision ? 'freies Fliegen (E/Q hoch/runter)' : 'Kollision an') + ' · <b>Leertaste</b>: springen'
+        + '<br><small><b>C</b>: ' + (kollision ? 'freies Fliegen (E/Q hoch/runter)' : 'Kollision an') + ' · <b>Leertaste</b>: springen, in der Luft nochmal + halten = Jetpack'
         + ' · <b>K</b>: Kollisionskörper ' + (zeigen ? 'ausblenden' : 'zeigen') + '</small>';
     }
     if (ui.luecke) {
@@ -627,11 +639,11 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
 
   // ---------- kurzer Hinweis nach dem Begehen (bzw. bei W A S D ohne Begehen): wie man die Ansicht bewegt ----------
   let tippUhr = null;
-  function tippText(art) {
+  function tippText() {
     const schieben = rechtsVerschiebt() ? 'rechte Taste oder Mausrad gedrückt ziehen' : 'Mausrad gedrückt ziehen';
-    return (art === 'wasd' ? '<b>W A S D</b> gehen nur beim <b>👣 Begehen</b>.<br>' : '<b>Zurück in der normalen Ansicht.</b><br>')
+    return '<b>Zurück in der normalen Ansicht.</b><br>'
       + 'Maus ziehen = <b>drehen</b> · Mausrad = <b>zoomen</b> · ' + schieben + ' = <b>verschieben</b>'
-      + (art === 'wasd' ? '' : ' · <b>W A S D</b> nur beim Begehen');
+      + ' · <b>W A S D</b> = Ansicht schieben';            // KW1: W A S D schieben auch in der normalen Ansicht
   }
   function tippZeigen(art) {
     const el = document.getElementById('ego_tipp'); if (!el) return;
@@ -641,10 +653,7 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   function tippWeg() { const el = document.getElementById('ego_tipp'); if (el) el.style.display = 'none'; clearTimeout(tippUhr); }
 
   window.addEventListener('keydown', e => {
-    if (!aktiv) {                    // W A S D ohne Begehen: kurz erklären, statt still nichts zu tun
-      if (/^Key[WASD]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) tippZeigen('wasd');
-      return;
-    }
+    if (!aktiv) return;              // KW1: ohne Begehen schieben W A S D die Ansicht (viewer.js)
     if (e.code === 'Escape') { e.preventDefault(); stopp(); return; }
     if (e.code === 'KeyC' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); if (!e.repeat) { kollisionSetzen(!kollision); melden(); } return;
@@ -658,10 +667,10 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       return;
     }
     const t = TASTEN[e.code];
-    if (t) { gedrueckt.add(t); e.preventDefault(); }
+    if (t) { if (t === 'sprung' && !e.repeat && !gedrueckt.has(t)) sprungNeu = true; gedrueckt.add(t); e.preventDefault(); }
   });
   window.addEventListener('keyup', e => { const t = TASTEN[e.code]; if (t) gedrueckt.delete(t); });
-  window.addEventListener('blur', () => gedrueckt.clear());
+  window.addEventListener('blur', () => { gedrueckt.clear(); jetpack = false; });
   element.addEventListener('wheel', () => { if (!aktiv) tippWeg(); }, { passive: true });
   element.addEventListener('pointerdown', e => {
     if (!aktiv) { tippWeg(); return; }
@@ -676,8 +685,44 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
   });
   window.addEventListener('pointerup', () => { zieht = null; });
 
+  // KW1: Startpunkt beim Einstieg. Blickstrahl der Orbit-Kamera (Mitte des Bildes = Richtung Ziel) gegen die sichtbare
+  // Form; ohne Treffer das Orbit-Ziel. Darunter die oberste begehbare Fläche (höchstens Stufenhöhe über dem Punkt).
+  // Trifft der Strahl eine Wand, tritt man um den Spielerradius zurück; steckt man dann noch in etwas, wird herausgeschoben.
+  // Liegt unter dem Punkt keine Fläche, aber neben/am Modell: Grundebene (boden). Weit weg vom Modell: null (dann der
+  // alte Start vor dem Modell).
+  function startAmBlick(o, w, box) {
+    const richtung = o.ziel.clone().sub(o.pos);
+    if (!(richtung.lengthSq() > 1e-12)) return null;
+    richtung.normalize();
+    const ziele = teile.sicht.filter(m => zaehlt(m, false) && !istGlas(m));
+    const rc = new THREE.Raycaster(o.pos.clone(), richtung, 0, Infinity);
+    const t = ziele.length ? rc.intersectObjects(ziele, false)[0] : null;
+    const p = t ? t.point.clone() : o.ziel.clone();
+    const flach = new THREE.Vector3(richtung.x, 0, richtung.z);
+    if (t && t.face) {
+      const n = t.face.normal.clone().transformDirection(t.object.matrixWorld);
+      if (Math.abs(n.y) < 0.6 && flach.lengthSq() > 1e-8) p.addScaledVector(flach.clone().normalize(), -(RADIUS + 0.05));
+    }
+    const n = w.boden || w;
+    let h = bodenHoehe(n, p.x, p.z, p.y + STUFE);
+    if (h === null || !Number.isFinite(h)) {
+      const r = Math.max(box.max.x - box.min.x, box.max.z - box.min.z, 1) * 0.25 + 1;
+      const nah = p.x >= box.min.x - r && p.x <= box.max.x + r && p.z >= box.min.z - r && p.z <= box.max.z + r;
+      if (!nah || p.y < boden - 1 || p.y > box.max.y + 1) return null;
+      h = boden;
+    }
+    let x = p.x, z = p.z;
+    const raus = eindringen(w, x, z, h + STUFE, h + HOEHE, RADIUS, true);
+    if (raus.tiefe > 0 || raus.x !== x || raus.z !== z) {
+      x = raus.x; z = raus.z;
+      const h2 = bodenHoehe(n, x, z, h + STUFE); if (h2 !== null) h = h2;
+    }
+    const yaw0 = flach.lengthSq() > 1e-8 ? Math.atan2(flach.x, flach.z) : 0;
+    return { x, z, fuss: h, yaw: yaw0, punkt: p.toArray() };
+  }
+
   const api = {
-    // Ego-Kamera an: Start vor dem Modell (−Z-Seite), Blick auf seine Mitte
+    // Ego-Kamera an: Start am Blickpunkt der Orbit-Kamera (KW1), sonst vor dem Modell (−Z-Seite), Blick auf seine Mitte
     egoStart() {
       if (!aktiv) {                  // EG4: erst Schwung und laufenden Kameraflug beenden, dann die Orbit-Kamera merken
         beruhigen(); tippWeg();
@@ -694,13 +739,20 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       const tiefe = leer ? 2 : THREE.MathUtils.clamp((box.max.x - box.min.x) * 0.8, 2, 40);
       auge.set(mitte.x, 0, (leer ? 0 : box.min.z) - tiefe);
       yaw = 0; pitch = 0; vy = 0; amBoden = true; klettert = null; leiterNah = null; tuerNah = null;
+      jetpack = false; sprungNeu = false;
       kollision = true;                                                     // jedes Begehen startet mit Kollision
       aktiv = true;
       steuerung.enabled = false;
       kamera.near = 0.03; kamera.updateProjectionMatrix();
-      fuss = bodenBei(auge.x, auge.z, boden, welt());
-      // leicht auf die Modellmitte neigen (nicht zu steil)
-      if (!leer) pitch = THREE.MathUtils.clamp(Math.atan2(mitte.y - (fuss + AUGENHOEHE), mitte.z - auge.z), -0.35, 0.35);
+      const w = welt();
+      const blick = startArt === 'blick' && orbit && !leer ? startAmBlick(orbit, w, box) : null;
+      if (blick) {                   // KW1: dort, wohin die Orbit-Kamera schaut – auf der Fläche darunter, gleiche Blickrichtung
+        auge.set(blick.x, 0, blick.z); fuss = blick.fuss; yaw = blick.yaw; startQuelle = 'blick';
+      } else {
+        fuss = bodenBei(auge.x, auge.z, boden, w); startQuelle = 'vorne';
+        // leicht auf die Modellmitte neigen (nicht zu steil)
+        if (!leer) pitch = THREE.MathUtils.clamp(Math.atan2(mitte.y - (fuss + AUGENHOEHE), mitte.z - auge.z), -0.35, 0.35);
+      }
       anwenden();
       element.style.cursor = 'move';
       if (element.focus) { element.tabIndex = element.tabIndex >= 0 ? element.tabIndex : 0; element.focus(); }
@@ -743,7 +795,10 @@ export function erstelleEgo({ kamera, steuerung, element, holeModell, sende, ist
       return info();
     },
     // für Tests und Fernsteuerung: Taste halten/lösen, Zeit vorrücken, umsehen (Pixel)
-    egoTaste(name, an) { const t = TASTEN[name] || name; if (an) gedrueckt.add(t); else gedrueckt.delete(t); return [...gedrueckt]; },
+    egoTaste(name, an) { const t = TASTEN[name] || name; if (an && t === 'sprung' && !gedrueckt.has(t)) sprungNeu = true;
+      if (an) gedrueckt.add(t); else gedrueckt.delete(t); return [...gedrueckt]; },
+    // Start beim Begehen: 'blick' (wohin die Orbit-Kamera schaut, Standard) oder 'vorne' (vor dem Modell, wie früher)
+    egoStartArt(art) { if (art === 'blick' || art === 'vorne') startArt = art; return startArt; },
     egoSchritt(sek) { const n = Math.max(1, Math.ceil(sek / 0.05)); for (let i = 0; i < n; i++) schritt(sek / n); return info(); },
     egoUmsehen(dx, dy) { umsehen(dx, dy); return info(); },
     egoTuer() { return tuerUmschalten(); },

@@ -14,9 +14,11 @@ import json
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QSize, QTimer, QUrl, Qt, Signal
+import shiboken6
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from app import kern, kneten, protokoll
@@ -213,6 +215,56 @@ BEREICHE = (("modell", "1", "Modell & Prüfung", "Steckbrief der gezeigten Versi
             ("entscheiden", "4", "Entscheiden", ""))
 
 
+class _DanebenWaechter(QObject):
+    """KW1: meldet einen Mausklick (Drücken + Loslassen an fast derselben Stelle – Ziehen zählt nicht) im Hauptfenster
+    samt dem Widget darunter. Die Seite entscheidet, ob er „neben“ der offenen Wunsch-Eingabe lag.
+    Gefiltert wird nur am Fenster (QWindow), nicht anwendungsweit: ein anwendungsweiter Python-Filter bringt die
+    WebEngine-Ansicht zum Absturz, und alle Klicks laufen ohnehin zuerst durchs Fenster."""
+
+    def __init__(self, seite: QWidget, rueckruf):
+        super().__init__(seite)
+        self._seite = seite
+        self._rueckruf = rueckruf
+        self._druck = None               # (Widget, Fensterposition) beim Drücken
+        self._fenster = None             # QWindow, an dem der Filter hängt
+
+    def an(self, ja: bool):
+        """Nur während eine Wunsch-Eingabe offen ist, schaut der Wächter auf Klicks."""
+        w = self._seite.window().windowHandle() if ja else None
+        if w is self._fenster:
+            return
+        if self._fenster is not None:
+            try:
+                self._fenster.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self._fenster, self._druck = w, None
+        if w is not None:
+            w.installEventFilter(self)
+
+    @property
+    def aktiv(self) -> bool:
+        return self._fenster is not None
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t not in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+            return False
+        oben = self._seite.window()
+        pos = ev.position().toPoint()
+        if t == QEvent.MouseButtonPress:
+            self._druck = (oben.childAt(pos), pos)
+            return False
+        d, self._druck = self._druck, None
+        if d is not None and d[0] is not None and (pos - d[1]).manhattanLength() <= 6:
+            try:                                         # vor dem Klick-Ziel selbst (ein Knopf daneben wirkt danach)
+                if shiboken6.isValid(d[0]):
+                    self._rueckruf(d[0])
+            except Exception as e:                       # nie die Ereignisschleife stören
+                protokoll.log(f"Klick daneben: {e}")
+        return False
+
+
 class Ansicht3DSeite(QWidget):
     wunsch_gespeichert = Signal(dict)            # neuer Wunsch (Markierung) gespeichert – auch für Tests
 
@@ -350,7 +402,7 @@ class Ansicht3DSeite(QWidget):
         # UI13: eigenes Symbol und klare Beschriftung (vorher „👁 Ego“ – gleiches Auge wie „👁 Ansicht ▾“ daneben)
         self.b_ego = knopf("👣 Begehen (Ego)", "werkzeug", checkbar=True, klick=self.ego_umschalten,
                            tip=("Begehen (Ego-Kamera)", "Durch das Modell laufen wie im Ego-Modus eines Spiels: Augenhöhe 1,7 m, "
-                                "Start vor dem Modell mit Blick darauf.",
+                                "Start dort, wohin die Ansicht gerade schaut (auf dem Boden darunter).",
                                 "", "WASD oder Pfeile laufen (Umschalt = schneller), Maus ziehen = umsehen, Esc = zurück."))
         self.b_ego.setObjectName("knopf_ego")
         leiste.layout().addWidget(self.b_ego)
@@ -451,7 +503,7 @@ class Ansicht3DSeite(QWidget):
         eh.setContentsMargins(12, 5, 8, 5)
         eh.setSpacing(10)
         self.ego_text = label("👣 <b>Begehen</b> · <b>W A S D</b> / Pfeile laufen · <b>Umschalt</b> schneller · "
-                              "<b>Maus ziehen</b> umsehen · <b>Leertaste</b> springen · "
+                              "<b>Maus ziehen</b> umsehen · <b>Leertaste</b> springen (in der Luft nochmal + halten = Jetpack) · "
                               "<b>C</b> = Fliegen (<b>E</b>/<b>Q</b> hoch/runter) · <b>W</b>/<b>E</b> an Leitern klettern · "
                               "<b>F</b> Tür auf/zu · <b>K</b>: Kollisionskörper zeigen · <b>Esc</b> zurück · Tasten reagieren nicht? Einmal ins Bild klicken.",
                               "text", wort=True)
@@ -563,6 +615,9 @@ class Ansicht3DSeite(QWidget):
                              "Gelenke stellen, Clips abspielen – und gleich Wünsche dalassen.").addWidget(self.pruefstand)
         self.schublade.geschlossen.connect(self._bewegung_ende)
         self.pruefstand.wunsch_hier.connect(self._pruefstand_wunsch_hier)
+        self.pruefstand.wunsch_abbrechen.connect(lambda: self.wunsch_abbrechen())
+        self.pruefstand.neu_box.installEventFilter(self)
+        self.pruefstand.neu_text.installEventFilter(self)
         self.pruefstand.wunsch_allgemein.connect(lambda: self.allgemeiner_wunsch(im_pruefstand=True))
         self.pruefstand.wunsch_speichern.connect(lambda: (setattr(self, "_neu_ziel", "pruefstand"), self._marke_anlegen()))
         self.pruefstand.wunsch_gewaehlt.connect(self._springe)
@@ -676,7 +731,16 @@ class Ansicht3DSeite(QWidget):
         self.neu_box = rahmen("wunsch", "v", 8, (12, 12, 12, 12))
         nb = self.neu_box.layout()
         self.marke_hinweis = label("", "warn", wort=True)
-        nb.addWidget(self.marke_hinweis)
+        kopf = QHBoxLayout()
+        kopf.setSpacing(6)
+        kopf.addWidget(self.marke_hinweis, 1)
+        # KW1: Eingabe ohne Wunsch schließen – ✕, „Abbrechen“, Esc oder Klick daneben; die gesetzte Stelle wird verworfen
+        self.b_wunsch_weg = knopf("✕", "werkzeug", klick=lambda: self.wunsch_abbrechen(),
+                                  tip=("Schließen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc oder "
+                                       "ein Klick daneben, solange nichts geschrieben ist)."))
+        self.b_wunsch_weg.setObjectName("b_wunsch_weg")
+        kopf.addWidget(self.b_wunsch_weg, 0, Qt.AlignTop)
+        nb.addLayout(kopf)
         self.neu_text = QLineEdit()
         self.neu_text.setPlaceholderText("Was soll sich an dieser Stelle ändern?")
         # Speichern während des Diktats: erst übertragen, dann mit vollem Text speichern (diktat_knopf.wache)
@@ -686,9 +750,20 @@ class Ansicht3DSeite(QWidget):
         self.neu_arten = AenderungsChips()                    # was an dieser Stelle anders werden soll
         nb.addWidget(self.neu_arten)
         self.b_marke = knopf("＋ Wunsch speichern", "primaer", klick=marke_speichern)
-        nb.addWidget(self.b_marke)
+        self.b_wunsch_abbrechen = knopf("Abbrechen", klick=lambda: self.wunsch_abbrechen(),
+                                        tip=("Abbrechen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc)."))
+        zs = QHBoxLayout()
+        zs.setSpacing(8)
+        zs.addWidget(self.b_marke, 1)
+        zs.addWidget(self.b_wunsch_abbrechen)
+        nb.addLayout(zs)
         for taste in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(taste), self.neu_box, activated=self.b_marke.click, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Escape), self.neu_box, activated=lambda: self.wunsch_abbrechen(),
+                  context=Qt.WidgetWithChildrenShortcut)
+        self._daneben = _DanebenWaechter(self, self._wunsch_daneben)    # Klick daneben (nur solange eine Eingabe offen ist)
+        self.neu_box.installEventFilter(self)
+        self.neu_text.installEventFilter(self)                          # Esc im Feld (auch ohne aktives Fenster)
         self.neu_box.hide()
         m2.addWidget(self.neu_box)
         m2.addSpacing(6)
@@ -911,7 +986,7 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Ego-Kamera ----------
     def ego_umschalten(self, an: bool):
-        """👁 Ego: Ego-Kamera in Augenhöhe 1,7 m an (Start vor dem Modell auf der −Z-Seite) bzw. zurück zur Orbit-Kamera.
+        """👁 Ego: Ego-Kamera in Augenhöhe 1,7 m an (Start dort, wohin die Ansicht schaut; sonst vor dem Modell) bzw. zurück zur Orbit-Kamera.
         Esc in der Ansicht oder der Ansichtswürfel führen ebenfalls zurück."""
         an = bool(an) and self.ansicht.hat_webgl() is not False
         if an and self._vgl_version is not None:
@@ -1157,8 +1232,10 @@ class Ansicht3DSeite(QWidget):
                 self._vgl_art("nebeneinander")
 
     # ---------- Laden ----------
-    HILFE_RECHTS = {"drehen": "Links oder rechts ziehen = drehen · Mitte ziehen = verschieben · Mausrad = zoomen · Würfel oben rechts = Ansicht wählen",
-                    "verschieben": "Links ziehen = drehen · Rechts oder Mitte ziehen = verschieben · Mausrad = zoomen · Würfel oben rechts = Ansicht wählen"}
+    HILFE_RECHTS = {"drehen": "Links oder rechts ziehen = drehen · Mitte ziehen = verschieben · Mausrad = zoomen · W A S D = schieben · "
+                              "Würfel oben rechts = Ansicht wählen",
+                    "verschieben": "Links ziehen = drehen · Rechts oder Mitte ziehen = verschieben · Mausrad = zoomen · W A S D = schieben · "
+                                   "Würfel oben rechts = Ansicht wählen"}
 
     def _webgl(self, ok, text=""):
         self._webgl_ok = ok
@@ -1167,7 +1244,7 @@ class Ansicht3DSeite(QWidget):
             self.info.setText("3D nicht verfügbar – Vorschaubild statt Modell. " + text)
 
     HILFE_EGO = ("👁 Ego-Kamera: WASD oder Pfeiltasten = laufen · Umschalt = schneller · Maus ziehen = umsehen · "
-                 "Leertaste = springen · C = Fliegen (E/Q hoch/runter) · W/E an Leitern = klettern · F = Tür auf/zu · "
+                 "Leertaste = springen (in der Luft nochmal + halten = Jetpack) · C = Fliegen (E/Q hoch/runter) · W/E an Leitern = klettern · F = Tür auf/zu · "
                  "K = Kollisionskörper zeigen · Esc = zurück zur normalen Ansicht")
 
     def _hilfezeile(self):
@@ -1240,6 +1317,15 @@ class Ansicht3DSeite(QWidget):
         self.versionen.blockSignals(False)
 
     def eventFilter(self, obj, ev):
+        if ev.type() in (QEvent.Show, QEvent.Hide) and (obj is getattr(self, "neu_box", None) or obj is getattr(
+                getattr(self, "pruefstand", None), "neu_box", None)):
+            if getattr(self, "_daneben", None) is not None:
+                self._daneben.an(bool(self._offene_wunsch_eingaben()))      # KW1: Klick-daneben-Wächter nur bei offener Eingabe
+            return False
+        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape and ev.modifiers() == Qt.NoModifier and (
+                obj is getattr(self, "neu_text", None) or obj is getattr(getattr(self, "pruefstand", None), "neu_text", None)):
+            self.wunsch_abbrechen()                                      # KW1: Esc schließt die Wunsch-Eingabe
+            return True
         if obj is getattr(self, "_innen", None):
             if ev.type() in (QEvent.LayoutRequest, QEvent.Resize):     # AU4: auch Größe (Bühnenhöhe neu prüfen)
                 self._platz_timer.start()
@@ -1995,6 +2081,51 @@ class Ansicht3DSeite(QWidget):
         self.neu_box.show()
         self.schublade_oeffnen("wuensche")
         self.neu_text.setFocus()
+
+    # ---------- KW1: Wunsch-Eingabe ohne Wunsch schließen ----------
+    def _offene_wunsch_eingaben(self):
+        """(Feld, Chips, Box) jeder offenen Wunsch-Eingabe (Schublade „Deine Wünsche“, Prüfstand)."""
+        out = []
+        if not self.neu_box.isHidden():
+            out.append((self.neu_text, self.neu_arten, self.neu_box))
+        ps = getattr(self, "pruefstand", None)
+        if ps is not None and not ps.neu_box.isHidden():
+            out.append((ps.neu_text, ps.neu_arten, ps.neu_box))
+        return out
+
+    def wunsch_abbrechen(self, melden: bool = True):
+        """✕ / „Abbrechen“ / Esc / Klick daneben: Eingabe schließen, ohne einen Wunsch zu speichern. Die gesetzte Stelle
+        (der „(neu)“-Marker) wird verworfen. Läuft gerade ein Diktat im Feld, wird es sauber beendet und verworfen."""
+        offen = self._offene_wunsch_eingaben()
+        hatte = bool(offen) or self._neu_punkt is not None or self._neu_allgemein
+        for feld, chips, box in offen:
+            k = getattr(feld, "_diktat_knopf", None)
+            if k is not None:
+                k.verwerfen()
+            feld.clear()
+            chips.leeren()
+            box.hide()
+        self._neu_punkt = None
+        self._neu_allgemein = False
+        self._ego_kamera = None
+        self._marken_senden()
+        if hatte and melden:
+            self._meld("Wunsch-Eingabe geschlossen – die Stelle wurde verworfen.")
+        return hatte
+
+    def _wunsch_daneben(self, w: QWidget):
+        """Klick neben die offene Wunsch-Eingabe schließt sie – aber nur, solange nichts geschrieben bzw. diktiert wird
+        (sonst ginge der Text durch einen versehentlichen Klick verloren; dann bleiben ✕, Abbrechen und Esc)."""
+        offen = [e for e in self._offene_wunsch_eingaben() if e[2].isVisible()]
+        if not offen or QApplication.activePopupWidget() is not None:
+            return
+        for feld, _chips, box in offen:
+            if w is box or box.isAncestorOf(w) or w.window() is not box.window():
+                return
+            k = getattr(feld, "_diktat_knopf", None)
+            if feld.text().strip() or (k is not None and k.aktiv()):
+                return
+        self.wunsch_abbrechen()
 
     def _allgemein_feld_zeigen(self):
         """„💬 + Allgemeiner Wunsch“: zum Feld „Allgemeiner Wunsch“ unten in der Schublade (ein Weg statt zwei)."""

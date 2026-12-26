@@ -70,6 +70,7 @@ class PruefstandPanel(QWidget):
     wunsch_hier = Signal(bool)                # „Wunsch hier“ an/aus (Klick aufs Modell setzt die Stelle)
     wunsch_allgemein = Signal()
     wunsch_speichern = Signal()
+    wunsch_abbrechen = Signal()               # KW1: ✕ / Abbrechen / Esc – Eingabe schließen, Stelle verwerfen
     wunsch_gewaehlt = Signal(dict)            # Klick auf einen Wunsch in der Liste → Stand wiederherstellen
     ego_umschalten = Signal(bool)             # „👁 Ego“ im Prüfstand (gleich wie der Knopf in der Werkzeugleiste)
 
@@ -107,7 +108,14 @@ class PruefstandPanel(QWidget):
         self.neu_box = rahmen("leer", "v", 8, (0, 6, 0, 0))
         nb = self.neu_box.layout()
         self.neu_hinweis = label("", "warn", wort=True)
-        nb.addWidget(self.neu_hinweis)
+        kopf = QHBoxLayout()
+        kopf.setSpacing(6)
+        kopf.addWidget(self.neu_hinweis, 1)
+        self.b_neu_weg = knopf("✕", "werkzeug", klick=lambda: self.wunsch_abbrechen.emit(),
+                               tip=("Schließen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc)."))
+        self.b_neu_weg.setObjectName("b_wunsch_weg")
+        kopf.addWidget(self.b_neu_weg, 0, Qt.AlignTop)
+        nb.addLayout(kopf)
         self.neu_text = QLineEdit()
         self.neu_text.setPlaceholderText("Was soll sich ändern?")
         from app.ui.diktat_knopf import wache
@@ -117,9 +125,17 @@ class PruefstandPanel(QWidget):
         self.neu_arten = AenderungsChips()
         nb.addWidget(self.neu_arten)
         self.b_speichern = knopf("＋ Wunsch speichern", "primaer", klick=speichern)
-        nb.addWidget(self.b_speichern)
+        self.b_abbrechen = knopf("Abbrechen", klick=lambda: self.wunsch_abbrechen.emit(),
+                                 tip=("Abbrechen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc)."))
+        zs = QHBoxLayout()
+        zs.setSpacing(8)
+        zs.addWidget(self.b_speichern, 1)
+        zs.addWidget(self.b_abbrechen)
+        nb.addLayout(zs)
         for taste in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(taste), self.neu_box, activated=self.b_speichern.click, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Escape), self.neu_box, activated=lambda: self.wunsch_abbrechen.emit(),
+                  context=Qt.WidgetWithChildrenShortcut)
         self.neu_box.hide()
         self.fb_leiste.layout().addWidget(self.neu_box)
         l.addWidget(self.fb_leiste)

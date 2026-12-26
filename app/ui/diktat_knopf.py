@@ -61,6 +61,7 @@ class DiktatKnopf(QPushButton):
         self._t_klick = 0.0
         self._uebertraegt = False        # Aufnahme beendet, Sprache wird erkannt
         self._danach = None              # (aktion, sperr_knopf, leer_ok, alter_text, war_aktiv) – nach dem Diktat ausführen
+        self._verwerfen = False          # KW1: Eingabe abgebrochen – Aufnahme beenden, Erkanntes NICHT einfügen
 
     # ---------- Abschicken während des Diktats ----------
     def aktiv(self) -> bool:
@@ -90,6 +91,26 @@ class DiktatKnopf(QPushButton):
         self.setText("✍")
         self._zeige("✍ wird übertragen … danach wird automatisch gespeichert")
         return False
+
+    def verwerfen(self) -> bool:
+        """KW1: Eingabe abgebrochen (✕, Abbrechen, Esc, Klick daneben). Läuft ein Diktat, wird die Aufnahme sauber
+        beendet (Mikrofon zu), eine vorgemerkte Aktion entfällt und der erkannte Text landet NICHT im Feld.
+        True, wenn etwas lief."""
+        if not self.aktiv():
+            return False
+        self._verwerfen = True
+        if self._danach is not None:
+            _aktion, knopf, _leer, alt, war = self._danach
+            self._danach = None
+            if knopf is not None and shiboken6.isValid(knopf):
+                if alt is not None:
+                    knopf.setText(alt)
+                knopf.setEnabled(war)
+        protokoll.log("Diktat: Eingabe abgebrochen – Aufnahme wird beendet, nichts eingefügt")
+        if self.isChecked():
+            self.setChecked(False)            # -> _umschalten(False): anhalten bzw. auf das Mikrofon warten
+        QToolTip.hideText()
+        return True
 
     def _danach_ausfuehren(self, ok: bool, fehler: str = ""):
         if self._danach is None:
@@ -147,7 +168,7 @@ class DiktatKnopf(QPushButton):
             self._zeige("Diktat nicht möglich: Baustein fehlt.")
             return
         if an:
-            self._startet, self._stop_wartet = True, False
+            self._startet, self._stop_wartet, self._verwerfen = True, False, False
             self._t_klick = time.monotonic()
 
             def fertig(ok, wert):
@@ -156,6 +177,7 @@ class DiktatKnopf(QPushButton):
                 self._startet = False
                 if not ok:
                     self._stop_wartet = False
+                    self._verwerfen = False
                     self.setText("🎤")
                     self.setEnabled(not self._gesperrt)
                     self.blockSignals(True)
@@ -208,6 +230,11 @@ class DiktatKnopf(QPushButton):
             if not self._gesperrt:
                 self.setEnabled(True)
             self.setToolTip("Diktat: klicken, sprechen, nochmal klicken")
+            if self._verwerfen:                       # KW1: Eingabe wurde abgebrochen – Erkanntes verwerfen
+                self._verwerfen = False
+                self._danach = None
+                protokoll.log("Diktat: verworfen (Eingabe abgebrochen)")
+                return
             if not ok:
                 self._zeige("Diktat fehlgeschlagen: " + str(wert).split(": ", 1)[-1])
                 protokoll.log("Diktat fehlgeschlagen: " + str(wert).split(": ", 1)[-1])

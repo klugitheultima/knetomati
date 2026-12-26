@@ -492,6 +492,7 @@ def test_ego_kamera_laufen_wunsch_und_wiederherstellen(tmp_path):
         assert warte(lambda: geladen, 15)
         orbit = _js(a3, "JSON.stringify(viewer.kameraInfo())")
         assert s.b_ego.text() == "👣 Begehen (Ego)"            # UI13: eigenes Symbol (vorher 👁 wie „Ansicht ▾“)
+        _js(a3, "viewer.egoStartArt('vorne'); 1")               # KW1: hier wird der Start vor dem Modell geprüft
         s.b_ego.click()
         assert s.ego_aktiv() and s.b_ego.isChecked() and "WASD" in s.info.text()
         e = _js(a3, "JSON.stringify(viewer.egoInfo())")

@@ -300,8 +300,12 @@ const api = {
     return { pos: kamera.position.toArray(), ziel: s.target.toArray(), up: kamera.up.toArray(), near: kamera.near,
       far: kamera.far, zoom: kamera.zoom, enabled: s.enabled, state: s.state, zeiger: (s._pointers || []).length,
       rest: d ? Math.abs(d.theta) + Math.abs(d.phi) + (p ? p.length() : 0) + Math.abs((s._scale || 1) - 1) : 0,
-      flug: !!flug, rechts: s.mouseButtons.RIGHT, ego: !!(ego && ego.aktiv()) };
+      flug: !!flug, rechts: s.mouseButtons.RIGHT, ego: !!(ego && ego.aktiv()), tasten: [...orbitGedrueckt] };
   },
+  // für Tests (KW1): W A S D in der normalen Ansicht – Taste halten/lösen, Zeit vorrücken
+  orbitTaste(code, an) { const t = ORBIT_TASTEN[code] || code; if (an) orbitGedrueckt.add(t); else orbitGedrueckt.delete(t); return [...orbitGedrueckt]; },
+  orbitSchritt(sek) { const n = Math.max(1, Math.ceil(sek / 0.05)); for (let i = 0; i < n; i++) orbitFahren(sek / n); steuerung.update(); return api.orbitInfo(); },
+  orbitTempo() { return orbitGroesse() * ORBIT_TEMPO; },
 };
 // Modus „Bewegung“ (Gelenke, Clips, Skelett, Durchdringung) – eigene Datei bewegung.js
 const bew = renderer ? erstelleBewegung({ szene, holeModell: () => modell, sende }) : null;
@@ -412,6 +416,54 @@ function orbitBeruhigen() {
   }
   s.state = -1;                                   // _STATE.NONE
 }
+// ---------- KW1: W A S D in der normalen Ansicht – Kamera samt Ziel waagerecht schieben ----------
+// Vor/zurück/links/rechts relativ zur Blickrichtung, Tempo nach Modellgröße (Umschalt = 3× schneller). Nur, wenn die
+// 3D-Ansicht den Tastaturfokus hat (die Tasten kommen dann hier an) und nicht in einem Eingabefeld; beim Begehen läuft ego.js.
+const ORBIT_TASTEN = { KeyW: 'vor', KeyS: 'zurueck', KeyA: 'links', KeyD: 'rechts', ShiftLeft: 'schnell', ShiftRight: 'schnell' };
+const orbitGedrueckt = new Set();
+const ORBIT_TEMPO = 0.6;              // Modellgrößen je Sekunde
+function orbitGroesse() {
+  if (!modell) return 1;
+  const g = gesamtBox(modell).getSize(new THREE.Vector3());
+  return Math.max(g.x, g.y, g.z, 0.2);
+}
+function istEingabe(el) {
+  return !!(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '')));
+}
+// Waagerechte Blickrichtung (von oben gesehen: „nach oben im Bild“), Rechts-Richtung dazu
+function orbitAchsen() {
+  const v = steuerung.target.clone().sub(kamera.position); v.y = 0;
+  if (v.lengthSq() < 1e-10) {          // genau senkrecht (Draufsicht): Bild-oben der Kamera
+    v.set(0, 1, 0).applyQuaternion(kamera.quaternion); v.y = 0;
+    if (v.lengthSq() < 1e-10) v.set(0, 0, 1);
+  }
+  v.normalize();
+  return { vor: v, rechts: new THREE.Vector3(-v.z, 0, v.x) };
+}
+function orbitFahren(dt) {
+  if (!steuerung || !dt || !orbitGedrueckt.size || (ego && ego.aktiv())) return false;
+  let v = 0, r = 0;
+  if (orbitGedrueckt.has('vor')) v += 1;
+  if (orbitGedrueckt.has('zurueck')) v -= 1;
+  if (orbitGedrueckt.has('rechts')) r += 1;
+  if (orbitGedrueckt.has('links')) r -= 1;
+  if (!v && !r) return false;
+  const a = orbitAchsen();
+  const weg = a.vor.multiplyScalar(v).add(a.rechts.multiplyScalar(r)).normalize()
+    .multiplyScalar(orbitGroesse() * ORBIT_TEMPO * (orbitGedrueckt.has('schnell') ? 3 : 1) * dt);
+  flug = null;
+  kamera.position.add(weg); steuerung.target.add(weg);
+  return true;
+}
+window.addEventListener('keydown', e => {
+  if (!renderer || (ego && ego.aktiv()) || e.ctrlKey || e.altKey || e.metaKey || istEingabe(e.target)) return;
+  const t = ORBIT_TASTEN[e.code]; if (!t) return;
+  orbitGedrueckt.add(t);
+  if (t !== 'schnell') e.preventDefault();
+});
+window.addEventListener('keyup', e => { const t = ORBIT_TASTEN[e.code]; if (t) orbitGedrueckt.delete(t); });
+window.addEventListener('blur', () => orbitGedrueckt.clear());
+
 function fliegeZu(ziel, pos) {
   if (ego && ego.aktiv()) ego.stopp();            // Ansichtswürfel/Einpassen führen zurück zur Orbit-Kamera
   const von = { pos: kamera.position.clone(), ziel: steuerung.target.clone() };
@@ -526,7 +578,7 @@ function schleife() {
   if (!renderer) return;
   const dt = uhrDelta();
   if (ego && ego.aktiv()) ego.schritt(dt);
-  else { flugSchritt(); steuerung.update(); }
+  else { orbitFahren(dt); flugSchritt(); steuerung.update(); }
   if (bew) { bew.schritt(dt); bew.ausrichten(kamera); }
   if (zust) zust.schritt(dt);
   if (ego) ego.anzeigeAktualisieren();                           // Prüfkörper (Taste K) folgen Türen/Clips
