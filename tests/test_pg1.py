@@ -208,3 +208,18 @@ def test_3d_kopf_zeigt_ki_fortschritt(fenster, ws):
     t = s.ki_fortschritt.text.text()
     assert "Wird gerade von einer KI-Sitzung gebaut" in t and "W3" in t and "Kanten fasen (50 %)" in t
     assert s.ki_fortschritt.balken.value() == 500
+
+
+def test_unbestimmter_balken_laeuft_ruhig(fenster):
+    """Timo 27.12.: Ohne Prozentwert bewegt sich der Balken langsam (ein Hin und Zurück ≥ 10 s), nicht Qts Hektik-Animation."""
+    from app.ui.ki_fortschritt import KiBalken
+    b = KiBalken()
+    b.setze(None)
+    assert b.unbestimmt() and b.maximum() == 1000          # kein setRange(0, 0) mehr
+    assert KiBalken.RUHE_ZYKLUS_S >= 10
+    vorher = b.value()
+    KiBalken._ticken()
+    schritt = abs(b.value() - vorher)
+    assert schritt <= 2000 * KiBalken.TAKT_MS / 1000 / KiBalken.RUHE_ZYKLUS_S + 2
+    b.setze(0.5)
+    assert not b.unbestimmt() and b.value() == 500

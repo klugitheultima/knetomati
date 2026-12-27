@@ -155,25 +155,65 @@ def stand() -> KiStand:
 
 # ---------------------------------------------------------------------------------------------- Bausteine
 class KiBalken(QProgressBar):
-    """Schmaler Balken: Anteil 0..1 – oder unbestimmt (läuft hin und her), wenn kein Wert bekannt ist."""
+    """Schmaler Balken: Anteil 0..1 – oder unbestimmt, wenn kein Wert bekannt ist.
+
+    Unbestimmt füllt sich der Balken ruhig und langsam (Timo 27.12.: Qts eingebaute „Beschäftigt“-Animation war viel
+    zu hektisch): ein gemeinsamer Takt für alle Balken, ein Hin und Zurück dauert ``RUHE_ZYKLUS_S`` Sekunden."""
+
+    RUHE_ZYKLUS_S = 12.0
+    TAKT_MS = 200
+    _alle: "list[KiBalken]" = []
+    _takt: QTimer | None = None
+    _phase = 0.0
 
     def __init__(self, breite: int | None = None):
         super().__init__()
         self.setObjectName("ki_balken")
         self.setTextVisible(False)
         self.setRange(0, 1000)
+        self._unbestimmt = False
         if breite:
             self.setFixedWidth(breite)
+        KiBalken._alle.append(self)
+
+    @classmethod
+    def _ticken(cls):
+        cls._phase = (cls._phase + cls.TAKT_MS / 1000.0 / cls.RUHE_ZYKLUS_S) % 1.0
+        wert = int((1.0 - abs(2.0 * cls._phase - 1.0)) * 1000)       # 0 → 1000 → 0, gleichmäßig
+        lebend = []
+        for b in cls._alle:
+            try:
+                if b._unbestimmt:
+                    b.setValue(wert)
+                lebend.append(b)
+            except RuntimeError:                                       # Widget schon gelöscht
+                pass
+        cls._alle = lebend
+        if not any(b._unbestimmt for b in lebend) and cls._takt is not None:
+            cls._takt.stop()
+
+    @classmethod
+    def _takt_an(cls):
+        if cls._takt is None:
+            cls._takt = QTimer()
+            cls._takt.setInterval(cls.TAKT_MS)
+            cls._takt.timeout.connect(cls._ticken)
+        if not cls._takt.isActive():
+            cls._takt.start()
 
     def setze(self, anteil):
+        self.setRange(0, 1000)
         if anteil is None:
-            self.setRange(0, 0)
+            if not self._unbestimmt:
+                self._unbestimmt = True
+                self.setValue(int((1.0 - abs(2.0 * KiBalken._phase - 1.0)) * 1000))
+            KiBalken._takt_an()
         else:
-            self.setRange(0, 1000)
+            self._unbestimmt = False
             self.setValue(int(max(0.0, min(1.0, float(anteil))) * 1000))
 
     def unbestimmt(self) -> bool:
-        return self.maximum() == 0
+        return self._unbestimmt
 
 
 class KiFortschritt(QWidget):
