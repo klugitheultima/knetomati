@@ -489,7 +489,7 @@ def test_entscheiden_zeigt_wartende_und_oeffnet_3d(fenster, ws):
     fenster.kontext.aktualisieren()
     fenster.zeige("abnahme")                               # AB1: versteckt baut „Entscheiden“ erst beim Zeigen neu
     assert e.leer.isVisibleTo(e) and not e._kacheln and not e.b_alle.isVisibleTo(e)   # jetzt unter „Schon entschieden“
-    assert e.fortschritt_text.text() == "1 von 1 entschieden" and "1 von 1" in e.leer.text.text()
+    assert e.fortschritt_text.text() == "1 von 1 entschieden" and e.leer.titel.text() == "✓ Alles entschieden · 1 von 1"
 
 def _auftrag_anlegen(pid, b, m, status="eingang"):
     from core.dienste import auftraege

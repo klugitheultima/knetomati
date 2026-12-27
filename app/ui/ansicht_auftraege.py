@@ -422,6 +422,14 @@ class _BearbeitenDialog(_Dialog):
         self.fuss("Speichern", self.accept)
 
 
+NUR_ICH_TEXT = "👉 Nur was mich braucht"
+NUR_ICH_STATI = ("eingang", "abnahme")       # Spalten, in denen Timo etwas tun muss (LE1, app/ui/braucht_dich.py)
+HINWEIS_ALLE = ("Karten ziehen oder rechts anklicken, um den Status zu ändern. Doppelklick öffnet das Ergebnis – "
+                "oder, solange es noch keins gibt, den Auftrag in der Werkstatt.")
+HINWEIS_NUR_ICH = ("Nur was dich braucht: Aufträge im Eingang prüfen und freigeben, fertige Ergebnisse beurteilen. "
+                   "Was bei der KI ist oder geknetet wird, läuft von selbst – „Alle“ zeigt die ganze Tafel.")
+
+
 def _ohne_bearbeitung(liste: list[dict]) -> list[dict]:
     return [{k: v for k, v in a.items() if k != "bearbeitung"} for a in liste]
 
@@ -445,9 +453,15 @@ class AuftraegeAnsicht(QWidget):
         self.suche.setFixedWidth(200)
         self.suche.textChanged.connect(self.neu)
         self.b_neu = knopf("+ Neuer Auftrag", "primaer", self._neu)
-        l.addWidget(zeile(self.titel, "|", self.suche, self.b_neu))
-        self.hinweis = label("Karten ziehen oder rechts anklicken, um den Status zu ändern. Doppelklick öffnet das Ergebnis – "
-                            "oder, solange es noch keins gibt, den Auftrag in der Werkstatt.", "dim", wort=True)
+        from app.ui.bausteine import Segment             # LE1: „Nur was mich braucht“ – nur Spalten, in denen du etwas tun musst
+        self._nur_ich = False
+        self.nur_ich = Segment(["Alle", NUR_ICH_TEXT], 0,
+                               ["Die ganze Tafel: auch was bei der KI ist, freigegeben ist oder gerade geknetet wird",
+                                "Nur, wo du etwas tun musst: Aufträge im Eingang prüfen und freigeben, Ergebnisse beurteilen"])
+        self.nur_ich.setObjectName("auftrag_filter")
+        self.nur_ich.geaendert.connect(lambda i: self.setze_nur_ich(i == 1))
+        l.addWidget(zeile(self.titel, "|", self.nur_ich, self.suche, self.b_neu))
+        self.hinweis = label(HINWEIS_ALLE, "dim", wort=True)
         l.addWidget(self.hinweis)
         # Tafel oben (scrollt bei vielen Karten), Detail unten – dazwischen ein Teiler, damit das Detail lesbar bleibt
         self.tafel = QWidget()
@@ -612,6 +626,18 @@ class AuftraegeAnsicht(QWidget):
             return
         self.neu()
 
+    def setze_nur_ich(self, an: bool):
+        """LE1: Filter „Nur was mich braucht“ an/aus (der Schalter oben zeigt ihn)."""
+        an = bool(an)
+        if self.nur_ich.index() != (1 if an else 0):
+            self.nur_ich.setze(1 if an else 0)
+        if an != self._nur_ich:
+            self._nur_ich = an
+            self.neu()
+
+    def nur_ich_an(self) -> bool:
+        return self._nur_ich
+
     def neu(self, *_):
         k = self.kontext
         self._ki_stand.aktualisieren()                   # frische KI-Fortschritte für die Karten
@@ -626,13 +652,24 @@ class AuftraegeAnsicht(QWidget):
                     w.deleteLater()
         self._karten = {}
         cache: dict = {}
+        from app.ui.braucht_dich import auftrag_braucht_dich
+        nur_ich = self._nur_ich
+        mich = [a for a in self._auftraege if auftrag_braucht_dich(a)]
+        b1 = self.nur_ich.knoepfe[1]
+        b1.setText(NUR_ICH_TEXT + (f" ({len(mich)})" if mich else ""))
+        b1.setMinimumWidth(b1.fontMetrics().horizontalAdvance(b1.text()) + 40)   # Emoji wird sonst zu schmal gemessen
+        self.hinweis.setText(HINWEIS_NUR_ICH if nur_ich else HINWEIS_ALLE)
         for i, (name, _ziel, stati, _erkl) in enumerate(SPALTEN):
             sp = self.spaltenwidgets[i]
-            treffer = [a for a in self._auftraege if a.get("status") in stati and
+            sp.setVisible(not nur_ich or any(st in NUR_ICH_STATI for st in stati))
+            treffer = [a for a in (mich if nur_ich else self._auftraege) if a.get("status") in stati and
                        (not such or such in (a.get("titel", "") + a.get("beschreibung", "")).lower())]
             sp.zahl.setText(str(len(treffer)))
             if not treffer:
-                sp.inhalt.addWidget(label({"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern"}.get(name, "Hierher ziehen"), "unterzeile_aus", wort=True))
+                leer = ({"Eingang": "Nichts zu prüfen ✓", "Wartet auf dich": "Nichts zu beurteilen ✓"}.get(name, "Hierher ziehen")
+                        if nur_ich else
+                        {"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern"}.get(name, "Hierher ziehen"))
+                sp.inhalt.addWidget(label(leer, "unterzeile_aus", wort=True))
             for a in treffer:
                 c = self._job(a, cache)
                 self._karten[a["id"]] = c
@@ -642,6 +679,8 @@ class AuftraegeAnsicht(QWidget):
         self.detail_scroll.setVisible(bool(self._auftraege))
         if self._auftraege and self.gewaehlt not in [a["id"] for a in self._auftraege]:
             self.gewaehlt = self._auftraege[0]["id"]
+        if nur_ich and self._karten and self.gewaehlt not in self._karten:     # LE1: Detail zu einer sichtbaren Karte
+            self.gewaehlt = next(iter(self._karten))
         self._markiere_auswahl()
         self._zeige_detail()
 

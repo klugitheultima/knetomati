@@ -1847,7 +1847,7 @@ class Ansicht3DSeite(QWidget):
         key = (k.bereich, k.modell)
         keys = [(v["bereich"], v["modell"]) for v in liste]
         hinweis = self._wl_hinweis if self._wl_hinweis and self._wl_hinweis[1] == (k.bereich, k.modell, k.version) else None
-        self.wl_zurueck = self.wl_vor = self.wl_uebersicht = self.wl_hinweis = None
+        self.wl_zurueck = self.wl_vor = self.wl_uebersicht = self.wl_hinweis = self.wl_braucht = None
         self.wl_chips = []
         # RS1: „Alles entschieden“ gerade für das gezeigte Modell erreicht → großer Fertig-Knopf (wenn eine Runde offen ist)
         if hasattr(self, "fertig_karte"):
@@ -1885,6 +1885,10 @@ class Ansicht3DSeite(QWidget):
         if not liste:
             self.wl_uebersicht = knopf("Zurück zur Übersicht", "primaer", lambda: self.kontext.gehe_zu.emit("abnahme"))
             lay.addWidget(self.wl_uebersicht)
+            from app.ui.braucht_dich import BrauchtDichKnopf  # LE1: nur, wenn Timo noch etwas tun muss
+            self.wl_braucht = BrauchtDichKnopf(self.fenster, k)
+            lay.addWidget(self.wl_braucht)
+            self.wl_braucht.aktualisieren(k.projekt)
         self.warteleiste.show()
         self._leisten_reihe_ordnen(neu=True)
 

@@ -535,7 +535,10 @@ class Hauptfenster(QMainWindow):
         f = QHBoxLayout(fuss)
         f.setContentsMargins(24, 7, 24, 7)
         f.setSpacing(14)
-        t = label("Warteschlange", "fett")
+        t = label("🖐️ Kneten:", "fett")                   # LE1: eindeutig das lokale Kneten (daneben: 🤖 KI-Sitzungen)
+        t.setToolTip("Warteschlange des lokalen Knetens (die eigene Grafikkarte). Woran die KI-Sitzungen arbeiten, "
+                     "steht rechts daneben bei 🤖.")
+        self.f_titel = t
         f.addWidget(t)
         self.f_job = label("nichts in Arbeit", "dim")
         self.f_job.setMinimumWidth(10)
@@ -768,6 +771,7 @@ class Hauptfenster(QMainWindow):
             j = laeuft[0]
             a = float(j.get("anteil", 0) or 0)
             self.f_job.setText(f"▶ {job_titel(j)} – {j.get('meldung', '')}")
+            self._f_job_breit(True)
             self.f_job.setProperty("rolle", "fett")
             self.f_balken.setValue(int(a * 1000))
             self.f_balken.show()
@@ -779,8 +783,9 @@ class Hauptfenster(QMainWindow):
                                   if rest else "")
             self.fuss.setze_lauf(kneten, stufe_von(a))
         else:
-            self.f_job.setText("nichts in Arbeit" + (" – zieh ein Bild ins Fenster, dann knetet es los"
-                                                     if getattr(self, "welt", "3d") == "3d" else ""))
+            self.f_job.setText("nichts in Arbeit")           # LE1: kurz; wie es losgeht, steht im Tooltip
+            self._f_job_breit(False)
+            self.f_job.setToolTip("Zieh ein Bild ins Fenster, dann knetet es los." if getattr(self, "welt", "3d") == "3d" else "")
             self.f_balken.hide()
             self.f_stufen.hide()
             self.f_rest.setText("")
@@ -788,6 +793,13 @@ class Hauptfenster(QMainWindow):
             self.fuss.setze_lauf(False, -1)
         QTimer.singleShot(0, self._fuss_anordnen)
         self._puls(bool(laeuft))
+
+    def _f_job_breit(self, an: bool):
+        """LE1: Läuft etwas, bekommt die Kneten-Anzeige Platz; sonst nur so breit wie „nichts in Arbeit“ (die KI-Anzeige
+        daneben wird dann nicht abgeschnitten)."""
+        lay = self.fuss.layout()
+        self.f_job.setSizePolicy(QSizePolicy.Ignored if an else QSizePolicy.Preferred, QSizePolicy.Preferred)
+        lay.setStretchFactor(self.f_job, 2 if an else 0)
 
     def _fuss_anordnen(self):
         if hasattr(self, "f_stufen") and self.f_stufen.isVisible():

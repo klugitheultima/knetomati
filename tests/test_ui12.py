@@ -128,6 +128,7 @@ def test_alle_projekte_mit_projekt_schild_und_wechsel(fenster, ws):
 
 
 def test_alles_entschieden_erklaert_den_naechsten_schritt(fenster, ws):
+    """LE1: schlanke Zeile; „👉 Braucht dich“ nur für den Eingang, „bei der KI“ ist reine Info ohne Knopf."""
     from core.dienste import auftraege
     pid, b = _projekt()
     _modell(pid, b, "fertig")
@@ -141,13 +142,12 @@ def test_alles_entschieden_erklaert_den_naechsten_schritt(fenster, ws):
     e = fenster.seiten["abnahme"]
     warte(sek=0.2)
     leer = e.leer
-    assert leer.isVisibleTo(e) and leer.titel.text() == "Alles entschieden"
-    assert leer.b_auftraege.isVisibleTo(e) and leer.b_auftraege.text().endswith("(2)")
-    assert leer.status.text() == "Noch unterwegs: 1 bei der KI · 1 im Eingang."
-    assert "Eigenes Bild in 3D kneten" in leer.b_werkstatt.text() and "Neues kneten" not in leer.b_werkstatt.text()
-    assert leer.kneten_info.isVisibleTo(e)
-    _klick(leer.b_auftraege)
-    assert fenster.aktuelle_ansicht() == "auftraege"
+    assert leer.isVisibleTo(e) and leer.titel.text() == "✓ Alles entschieden · 1 von 1"
+    assert leer.b_braucht.isVisibleTo(e) and leer.b_braucht.text() == "👉 Braucht dich (1)"
+    assert leer.unterwegs.text() == "Unterwegs: 1 bei der KI"
+    assert "Eigenes Bild" in leer.b_werkstatt.text() and leer.sizeHint().height() < 100
+    _klick(leer.b_braucht)                                   # nur Aufträge → Tafel mit Filter „Nur was mich braucht“
+    assert fenster.aktuelle_ansicht() == "auftraege" and fenster.seiten["auftraege"].nur_ich_an()
     fenster.zeige("abnahme")
     _klick(leer.b_werkstatt)
     assert fenster.aktuelle_ansicht() == "werkstatt"
@@ -155,4 +155,4 @@ def test_alles_entschieden_erklaert_den_naechsten_schritt(fenster, ws):
         auftraege.status_setzen(pid, a["id"], "verworfen", "weg")
     k.aktualisieren()
     fenster.zeige("abnahme")                               # AB1: versteckt baut „Entscheiden“ erst beim Zeigen neu
-    assert not leer.b_auftraege.isVisibleTo(e) and leer.status.text().startswith("Keine offenen Aufträge")
+    assert not leer.b_braucht.isVisibleTo(e) and not leer.unterwegs.isVisibleTo(e)

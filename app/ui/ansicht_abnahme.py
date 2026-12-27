@@ -61,112 +61,90 @@ def kachel_daten(kontext, v: dict) -> dict:
             "offene": entscheidung.offene_anmerkungen(vd.parent.parent if vd else None)}
 
 
-class _FertigZeichen(QWidget):
-    """Großes leuchtendes Sechseck mit Haken für den leeren Zustand."""
-
-    def __init__(self):
-        super().__init__()
-        self.setFixedSize(120, 120)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        c = QPointF(60, 60)
-        g = QRadialGradient(c, 58)
-        g.setColorAt(0, alpha(CYAN, 0.30))
-        g.setColorAt(0.6, alpha(MAGENTA, 0.10))
-        g.setColorAt(1, alpha(CYAN, 0))
-        p.fillRect(self.rect(), g)
-        hex_ = sechseck(c, 40, 30)
-        fl = QLinearGradient(c.x() - 40, c.y() - 40, c.x() + 40, c.y() + 40)
-        fl.setColorAt(0, alpha(CYAN, 0.28))
-        fl.setColorAt(1, alpha(MAGENTA, 0.22))
-        p.setBrush(fl)
-        p.setPen(QPen(alpha(CYAN, 0.9), 2))
-        p.drawPolygon(hex_)
-        p.setPen(QPen(QColor("#ffffff"), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPolyline([QPointF(44, 62), QPointF(55, 73), QPointF(78, 47)])
-
-
-# ---------------------------------------------------------------------------------------------- Offene Aufträge (Leerzustand)
-# Reihenfolge und Wortlaut der Statuszeile im Kasten „Alles entschieden“
-OFFEN_STATUS = (("zurueck", "bei der KI"), ("in_arbeit", "wird geknetet"), ("freigegeben", "freigegeben"), ("eingang", "im Eingang"))
-
-
-def offene_auftraege(projekt: str) -> dict:
-    """{status: Anzahl} der Aufträge, die noch unterwegs sind (Eingang, freigegeben, in Arbeit, bei der KI)."""
-    zaehler = {s: 0 for s, _ in OFFEN_STATUS}
-    if projekt:
-        for a in kern.wert("auftraege.liste", projekt, standard=[]) or []:
-            if a.get("status") in zaehler:
-                zaehler[a["status"]] += 1
-    return zaehler
-
-
-def offen_zeile(zaehler: dict) -> str:
-    """„2 bei der KI · 1 im Eingang“ – nur die Status, die vorkommen."""
-    return " · ".join(f"{zaehler[s]} {wort}" for s, wort in OFFEN_STATUS if zaehler.get(s))
-
-
+# ---------------------------------------------------------------------------------------------- Leerzustand (LE1: schlanke Zeile)
 KNETEN_TIPP = ("Öffnet die Werkstatt. Dort ziehst du ein eigenes Bild hinein (Foto, Zeichnung, Konzept) und drückst „Kneten!“ – "
                "die lokale KI macht daraus ein 3D-Modell. Ist es fertig, wartet es hier auf dein Urteil.")
 
 
 class _LeerZustand(Flaeche):
-    """Alles entschieden: sagt, was als Nächstes sinnvoll ist – offene Aufträge ansehen oder ein eigenes Bild kneten."""
+    """Alles entschieden (LE1): eine schlanke Zeile „✓ Alles entschieden · 12 von 12“, daneben klein und gedimmt, was
+    noch unterwegs ist (reine Info). Ein Knopf „👉 Braucht dich (n)“ erscheint nur, wenn Timo etwas tun muss
+    (app/ui/braucht_dich.py); „🖐️ Eigenes Bild kneten …“ bleibt als kleiner Knopf, die Erklärung steht im Tooltip."""
 
-    def __init__(self, zu_auftraegen, zur_werkstatt):
+    def __init__(self, fenster, kontext, zur_werkstatt):
         super().__init__("karte")
-        l = QHBoxLayout(self)
-        l.setContentsMargins(34, 22, 34, 22)
-        l.setSpacing(26)
-        l.addWidget(_FertigZeichen(), 0, Qt.AlignVCenter)
-        sp = QVBoxLayout()
-        sp.setSpacing(6)
-        sp.addStretch(1)
-        self.titel = label("Alles entschieden", None)
-        self.titel.setProperty("rolle", "h1")
-        from app.theme import kopf_schrift
-        kopf_schrift(self.titel, 32)
-        sp.addWidget(self.titel)
-        self.text = label("", "dim", wort=True)
-        sp.addWidget(self.text)
-        self.status = label("", None, wort=True)              # „Als Nächstes: 2 bei der KI · 1 im Eingang“
-        self.status.setStyleSheet("color: #ffffff; font-weight: 600;")
-        sp.addSpacing(4)
-        sp.addWidget(self.status)
-        reihe = QHBoxLayout()
-        reihe.setSpacing(10)
-        self.b_auftraege = knopf("📋 Offene Aufträge ansehen", "primaer", zu_auftraegen,
-                                 ("Offene Aufträge ansehen", "Wechselt zur Auftragstafel: Dort siehst du, was im Eingang liegt, "
-                                  "was freigegeben ist, was gerade geknetet wird und woran deine KI arbeitet."))
-        reihe.addWidget(self.b_auftraege)
-        self.b_werkstatt = knopf("🖐️ Eigenes Bild in 3D kneten …", None, zur_werkstatt, ("Eigenes Bild in 3D kneten", KNETEN_TIPP))
-        reihe.addWidget(self.b_werkstatt)
-        reihe.addStretch(1)
-        sp.addLayout(reihe)
-        self.kneten_info = label("„Eigenes Bild in 3D kneten …“ öffnet die Werkstatt: Bild hineinziehen, „Kneten!“ drücken – "
-                                 "das fertige Modell erscheint danach hier.", "klein", wort=True)
-        sp.addWidget(self.kneten_info)
-        sp.addStretch(1)
-        l.addLayout(sp, 1)
-        self.zaehler: dict = {}
+        self.setObjectName("leer_zeile")
+        senk = QVBoxLayout(self)
+        senk.setContentsMargins(16, 8, 12, 8)
+        senk.setSpacing(6)
+        self._reihe = QHBoxLayout()
+        self._reihe.setSpacing(12)
+        senk.addLayout(self._reihe)
+        self._reihe2 = QHBoxLayout()                          # schmal: die Knöpfe rutschen in eine zweite Zeile
+        senk.addLayout(self._reihe2)
+        self.titelblock = QWidget()
+        tb = QVBoxLayout(self.titelblock)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setSpacing(0)
+        self.titel = label("", "fett")
+        self.titel.setObjectName("leer_titel")
+        self.titel.setStyleSheet("QLabel#leer_titel { color: #ffffff; font-size: 16px; font-weight: 700; }")
+        tb.addWidget(self.titel)
+        self.unterwegs = label("", "klein")                   # „Unterwegs: 3 bei der KI · 2 werden geknetet“ (nur Info)
+        self.unterwegs.setToolTip("Läuft von selbst – hier musst du nichts tun. Alles steht auf der Auftragstafel.")
+        tb.addWidget(self.unterwegs)
+        self._reihe.addWidget(self.titelblock, 0)
+        self._reihe.addStretch(1)
+        self.knoepfe = QWidget()
+        kl = QHBoxLayout(self.knoepfe)
+        kl.setContentsMargins(0, 0, 0, 0)
+        kl.setSpacing(8)
+        from app.ui.braucht_dich import BrauchtDichKnopf
+        self.b_braucht = BrauchtDichKnopf(fenster, kontext)
+        kl.addWidget(self.b_braucht)
+        self.b_braucht.geaendert.connect(self._unterwegs_zeigen)
+        self.b_werkstatt = knopf("🖐️ Eigenes Bild kneten …", "werkzeug", zur_werkstatt, ("Eigenes Bild in 3D kneten", KNETEN_TIPP))
+        kl.addWidget(self.b_werkstatt)
+        self._reihe.addWidget(self.knoepfe, 0)
+        self._zweizeilig = False
+        self.st: dict = {}
 
-    def setze(self, fertig: int, gesamt: int, zaehler: dict | None = None):
-        self.zaehler = dict(zaehler or {})
-        n = sum(self.zaehler.values())
+    def _ordnen(self):
+        """Passt die Zeile nicht in die Breite (schmale linke Spalte), stehen die Knöpfe darunter – nichts wird abgeschnitten."""
+        m = self.layout().contentsMargins()
+        braucht = (m.left() + m.right() + self.titelblock.sizeHint().width() + self._reihe.spacing() + 24
+                   + self.knoepfe.sizeHint().width())
+        zwei = braucht > self.width()
+        if zwei == self._zweizeilig:
+            return
+        self._zweizeilig = zwei
+        (self._reihe if zwei else self._reihe2).removeWidget(self.knoepfe)
+        if zwei:
+            self._reihe2.addWidget(self.knoepfe, 0, Qt.AlignLeft)
+        else:
+            self._reihe.addWidget(self.knoepfe, 0)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._ordnen()
+
+    def zweizeilig(self) -> bool:
+        return self._zweizeilig
+
+    def setze(self, fertig: int, gesamt: int, projekt: str | None = None):
         if gesamt:
-            self.titel.setText("Alles entschieden")
-            self.text.setText(f"{fertig} von {gesamt} Modellen geschafft. Sobald etwas Neues fertig geknetet ist, erscheint es hier.")
+            self.titel.setText(f"✓ Alles entschieden · {fertig} von {gesamt}")
         else:
-            self.titel.setText("Gerade wartet nichts auf dich")
-            self.text.setText("Sobald ein Modell fertig geknetet ist, erscheint es hier.")
-        if n:
-            self.status.setText(f"Noch unterwegs: {offen_zeile(self.zaehler)}.")
-            self.b_auftraege.setText(f"📋 Offene Aufträge ansehen ({n})")
-        else:
-            self.status.setText("Keine offenen Aufträge. Neues entsteht, wenn du ein eigenes Bild knetest oder einen Auftrag anlegst.")
-        self.b_auftraege.setVisible(bool(n))
+            self.titel.setText("✓ Gerade wartet nichts auf dich")
+        self.b_braucht.aktualisieren(projekt)
+
+    def _unterwegs_zeigen(self, st: dict):
+        from app.ui.braucht_dich import unterwegs_zeile
+        self.st = st
+        z = unterwegs_zeile(st.get("unterwegs") or {})
+        self.unterwegs.setText(z)
+        self.unterwegs.setVisible(bool(z))
+        self._ordnen()
 
 
 # ---------------------------------------------------------------------------------------------- „Schon entschieden“: Filter
@@ -894,7 +872,7 @@ class AbnahmeAnsicht(QWidget):
         from app.ui.runden_leiste import RundenFertigKarte   # RS1: alles entschieden + Runde offen: großer Fertig-Knopf
         self.fertig_karte = RundenFertigKarte(kontext)
         l.addWidget(self.fertig_karte)
-        self.leer = _LeerZustand(lambda: kontext.gehe_zu.emit("auftraege"), lambda: kontext.gehe_zu.emit("werkstatt"))
+        self.leer = _LeerZustand(fenster, kontext, lambda: kontext.gehe_zu.emit("werkstatt"))
         l.addWidget(self.leer)
         self.warte_titel = h3("Wartet auf dich")
         l.addWidget(self.warte_titel)
@@ -996,7 +974,8 @@ class AbnahmeAnsicht(QWidget):
         self.b_alle.setVisible(bool(self._wartend))
         self.leer.setVisible(not self._wartend)
         self.fertig_karte.setze_alles(not self._wartend)
-        self.leer.setze(nummer, gesamt, offene_auftraege(k.projekt) if not self._wartend else None)
+        if not self._wartend:
+            self.leer.setze(nummer, gesamt, k.projekt)
         for i, v in enumerate(self._wartend, 1):
             c = EntscheidKachel(v, kachel_daten(k, v), i, len(self._wartend))
             self._verdrahte(c, v)
