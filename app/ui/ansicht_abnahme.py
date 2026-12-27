@@ -58,7 +58,8 @@ def kachel_daten(kontext, v: dict) -> dict:
             "pruef": kern.wert("versionen.pruefliste", kontext.projekt, a["id"] if a else None, vd, standard=[]) if vd else [],
             "marken": entscheidung.offene_markierungen(vd), "anmerkung": "" if man.get("status") == "abgenommen" else entscheidung.anmerkung(vd),
             "anweisung": ((a or {}).get("beschreibung") or "").strip(),
-            "offene": entscheidung.offene_anmerkungen(vd.parent.parent if vd else None)}
+            "offene": entscheidung.offene_anmerkungen(vd.parent.parent if vd else None),
+            "vorab": entscheidung.vorab_info(z)}                         # VL1: Spiel hat eine Vorabfassung
 
 
 # ---------------------------------------------------------------------------------------------- Leerzustand (LE1: schlanke Zeile)
@@ -148,12 +149,15 @@ class _LeerZustand(Flaeche):
 
 
 # ---------------------------------------------------------------------------------------------- „Schon entschieden“: Filter
-ARTEN = (("zurueck", "Zurückgegeben"), ("abgenommen", "Abgenommen"), ("bereitgestellt", "Bereitgestellt"), ("verworfen", "Verworfen"))
+ARTEN = (("vorab", "🔄 Vorab geliefert"), ("zurueck", "Zurückgegeben"), ("abgenommen", "Abgenommen"),
+         ("bereitgestellt", "Bereitgestellt"), ("verworfen", "Verworfen"))
+VORAB_TITEL = "🔄 Vorab geliefert – in Arbeit"         # VL1: eigene Gruppe über „Schon entschieden“
 SORTIERUNGEN = (("neueste", "Neueste zuerst"), ("aelteste", "Älteste zuerst"), ("name", "Name A–Z"), ("ort", "Projekt / Bereich"))
 LETZTE_N = 8                # so viele Abgenommene/Bereitgestellte zeigt die Übersicht, solange „alle zeigen“ aus ist
 GEKLAPPT = ("abgenommen", "bereitgestellt")
 FILTER_SCHLUESSEL = "entscheiden_filter"
-FILTER_STANDARD = {"arten": [a for a, _ in ARTEN], "projekte": "aktuell", "bereich": "", "sortierung": "neueste", "alle_zeigen": False}
+FILTER_STANDARD = {"arten": [a for a, _ in ARTEN], "projekte": "aktuell", "bereich": "", "sortierung": "neueste", "alle_zeigen": False,
+                   "arten_bekannt": [a for a, _ in ARTEN]}
 
 
 def filter_laden() -> dict:
@@ -163,6 +167,10 @@ def filter_laden() -> dict:
     gespeichert = merker.wert(FILTER_SCHLUESSEL, {})
     if isinstance(gespeichert, dict):
         f.update({k: v for k, v in gespeichert.items() if k in FILTER_STANDARD})
+        if "arten" in gespeichert:                 # VL1: neue Arten (z. B. „vorab“) sind beim gespeicherten Filter erst einmal an
+            bekannt = set(gespeichert.get("arten_bekannt") or ("zurueck", "abgenommen", "bereitgestellt", "verworfen"))
+            f["arten"] = [a for a, _ in ARTEN if a in set(f["arten"]) or a not in bekannt]
+    f["arten_bekannt"] = [a for a, _ in ARTEN]
     return f
 
 
@@ -172,9 +180,12 @@ def filter_speichern(f: dict) -> None:
 
 
 def art_von(v: dict) -> str:
-    """Wie wurde entschieden? verworfen / bereitgestellt (abgenommen und ausgeliefert) / abgenommen / zurueck."""
+    """Wie wurde entschieden? verworfen / vorab (VL1: das Spiel hat eine Vorabfassung, das Modell ist weiter in Arbeit) /
+    bereitgestellt (abgenommen und ausgeliefert) / abgenommen / zurueck."""
     if v.get("modell_status") == "verworfen":
         return "verworfen"
+    if v.get("vorab_info"):
+        return "vorab"
     if v.get("status") == "abgenommen":
         return "bereitgestellt" if v.get("modell_status") == "bereitgestellt" else "abgenommen"
     return "zurueck"
@@ -209,9 +220,12 @@ def entschiedene(kontext, projekte: list[str], namen: dict | None = None) -> lis
     out = []
     for pid in projekte:
         sicht = kontext if pid == kontext.projekt else _ProjektSicht(pid)
+        vorab = kern.wert("lieferung.vorab_modelle", pid, standard={}) or {}          # VL1
         for v in versionen_uebersicht(sicht, mit_verworfen=True):
             if not (v["status"] in ENTSCHIEDEN or v["modell_status"] == "verworfen"):
                 continue
+            if vorab.get(v["modell"]):
+                v = dict(v, vorab_info=vorab[v["modell"]])
             ok, md = kern.rufe("projekte.modell_pfad", pid, v["bereich"], v["modell"])
             try:
                 zeit = (md / "versionen" / f"v{v['version']}" / "manifest.json").stat().st_mtime if ok else 0.0
@@ -553,6 +567,7 @@ class VorschauPanel(Flaeche):
     oeffnen = Signal()
     nehmen = Signal()                    # „Diese Version nehmen“
     nachbessern = Signal()               # „Keine passt – nachbessern“
+    vorab = Signal()                     # VL1: „📦 Vorab liefern – weiter verbessern“ bzw. „Vorab-Lieferung aktualisieren“
     verwerfen = Signal()                 # „Modell verwerfen“
     version_gewaehlt = Signal(object)    # Versionsnummer (int) oder "eingabe"
     was_neu = Signal()                   # AE1: „📝 Was ist neu in vN“
@@ -655,10 +670,12 @@ class VorschauPanel(Flaeche):
         self.pruefliste.aufklappen(False)                     # klappt per Klick auf „n Anmerkungen offen“ auf
         self.b_nehmen = GrosserKnopf("✓  Diese Version nehmen", "", "primaer", self.nehmen)
         karte(self.b_nehmen, "Diese Version nehmen", "Die gerade gezeigte Version ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.")
+        self.b_vorab = GrosserKnopf(entscheidung.VORAB_KNOPF, "", "neutral", self.vorab)
+        self.b_vorab.setObjectName("b_vorab")
         self.b_nachbessern = GrosserKnopf("↻  Keine passt – nachbessern", "", "neutral", self.nachbessern)
         self.b_verwerfen = GrosserKnopf("✗  Modell verwerfen", "", "gefahr", self.verwerfen)
         karte(self.b_verwerfen, "Modell verwerfen", "Das ganze Modell fliegt aus der Warteschlange. Du kannst es später wieder aufnehmen.")
-        for b in (self.b_nehmen, self.b_nachbessern, self.b_verwerfen):
+        for b in (self.b_nehmen, self.b_vorab, self.b_nachbessern, self.b_verwerfen):
             i.addWidget(b)
         self.b_3d = knopf("🧊 In 3D genauer ansehen", None, self.oeffnen,
                           ("In 3D genauer ansehen", "Öffnet die 3D-Ansicht: drehen, zoomen, Stellen markieren. Entscheiden geht auch hier."))
@@ -685,6 +702,11 @@ class VorschauPanel(Flaeche):
         self.name.setText(self.name.fontMetrics().elidedText(v["name"], Qt.ElideRight, self.width() - 40 if self.width() > 40 else 380))
         self.name.setToolTip(v["name"])
         st = {"abgenommen": "abgenommen ✓", "zurueck": "zurückgegeben"}.get(v["status"], "wartet auf dein Urteil")
+        vorab = (d or {}).get("vorab")                                   # VL1
+        if v["status"] == "abgenommen" and vorab and int(vorab["version"]) == int(v["version"]):
+            st = "vorab geliefert – in Arbeit"
+        elif vorab:
+            st += f" · Spiel hat v{vorab['version']} (vorab)"
         if v["modell_status"] == "verworfen":
             st = "verworfen"
         self.unter.setText(f"v{v['version']} · {v['bereich_name']} · {st}")
@@ -722,7 +744,21 @@ class VorschauPanel(Flaeche):
                "Du hast noch nichts notiert. Beim Klick fragt das Programm kurz, was anders werden soll.") +
               " Danach knetet das Programm neu oder dein KI-Assistent übernimmt.")
         offen = v["status"] in WARTET and v["modell_status"] != "verworfen"
-        for b in (self.b_nehmen, self.b_nachbessern, self.b_verwerfen):
+        update = bool(vorab) and int(vorab["version"]) != int(v["version"])
+        self.b_nehmen.titel.setText(entscheidung.FERTIG_KNOPF if update else "✓  Diese Version nehmen")
+        self.b_vorab.titel.setText(entscheidung.VORAB_AKTUALISIEREN if update else entscheidung.VORAB_KNOPF)
+        if update:
+            karte(self.b_nehmen, "Fertig – endgültig liefern", "Diese Version ist die fertige Fassung: Sie wird normal "
+                  "geliefert, der Auftrag wird abgeschlossen. Das kannst nur du entscheiden.")
+            karte(self.b_vorab, "Vorab-Lieferung aktualisieren", f"Das Spiel hat v{vorab['version']} vorab. Es bekommt diese "
+                  "Version als neue vorläufige Fassung; das Modell bleibt in Arbeit, deine Anmerkungen gehen an die KI.")
+        else:
+            karte(self.b_nehmen, "Diese Version nehmen", "Die gerade gezeigte Version ist fertig und wird bereitgestellt. "
+                  "Das kannst nur du entscheiden.")
+            karte(self.b_vorab, "Vorab liefern – weiter verbessern", "Gut genug, dass das Spiel schon damit arbeiten kann, "
+                  "aber noch nicht fertig: Die Version wird geliefert (vorläufige Fassung), das Modell bleibt in Arbeit. "
+                  "Deine Anmerkungen gehen als Wünsche an die KI – ohne Wünsche wartet die Arbeit, bis du welche schickst.")
+        for b in (self.b_nehmen, self.b_vorab, self.b_nachbessern, self.b_verwerfen):
             b.setVisible(offen)
         self.b_3d.setText("🧊 In 3D genauer ansehen" if offen else "🧊 In 3D ansehen (speichern, Abnahme zurücknehmen)")
 
@@ -892,6 +928,19 @@ class AbnahmeAnsicht(QWidget):
         self.warte = QWidget()
         self.warte_l = FlowLayout(self.warte, 12)
         l.addWidget(self.warte)
+        vk = QHBoxLayout()                                    # VL1: eigene Gruppe „🔄 Vorab geliefert – in Arbeit“
+        vk.setSpacing(10)
+        self.vorab_titel = h3(VORAB_TITEL)
+        karte(self.vorab_titel, VORAB_TITEL, "Das Spiel hat von diesen Modellen schon eine vorläufige Fassung; die Arbeit "
+              "daran geht weiter. Neue Versionen kommen wie gewohnt unter „Wartet auf dich“.")
+        vk.addWidget(self.vorab_titel)
+        self.vorab_zahl = label("", "klein")
+        vk.addWidget(self.vorab_zahl, 0, Qt.AlignBottom)
+        vk.addStretch(1)
+        l.addLayout(vk)
+        self.vorab = QWidget()
+        self.vorab_l = FlowLayout(self.vorab, 12)
+        l.addWidget(self.vorab)
         fk = QHBoxLayout()
         fk.setSpacing(10)
         self.fertig_titel = h3("Schon entschieden")
@@ -918,6 +967,7 @@ class AbnahmeAnsicht(QWidget):
         self.vorschau.version_gewaehlt.connect(self._version_zeigen)
         self.vorschau.nehmen.connect(self._nehmen)
         self.vorschau.nachbessern.connect(self._nachbessern)
+        self.vorschau.vorab.connect(self._vorab)
         self.vorschau.verwerfen.connect(self._verwerfen)
         self.vorschau.pruefliste.gewaehlt.connect(self._pruef_oeffnen)
         self.vorschau.was_neu.connect(self._was_neu_oeffnen)
@@ -1024,18 +1074,26 @@ class AbnahmeAnsicht(QWidget):
     def _fertige_bauen(self):
         """Kacheln unter „Schon entschieden“ laut Filter (ohne die Daten neu zu lesen)."""
         leeren(self.fertig_l)
+        leeren(self.vorab_l)
         self._fertig_kacheln = []
         f = self.filter.f
         gezeigt, versteckt, anzahl = filtern(self._alle_fertigen, f, self.filter.suche.text())
         bereiche = sorted({v["bereich_name"] for v in self._alle_fertigen}, key=str.lower)
         self.filter.setze_daten(self._projekte, bereiche, anzahl)
         self._fertige = gezeigt
+        vorab = [v for v in gezeigt if v["art"] == "vorab"]
+        for v in vorab:
+            self.vorab_l.addWidget(self._fertig_kachel(v))
         for v in gezeigt:
-            self.fertig_l.addWidget(self._fertig_kachel(v))
+            if v["art"] != "vorab":
+                self.fertig_l.addWidget(self._fertig_kachel(v))
+        for w in (self.vorab_titel, self.vorab_zahl, self.vorab):
+            w.setVisible(bool(vorab))
+        self.vorab_zahl.setText(f"{len(vorab)} Modell" + ("" if len(vorab) == 1 else "e") if vorab else "")
         da = bool(self._alle_fertigen)
         for w in (self.fertig_titel, self.fertig_zahl, self.filter):
             w.setVisible(da)
-        self.fertig.setVisible(bool(gezeigt))
+        self.fertig.setVisible(len(gezeigt) > len(vorab))
         self.filter_leer.setVisible(da and not gezeigt)
         self.fertig_zahl.setText(f"{len(gezeigt)} von {len(self._alle_fertigen)} gezeigt" if da else "")
         geklappt = sum(1 for v in self._alle_fertigen if v["art"] in GEKLAPPT and v["art"] in f.get("arten", []))
@@ -1049,10 +1107,26 @@ class AbnahmeAnsicht(QWidget):
     def _fertig_kachel(self, v: dict) -> Kachel:
         text, farbe = {"verworfen": ("verworfen", FARBEN["line"]), "abgenommen": ("abgenommen ✓", STATUS_FARBEN["fertig"]),
                        "bereitgestellt": ("bereitgestellt ✓", STATUS_FARBEN["fertig"])}.get(v["art"], ("zurückgegeben", STATUS_FARBEN["arbeit"]))
-        c = Kachel(v["vorschau"], v["name"], f"v{v['version']} · {v['bereich_name']}", text, farbe, vorlage=v.get("quelle"))
+        unter = f"v{v['version']} · {v['bereich_name']}"
+        if v["art"] == "vorab":                      # VL1: „Spiel hat v5 (vorab) · in Arbeit: …“
+            info = v["vorab_info"]
+            unter = f"Spiel hat v{info['version']} (vorab) · {v['bereich_name']}"
+            arbeit = entscheidung.in_arbeit_text(v.get("projekt") or self.kontext.projekt, v["bereich"], v["modell"])
+            text = "in Arbeit"
+            farbe = STATUS_FARBEN["vorab"]
+        c = Kachel(v["vorschau"], v["name"], unter, text, farbe, vorlage=v.get("quelle"))
+        if v["art"] == "vorab":
+            c.setObjectName("kachel_vorab")
+            c.unterzeile.setText(c.unterzeile.fontMetrics().elidedText(unter, Qt.ElideRight, c.width() - 24))
+            c.arbeit = c._durchlaessig(label(arbeit, "klein", wort=True))     # was gerade passiert (KI-Fortschritt)
+            c.arbeit.setObjectName("kachel_vorab_arbeit")
+            c.layout().addWidget(c.arbeit)
+            c.setFixedHeight(c.sizeHint().height())
         fremd = v.get("projekt", self.kontext.projekt) != self.kontext.projekt
         c.setToolTip(("Klick wechselt ins Projekt „" + v["projekt_name"] + "“ und zeigt das Modell · Doppelklick = in 3D ansehen")
                      if fremd else "Klick = Vorschau · Doppelklick = in 3D ansehen")
+        if v["art"] == "vorab":
+            c.setToolTip(f"{unter} · in Arbeit: {arbeit}\n" + c.toolTip())
         c.projekt_schild = None
         if self._mehrere_projekte:                       # Projekt-Schild, sobald mehr als das aktuelle Projekt gezeigt wird
             s = label("", "etikett", art="skript")
@@ -1294,6 +1368,22 @@ class AbnahmeAnsicht(QWidget):
             from app.ui.ansicht_3d import _feiern
             self._nach_entscheidung(v, "Abgenommen", folge)
             _feiern(self, knopf_)
+
+    def _vorab(self):
+        """VL1: „📦 Vorab liefern – weiter verbessern“: die gezeigte Version geht vorab ans Spiel; gespeicherte Anmerkungen
+        gehen als Wünsche an die KI (ohne Anmerkungen ruht die Arbeit, bis Timo welche schickt)."""
+        v, z = self._ziel(self._gezeigt if isinstance(self._gezeigt, int) else None)
+        if v is None:
+            return
+        folge = self._folge(v)
+        text = self.anmerkungen_text(v)
+        knopf_ = getattr(self.vorschau, "b_vorab", None)
+        with entscheidung.knopf_arbeitet(knopf_, "⏳  wird vorab geliefert …") as an:
+            ok = entscheidung.vorab_liefern(z, self._bestaetigen, self._meld, text,
+                                            entscheidung.modell_wunsch_arten(self._modell_pfad(v)),
+                                            {"alle_versionen": True}, arbeitet=an)
+        if ok:
+            self._nach_entscheidung(v, "Vorab geliefert", folge)
 
     def _verwerfen(self):
         v, z = self._ziel()

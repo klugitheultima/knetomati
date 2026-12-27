@@ -30,12 +30,17 @@ SPALTEN = [
     ("Freigegeben", "freigegeben", ("freigegeben",), "Darf loslegen – das Programm startet es selbst, sobald die Grafikkarte frei ist."),
     ("In Arbeit", "in_arbeit", ("in_arbeit",), "Wird gerade geknetet. Das setzt nur das Programm, nicht du."),
     ("Wartet auf dich", "abnahme", ("abnahme",), "Ergebnis ist fertig und wartet auf dein Urteil."),
-    ("Bereitgestellt", "bereitgestellt", ("bereitgestellt",),
-     "Fertig und abgenommen; liegt zum Abholen bereit bzw. bei Schnelltests: fertig gespeichert."),
+    ("Bereitgestellt", "bereitgestellt", ("vorab", "bereitgestellt"),
+     "Fertig und abgenommen; liegt zum Abholen bereit bzw. bei Schnelltests: fertig gespeichert. Oben als eigene Gruppe "
+     "„🔄 Vorab geliefert – in Arbeit“: Das Spiel hat schon eine vorläufige Fassung, die Arbeit am Modell geht weiter."),
 ]
+# VL1: Gruppe in der Spalte „Bereitgestellt“ (eine eigene Spalte wäre bei 1184 px zu breit)
+VORAB_GRUPPE = ("🔄 Vorab geliefert – in Arbeit",
+                "Das Spiel hat schon eine vorläufige Fassung (vorab geliefert); die Arbeit am Modell geht weiter. Mit deinen "
+                "Wünschen baut die KI die nächste Version – die lieferst du dann als neue Vorab-Fassung oder endgültig.")
 STATUS_NAME = {"eingang": "Eingang", "zurueck": "Bei der KI", "freigegeben": "Freigegeben", "in_arbeit": "In Arbeit",
                "abnahme": "Wartet auf dich", "bereitgestellt": "Bereitgestellt", "verworfen": "Verworfen",
-               "zusammengefuehrt": "Zusammengeführt"}   # lebt in einem neueren Auftrag desselben Modells weiter (keine Spalte)
+               "zusammengefuehrt": "Zusammengeführt", "vorab": "Vorab geliefert – in Arbeit"}   # lebt in einem neueren Auftrag desselben Modells weiter (keine Spalte)
 # Wohin eine Karte von Hand gezogen werden darf (alles andere geht nur über die Knöpfe/das Programm).
 # „In Arbeit“ setzt nur das Programm; „Wartet auf dich“/„Bereitgestellt“ entstehen durch Kneten bzw. Abnehmen.
 ERLAUBT = {
@@ -701,7 +706,19 @@ class AuftraegeAnsicht(QWidget):
                         if nur_ich else
                         {"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern"}.get(name, "Hierher ziehen"))
                 sp.inhalt.addWidget(label(leer, "unterzeile_aus", wort=True))
+            gruppen = any(a.get("status") == "vorab" for a in treffer)
+            treffer.sort(key=lambda a: a.get("status") != "vorab")             # VL1: Vorab-Gruppe oben
+            zuletzt = None
             for a in treffer:
+                g = a.get("status") == "vorab"
+                if gruppen and g != zuletzt:
+                    kopf = label(VORAB_GRUPPE[0] if g else "✓ Fertig geliefert", "klein", wort=True)
+                    kopf.setObjectName("gruppe_vorab" if g else "gruppe_fertig")
+                    kopf.setStyleSheet(f"font-weight: 800; color: {STATUS['vorab' if g else 'fertig']['farbe']};")
+                    if g:
+                        hovercard.karte(kopf, *VORAB_GRUPPE)
+                    sp.inhalt.addWidget(kopf)
+                    zuletzt = g
                 c = self._job(a, cache)
                 self._karten[a["id"]] = c
                 sp.inhalt.addWidget(c)
@@ -793,7 +810,22 @@ class AuftraegeAnsicht(QWidget):
                     v.addWidget(bar)
                     f._fortschritt = (fl, bar)
                     break
-        if st in ("eingang", "zurueck", "freigegeben", "in_arbeit"):
+        vorab_tipp = ""
+        if st == "vorab":                               # VL1: „Spiel hat v5 (vorab) · in Arbeit: …“
+            from app.ui.entscheidung import in_arbeit_text, vorab_zeile
+            info = kern.wert("lieferung.vorab_stand", self.kontext.projekt, a.get("modell") or "", standard=None) \
+                or ({"version": a["vorab_version"]} if a.get("vorab_version") else None)
+            vorab_tipp = vorab_zeile(self.kontext.projekt, a.get("bereich") or "", a.get("modell") or "", info, a)
+            if info:
+                vz = label(f"Spiel hat v{info['version']} (vorab)", "klein", wort=True)
+                vz.setObjectName("karte_vorab")
+                v.addWidget(vz)
+            if not self._ki_stand.zum_auftrag(self.kontext.projekt, a["id"]):     # sonst zeigt der KI-Balken die Arbeit
+                wz = label("in Arbeit: " + in_arbeit_text(self.kontext.projekt, a.get("bereich") or "",
+                                                          a.get("modell") or "", a), "klein", wort=True)
+                wz.setObjectName("karte_vorab_arbeit")
+                v.addWidget(wz)
+        if st in ("eingang", "zurueck", "freigegeben", "in_arbeit", "vorab"):
             # PG1: Fortschritt der KI-Sitzung (MCP auftrag_bearbeitung) – Balken, Schritt „3/6“, wer, seit wann
             ki = ki_fortschritt.KiFortschritt()
             ki.setze(self._ki_stand.zum_auftrag(self.kontext.projekt, a["id"]))
@@ -804,6 +836,8 @@ class AuftraegeAnsicht(QWidget):
         tipp = [SKRIPT_TIPP] if a.get("weg") == "skript" else []     # Kinder lassen die Maus durch: Tipp an der Karte
         if str(a.get("absender") or "").strip():
             tipp.append(f"Absender: {a['absender']}")
+        if vorab_tipp:
+            tipp.append(vorab_tipp)
         if tipp:
             f.setToolTip("\n\n".join(tipp))
         f.geklickt.connect(lambda a=a: self._waehle(a))

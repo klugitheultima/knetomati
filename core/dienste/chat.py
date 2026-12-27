@@ -88,6 +88,7 @@ STATUS_TEXT = {
     "eingang": "📥 Neuer Auftrag", "freigegeben": "▶ Freigegeben", "in_arbeit": "⚙ In Arbeit",
     "abnahme": "🔍 Liegt zur Abnahme", "bereitgestellt": "📦 Bereitgestellt", "zurueck": "↩ Zurück zur Bearbeitung",
     "verworfen": "🗑 Verworfen", "zusammengefuehrt": "🔗 Zusammengeführt",
+    "vorab": "📦 Vorab geliefert – in Arbeit",
 }
 # Notizen, die das Programm selbst schreibt (kein Inhalt von Timo/KI): stehen nur klein unter dem Statuswechsel
 _FLOSKELN = ("in der oberfläche", "in der werkstatt", "in der 3d-ansicht", "automatisch abgeholt", "schnellstart",
@@ -834,6 +835,17 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
             kopf = f"🔍 v{n} liegt zur Abnahme – {titel}"
             if bild:
                 bilder = [bild]
+    if status == "vorab" and notiz.startswith("Vorab-Lieferung"):
+        # VL1: Timo hat vorab geliefert – das Spiel hat eine vorläufige Fassung, die Arbeit am Modell geht weiter
+        n = a.get("vorab_version")
+        vtext = f"v{n} " if n else ""
+        weiter = ("Timos Wünsche zur Weiterarbeit folgen." if a.get("vorab_wuensche")
+                  else "Die Arbeit ruht, bis Timo Wünsche schickt.")
+        text = f"📦 {vtext}vorab geliefert – {titel}\nVorläufige Fassung fürs Spiel; das Modell bleibt in Arbeit. {weiter}"
+        if n:
+            bezug["version"] = n
+        return schreiben(projekt, "system", text, bezug=bezug, art="status", status=status, braucht_antwort=False,
+                         schluessel=schl, zeit=eintrag.get("zeit") if uebernahme else None)
     text = kopf
     klein = notiz.lower()
     if eintrag.get("arten"):
@@ -846,9 +858,10 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
         if (quelle.get("von") == "ki" or klein.startswith(_KI_NOTIZ)) and not _ist_floskel(notiz):
             von, name, art, text = "ki", quelle.get("name") or (a.get("bearbeitung") or {}).get("wer") or "KI", "notiz", \
                 f"{notiz}\n\n({kopf})"
-        elif status == "zurueck" and not _ist_floskel(notiz) and not klein.startswith(_PROGRAMM):
+        elif status in ("zurueck", "vorab") and not _ist_floskel(notiz) and not klein.startswith(_PROGRAMM):
             if not uebernahme and _kuerzlich_wuensche(projekt, a):
-                text = f"↩ Zurück an die KI – {titel} (Wünsche siehe oben)"
+                text = (f"📦 Neue Wünsche zur Vorab-Fassung an die KI – {titel} (Wünsche siehe oben)" if status == "vorab"
+                        else f"↩ Zurück an die KI – {titel} (Wünsche siehe oben)")
             else:
                 # Timos Wünsche: je Wunsch eine Nachricht (früher stand alles in einer Notiz)
                 stuecke = wuensche_zerlegen(notiz) if uebernahme else [(notiz, [])]

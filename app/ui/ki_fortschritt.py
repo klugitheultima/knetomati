@@ -104,7 +104,8 @@ def fuss_text(daten: dict) -> str:
     return t
 
 
-STATUS_WARTE = {"zurueck": "zurück mit Wünschen", "freigegeben": "freigegeben", "eingang": "Eingang"}
+STATUS_WARTE = {"zurueck": "zurück mit Wünschen", "vorab": "vorab geliefert, mit Wünschen", "freigegeben": "freigegeben",
+                "eingang": "Eingang"}
 
 
 # ---------------------------------------------------------------------------------------------- gemeinsamer Stand

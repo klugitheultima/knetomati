@@ -163,6 +163,7 @@ class Projektbaum(QWidget):
             if aktiv and ("p", pid) not in self._zu:
                 self._auf.add(("p", pid))             # das gewählte Projekt ist anfangs offen
             baum = k.baum() if aktiv else kern.wert("projekte.baum", pid, standard={"bereiche": []})
+            vorab = kern.wert("lieferung.vorab_modelle", pid, standard={}) or {}     # VL1: Spiel hat eine Vorabfassung
             for b in baum.get("bereiche", []):
                 bi = QTreeWidgetItem([f"🧱 {b['name']}"])
                 bi.setData(0, ROLLE, ("bereich", b["id"], pid))
@@ -184,6 +185,9 @@ class Projektbaum(QWidget):
                     v.setSpacing(0)
                     v.addWidget(_Name(m["name"]))
                     unter = f"{STATUS[art]['symbol']} {STATUS[art]['text']}"
+                    vb = vorab.get(m["id"])
+                    if vb and art != "vorab":                   # z. B. neue Version wartet: Spiel hat noch die Vorabfassung
+                        unter += f"  ·  🔄 Spiel hat v{vb['version']} (vorab)"
                     if offen:                                   # gespeicherte Wünsche, die noch niemand abgeholt hat
                         unter += f"  ·  ✎ {len(offen)} {'Wunsch' if len(offen) == 1 else 'Wünsche'} offen"
                     st = _Name(unter)
@@ -191,6 +195,9 @@ class Projektbaum(QWidget):
                     st.setStyleSheet(f"color: {QColor(farbe).lighter(125).name()}; font-size: 13px;")
                     v.addWidget(st)
                     tip = f"{m['name']}\nStatus: {STATUS[art]['text']}"
+                    if vb:
+                        tip += (f"\n🔄 Vorab geliefert: Das Spiel hat v{vb['version']} als vorläufige Fassung, "
+                                "die Arbeit am Modell geht weiter.")
                     if offen:
                         tip += ("\n" + entscheidung.anmerkungs_chip(len(offen)) + ": Du hast Wünsche notiert, aber noch nicht „Nachbessern“ "
                                 "geklickt. Sie stehen in „Entscheiden“ und in der 3D-Ansicht.")

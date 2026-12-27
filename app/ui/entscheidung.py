@@ -173,6 +173,12 @@ def fortschritt(kontext) -> tuple[int, int]:
 
 
 # ---------------------------------------------------------------------------------------------- Wünsche
+def traegt_wuensche(man: dict) -> bool:
+    """Zählen Markierungen/Anmerkung dieser Version als Wünsche? Bei abgenommenen Versionen sind sie nur Notizen –
+    außer bei einer Vorab-Lieferung (VL1): deren Wünsche sind Arbeit für die nächste Version."""
+    return man.get("status") != "abgenommen" or (bool(man.get("vorab")) and not man.get("vorab_abgeschlossen"))
+
+
 def offene_markierungen(vd: Path | None) -> list[dict]:
     if vd is None:
         return []
@@ -285,7 +291,7 @@ def modell_wunsch_arten(md: Path | None) -> list[str]:
     for n in kern.wert("projekte.versionen_liste", md, standard=[]):
         vd = md / "versionen" / f"v{n}"
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
-        if man.get("status") == "abgenommen":
+        if not traegt_wuensche(man):
             continue
         alle += wunsch_arten(vd, frei_arten=man.get("anmerkung_arten") if (man.get("anmerkung") or "").strip() else [])
     return normal(alle)
@@ -303,7 +309,7 @@ def offene_anmerkungen(md: Path | None) -> list[tuple[int, str]]:
     for n in kern.wert("projekte.versionen_liste", md, standard=[]):
         vd = md / "versionen" / f"v{n}"
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
-        if man.get("status") == "abgenommen":
+        if not traegt_wuensche(man):
             continue
         for m in offene_markierungen(vd):
             out.append((n, f"{m.get('nr', '')}) {_ohne_stelle(m)}{_art_vorsatz(m.get('arten'))}{m.get('text', '')}".strip()))
@@ -378,7 +384,7 @@ def pruefliste(md: Path | None, version: int | None = None, projekt: str | None 
             continue
         vd = md / "versionen" / f"v{n}"
         man = kern.wert("versionen.manifest_lesen", vd, standard={})
-        if man.get("status") == "abgenommen" and n != version:
+        if not traegt_wuensche(man) and n != version:
             continue
         notiz_ver = _verlaufsnotiz(msgs, n, nummern)
         marken = kern.wert("versionen.markierungen_lesen", vd, standard=[]) or []
@@ -406,7 +412,7 @@ def pruefliste(md: Path | None, version: int | None = None, projekt: str | None 
                         "status": "geprueft" if m.get("geprueft") else ("umgesetzt" if m.get("erledigt") else "offen"),
                         "antwort": _kurz(antwort), "antwort_quelle": quelle, "neu": neu, "vd": vd})
         frei = frei_ohne_marken(man.get("anmerkung") or "", marken)
-        if frei and not (man.get("status") == "abgenommen"):
+        if frei and traegt_wuensche(man):
             ich = next((c for c in msgs if c.get("von") == "timo" and (c.get("bezug") or {}).get("version") == n
                         and not (c.get("bezug") or {}).get("markierung") and c.get("art") == "wunsch"), None)
             ki = (antw.get(ich["id"]) or []) if ich else []
@@ -526,6 +532,8 @@ def uebergabe_notiz(k) -> str:
     a = auftrag_zum_modell(k)
     if a:
         zeilen.append(f"Auftrag: {a.get('id')}" + (f" (von {a.get('absender')})" if a.get("absender") else ""))
+    if man.get("vorab"):                                              # VL1: Lieferhinweis für die Spiel-Session
+        zeilen.insert(1, "VORAB: " + (man.get("vorab_hinweis") or "vorläufige Fassung, weitere folgen"))
     zeilen.append("Abholen: MCP-Werkzeug „lieferungen“ oder direkt aus dem Ordner oben.")
     return "\n".join(zeilen)
 
@@ -632,6 +640,166 @@ def abnehmen(k, bestaetigen, meld, wuensche: int, notiz: str = "", arbeitet=None
     return True
 
 
+# ---------------------------------------------------------------------------------------------- VL1: vorab liefern
+VORAB_KNOPF = "📦  Vorab liefern – weiter verbessern"
+VORAB_AKTUALISIEREN = "📦  Vorab-Lieferung aktualisieren"
+FERTIG_KNOPF = "✓  Fertig – endgültig liefern"
+
+
+def vorab_info(k, modell: str | None = None) -> dict | None:
+    """Hat das Spiel von diesem Modell gerade eine Vorabfassung? {"version", "lieferung", "hinweis"} oder None."""
+    if not getattr(k, "projekt", None) or not (modell or getattr(k, "modell", None)):
+        return None
+    return kern.wert("lieferung.vorab_stand", k.projekt, modell or k.modell, standard=None)
+
+
+def ist_vorab_update(k, info: dict | None = None) -> bool:
+    """Ist die gezeigte Version eine neue Version eines vorab gelieferten Modells? Dann heißen die Knöpfe
+    „📦 Vorab-Lieferung aktualisieren“ und „✓ Fertig – endgültig liefern“."""
+    info = vorab_info(k) if info is None else info
+    return bool(info) and k.version is not None and int(k.version) != int(info["version"])
+
+
+def in_arbeit_text(projekt: str, bereich: str, modell: str, auftrag: dict | None = None) -> str:
+    """Was gerade mit einem vorab gelieferten Modell passiert: KI-Fortschritt (PG1), sonst der Stand des Auftrags."""
+    from app.ui import ki_fortschritt
+    e = None
+    try:
+        e = ki_fortschritt.stand().zum_modell(projekt, bereich, modell)
+    except Exception:  # noqa: BLE001 – ohne Beobachter (Tests, kein Qt) einfach ohne Fortschritt
+        e = None
+    if e:
+        return f"{ki_fortschritt.wer_text(e)}: {ki_fortschritt.schritt_text(e)}"
+    if auftrag is None:
+        auftrag = kern.wert("auftraege.fuehrender", projekt, bereich or None, modell, standard=None)
+    st = (auftrag or {}).get("status")
+    if st == "vorab":
+        return "Wünsche bei der KI" if (auftrag or {}).get("vorab_wuensche") else "wartet auf deine Wünsche"
+    return {"zurueck": "Wünsche bei der KI", "in_arbeit": "wird gebaut", "freigegeben": "freigegeben",
+            "eingang": "im Eingang", "abnahme": "neue Version wartet auf dich"}.get(st or "", "wartet auf deine Wünsche")
+
+
+def vorab_zeile(projekt: str, bereich: str, modell: str, info: dict | None, auftrag: dict | None = None) -> str:
+    """„Spiel hat v5 (vorab) · in Arbeit: …“ (leer ohne Vorabfassung)."""
+    if not info:
+        return ""
+    return f"Spiel hat v{info['version']} (vorab) · in Arbeit: {in_arbeit_text(projekt, bereich, modell, auftrag)}"
+
+
+def vorab_liefern(k, bestaetigen, meld, text: str = "", arten=None, wuensche: dict | None = None, arbeitet=None) -> bool:
+    """„📦 Vorab liefern – weiter verbessern“ bzw. „📦 Vorab-Lieferung aktualisieren“ (nur Timo, nur in der App).
+
+    Die Version wird abgenommen und geliefert wie bei „Passt so“ (Lieferordner, Prüfsummen, CREDITS, Paket), das Manifest
+    trägt ``vorab: true``. Das Modell bleibt offen: Auftrag und Modell stehen auf „vorab“. ``text`` (die Wünsche) geht wie
+    beim Nachbessern an die KI (Chat, Runde, Auftrag mit ``vorab_wuensche``); ohne Wünsche ruht die Arbeit, bis Timo
+    welche schickt."""
+    from app.ui.aenderung_chips import normal
+    vd = k.version_dir()
+    if vd is None:
+        return False
+    if arbeitet is not None:
+        arbeitet()
+    text = (text or "").strip()
+    arten = normal(arten)
+    man = kern.wert("versionen.manifest_lesen", vd, standard={})
+    vorher = man.get("status", "abnahme")
+    felder = {"status": "abgenommen"}
+    if text:
+        felder.update(anmerkung=text, **({"anmerkung_arten": arten} if arten else {}))
+    ok, w = kern.rufe("versionen.manifest_aendern", vd, **felder)
+    if not ok:
+        meld("Konnte nicht vorab liefern: " + str(w), False)
+        return False
+    ok, p = kern.rufe("lieferung.bereitstellen", k.projekt, k.bereich, k.modell, k.version, paket=False, vorab=True,
+                      wuensche=bool(text))
+    if not ok:
+        kern.rufe("versionen.manifest_aendern", vd, status=vorher, vorab=False)
+        meld(f"Vorab liefern hat nicht geklappt: {p}", False)
+        return False
+    paket_im_hintergrund(k.projekt, k.modell, k.version)
+    if text:
+        wuensche_in_chat(k, "ki", text, arten, wuensche)          # nach „📦 vorab geliefert“: die Wünsche zur Weiterarbeit
+        a = auftrag_zum_modell(k)
+        if a is None:                                             # ohne Auftrag: einen anlegen, damit die KI es sieht
+            _vorab_auftrag_anlegen(k, text, arten)
+    protokoll.log(f"Vorab geliefert {k.projekt}/{k.modell} v{k.version}" + (" mit Wünschen" if text else ""))
+    runde_urteil(k, "vorab")
+    k.aktualisieren()
+    if text:
+        meld(f"📦 Vorab geliefert ✓ – „{p.name}“ liegt fürs Spiel bereit (vorläufige Fassung). Deine Wünsche stehen im "
+             "Chat; die KI arbeitet weiter am Modell.", True)
+    else:
+        meld(f"📦 Vorab geliefert ✓ – „{p.name}“ liegt fürs Spiel bereit (vorläufige Fassung). Das Modell bleibt in Arbeit; "
+             "schick Wünsche, wenn es weitergehen soll.", True)
+    return True
+
+
+def _vorab_auftrag_anlegen(k, text: str, arten) -> str | None:
+    mj = kern.wert("projekte.modell_lade", k.projekt, k.bereich, k.modell, standard={}) or {}
+    ok, neu = kern.rufe("auftraege.anlegen", k.projekt, {
+        "titel": mj.get("name", k.modell), "bereich": k.bereich, "modell": k.modell, "weg": "ki",
+        "absender": "timo", "beschreibung": text, "masse": [], "arten": arten})
+    if not ok:
+        return None
+    kern.rufe("auftraege.status_setzen", k.projekt, neu["id"], "vorab", text, arten=arten, vorab_wuensche=True,
+              vorab_version=int(k.version))
+    return neu["id"]
+
+
+def vorab_wuensche_schicken(k, meld, text: str, arten=None, wuensche: dict | None = None) -> bool:
+    """Wünsche zu einem schon vorab gelieferten Modell (die gezeigte Version ist die Vorab-Lieferung): Sie gehen wie beim
+    Nachbessern an die KI, die Lieferung bleibt, wie sie ist. Der Auftrag bleibt „vorab“, jetzt mit Wünschen."""
+    from app.ui.aenderung_chips import normal
+    vd = k.version_dir()
+    if vd is None:
+        return False
+    text = (text or "").strip()
+    if not text:
+        meld("Schreib erst auf, was besser werden soll: eine Markierung am Modell oder eine Anmerkung.", False)
+        return False
+    arten = normal(arten)
+    wuensche_in_chat(k, "ki", text, arten, wuensche)
+    kern.rufe("versionen.manifest_aendern", vd, anmerkung=text, **({"anmerkung_arten": arten} if arten else {}))
+    a = auftrag_zum_modell(k)
+    if a is not None and a.get("status") in ("vorab", "bereitgestellt", "abnahme"):
+        kern.rufe("auftraege.status_setzen", k.projekt, a["id"], "vorab", text, arten=arten, vorab_wuensche=True,
+                  vorab_version=int(k.version))
+    elif a is not None:                     # läuft schon etwas (zurück, in Arbeit …): die Wünsche nur dazulegen
+        kern.rufe("auftraege.hinweis_anhaengen", k.projekt, a["id"], "Neue Wünsche zur Vorab-Fassung: " + text)
+    else:
+        _vorab_auftrag_anlegen(k, text, arten)
+    kern.rufe("projekte.modell_speichern", k.projekt, k.bereich, k.modell, {"status": "vorab"})
+    protokoll.log(f"Wünsche zur Vorab-Fassung: {k.projekt}/{k.modell} v{k.version}")
+    runde_urteil(k, "zurueck")
+    k.aktualisieren()
+    meld("Deine Wünsche stehen im Chat – die KI arbeitet an der nächsten Fassung. Das Spiel behält bis dahin die "
+         "Vorab-Lieferung.", True)
+    return True
+
+
+def endgueltig_liefern(k, bestaetigen, meld, arbeitet=None) -> bool:
+    """„✓ Doch fertig – endgültig liefern“ für die schon vorab gelieferte Version: dieselbe Version wird zur normalen
+    Lieferung (ohne ``vorab``), Auftrag und Modell werden abgeschlossen."""
+    vd = k.version_dir()
+    if vd is None:
+        return False
+    if not bestaetigen("Endgültig liefern", f"v{k.version} ist schon vorab geliefert. Soll sie jetzt die endgültige "
+                       "Fassung sein? Der Auftrag wird damit abgeschlossen.", "Ja, endgültig liefern", "Nein"):
+        return False
+    if arbeitet is not None:
+        arbeitet()
+    ok, p = kern.rufe("lieferung.bereitstellen", k.projekt, k.bereich, k.modell, k.version, paket=False)
+    if not ok:
+        meld(f"Endgültig liefern hat nicht geklappt: {p}", False)
+        return False
+    paket_im_hintergrund(k.projekt, k.modell, k.version)
+    protokoll.log(f"Endgültig geliefert {k.projekt}/{k.modell} v{k.version}")
+    runde_urteil(k, "abgenommen")
+    k.aktualisieren()
+    meld(f"✓ Endgültig geliefert – „{p.name}“ ist jetzt die fertige Fassung.", True)
+    return True
+
+
 def zuruecknehmen(k, bestaetigen, meld) -> bool:
     if k.version_dir() is None:
         return False
@@ -715,7 +883,7 @@ def wuensche_in_chat(k, weg: str, text: str = "", arten=None, wuensche: dict | N
         for n in kern.wert("projekte.versionen_liste", md, standard=[]):
             vd = md / "versionen" / f"v{n}"
             man = kern.wert("versionen.manifest_lesen", vd, standard={})
-            if man.get("status") == "abgenommen":
+            if not traegt_wuensche(man):
                 continue
             quellen.append((n, vd, offene_markierungen(vd), (man.get("anmerkung") or "").strip(), man.get("anmerkung_arten")))
     else:

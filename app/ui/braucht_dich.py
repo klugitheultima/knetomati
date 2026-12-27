@@ -40,11 +40,13 @@ def auftrag_braucht_dich(a: dict, jetzt=None) -> bool:
 
 
 def _unterwegs_art(a: dict, jetzt=None) -> str:
-    """„ki“, „kneten“, „freigegeben“ oder „“ (nicht unterwegs bzw. braucht Timo)."""
+    """„ki“, „kneten“, „freigegeben“, „vorab“ oder „“ (nicht unterwegs bzw. braucht Timo)."""
     st, weg = a.get("status"), a.get("weg") or "ki"
     ki = kern.wert("auftraege.bearbeitung_gilt", a.get("bearbeitung"), jetzt, standard=False)
     if st == "zurueck" or (st in ("eingang", "freigegeben") and ki) or (st == "in_arbeit" and (weg == "skript" or ki)):
         return "ki"
+    if st == "vorab":                     # VL1: vorab geliefert – mit Wünschen bei der KI, sonst ruht die Arbeit
+        return "ki" if (a.get("vorab_wuensche") or ki) else "vorab"
     if st == "in_arbeit":
         return "kneten"
     if st == "freigegeben":
@@ -61,12 +63,14 @@ def unterwegs_zeile(z: dict) -> str:
         teile.append(f"{z['kneten']} " + ("wird" if z["kneten"] == 1 else "werden") + " geknetet")
     if z.get("freigegeben"):
         teile.append(f"{z['freigegeben']} freigegeben")
+    if z.get("vorab"):
+        teile.append(f"{z['vorab']} vorab geliefert")
     return ("Unterwegs: " + " · ".join(teile)) if teile else ""
 
 
 def stand(projekt: str | None) -> dict:
     """{"auftraege": [Aufträge, die Timo brauchen], "fragen": [offene KI-Rückfragen], "plan": plan_status | None,
-    "unterwegs": {ki, kneten, freigegeben}, "ziele": [...], "n": Anzahl}. Nur lesen."""
+    "unterwegs": {ki, kneten, freigegeben[, vorab]}, "ziele": [...], "n": Anzahl}. Nur lesen."""
     out = {"auftraege": [], "fragen": [], "plan": None, "unterwegs": {"ki": 0, "kneten": 0, "freigegeben": 0},
            "ziele": [], "n": 0}
     if not projekt:
@@ -77,7 +81,7 @@ def stand(projekt: str | None) -> dict:
         else:
             art = _unterwegs_art(a)
             if art:
-                out["unterwegs"][art] += 1
+                out["unterwegs"][art] = out["unterwegs"].get(art, 0) + 1      # „vorab“ (VL1) nur, wenn es vorkommt
     ps = kern.wert("runden.plan_status", projekt, standard={}) or {}
     if ps.get("status") in PLAN_WARTET and ps.get("plan"):
         out["plan"] = ps

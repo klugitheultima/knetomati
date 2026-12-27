@@ -889,6 +889,12 @@ class Ansicht3DSeite(QWidget):
         karte(self.b_ok, "Passt so – abnehmen", "Das Modell ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.", "",
               "Danach kannst du es speichern; die Abnahme lässt sich zurücknehmen.")
         bo.addWidget(self.b_ok)
+        # VL1: gut genug fürs Spiel, aber noch nicht fertig – liefern, das Modell bleibt in Arbeit
+        self.b_vorab = GrosserKnopf(entscheidung.VORAB_KNOPF, "", "neutral",
+                                    wache(self.anmerkung, self._vorab_liefern, lambda: self.b_vorab, leer_ok=True))
+        self.b_vorab.setObjectName("b_vorab")
+        self._vorab_karte(False)
+        bo.addWidget(self.b_vorab)
         zwei = QVBoxLayout()                                  # untereinander: volle Breite, nichts bricht um
         zwei.setSpacing(8)
         self.b_nachbessern = GrosserKnopf("↻  Nachbessern", "", "neutral", self._nachbessern_zeigen)
@@ -931,6 +937,19 @@ class Ansicht3DSeite(QWidget):
                                               "Nicht nötig: die KI holt das Modell aus den Lieferungen. Nur falls du eine eigene Kopie willst.",
                                               self._speichern_unter)
         bf.addWidget(self.b_speichern_neben)
+        # VL1: Version ist vorab geliefert – weitere Wünsche schicken oder doch endgültig liefern
+        self.b_vorab_wuensche = AktionsKnopf("🤖", "Wünsche an die KI schicken",
+                                             "Markierungen und Anmerkung gehen an deine KI-Session. Das Spiel behält bis zur "
+                                             "nächsten Lieferung diese Vorab-Fassung.",
+                                             wache(self.anmerkung, self._vorab_wuensche, leer_ok=True))
+        self.b_vorab_wuensche.setObjectName("b_vorab_wuensche")
+        self.b_endgueltig = AktionsKnopf("✓", "Doch fertig – endgültig liefern",
+                                         "Diese Version wird die endgültige Fassung; der Auftrag wird abgeschlossen.",
+                                         self._endgueltig_liefern)
+        self.b_endgueltig.setObjectName("b_endgueltig")
+        stelle = bf.indexOf(self.fertig_text) + 1          # gleich unter der Statuskarte, vor Speichern/Paket
+        bf.insertWidget(stelle, self.b_endgueltig)
+        bf.insertWidget(stelle, self.b_vorab_wuensche)
         self.b_zuruecknehmen = AktionsKnopf("↩", "Abnahme zurücknehmen", "Doch noch nicht fertig? Dann ist es wieder offen.", self._zuruecknehmen)
         bf.addWidget(self.b_zuruecknehmen)
         self.box_fertig.hide()
@@ -1820,8 +1839,16 @@ class Ansicht3DSeite(QWidget):
         self.box_offen.setVisible(da and not fertig and not verworfen)
         self.box_fertig.setVisible(fertig)
         self.box_verworfen.setVisible(verworfen)
-        for b in (self.b_ok, self.b_nachbessern, self.b_weg):
+        for b in (self.b_ok, self.b_vorab, self.b_nachbessern, self.b_weg):
             b.setEnabled(da)
+        vorab = entscheidung.vorab_info(k) if da else None             # VL1: Spiel hat eine Vorabfassung
+        update = da and entscheidung.ist_vorab_update(k, vorab)
+        self.b_ok.titel.setText(entscheidung.FERTIG_KNOPF if update else "✓  Passt so – abnehmen")
+        self.b_vorab.titel.setText(entscheidung.VORAB_AKTUALISIEREN if update else entscheidung.VORAB_KNOPF)
+        self._vorab_karte(update)
+        ist_vorab = fertig and bool(man.get("vorab")) and bool(vorab) and int(vorab["version"]) == int(k.version)
+        self.b_vorab_wuensche.setVisible(ist_vorab)
+        self.b_endgueltig.setVisible(ist_vorab)
         if not da:
             self.status_hinweis.hide()
             return
@@ -1829,11 +1856,14 @@ class Ansicht3DSeite(QWidget):
         if verworfen:
             self._banner("✗ Verworfen", "bad")
         elif fertig:
-            self._banner("✓ Abgenommen – fertig", "ok")
+            self._banner("🔄 Vorab geliefert – in Arbeit" if ist_vorab else "✓ Abgenommen – fertig", "ok")
             ziel = entscheidung.lieferung_dir(k)
             bereit = ziel is not None and ziel.is_dir()
             ki = entscheidung.ki_absender(entscheidung.auftrag_zum_modell(k)) if bereit else ""
-            if bereit:
+            if bereit and ist_vorab:
+                self.liefer_karte.setText(f"📦 Vorab geliefert als {ziel.name} – vorläufige Fassung fürs Spiel. "
+                                          + entscheidung.vorab_zeile(k.projekt, k.bereich, k.modell, vorab) + ".")
+            elif bereit:
                 self.liefer_karte.setText(f"✓ Bereitgestellt als {ziel.name} – liegt in den Lieferungen des Projekts."
                                           + (f" Die anfragende KI ({ki}) kann es dort abholen." if ki else ""))
             self.liefer_karte.setVisible(bereit)
@@ -1845,6 +1875,9 @@ class Ansicht3DSeite(QWidget):
             else:                                     # SV1: Text aus projekte.spiel_verbindung (Ordner, Session oder keins)
                 sv = kern.wert("projekte.spiel_verbindung", k.projekt, standard={})
                 self.fertig_text.setText(sv.get("fertig_text") or "Speichere das Modell dorthin, wo du es brauchst:")
+            if ist_vorab:                                  # VL1: was jetzt geht
+                self.fertig_text.setText("Für die nächste Fassung: Stelle markieren oder eine Anmerkung schreiben, dann "
+                                         "„Wünsche an die KI schicken“. Ist sie doch fertig: „Doch fertig – endgültig liefern“.")
             self.b_speichern.setVisible(not ki)
             self.b_speichern_neben.setVisible(bool(ki))
             self.b_ordner.setze_text(erklaerung=(f"Öffnet den Lieferungsordner {ziel.name} im Dateimanager." if bereit
@@ -1853,7 +1886,7 @@ class Ansicht3DSeite(QWidget):
             self._banner("↩ Zurückgegeben – wartet auf Nachbesserung", "warn")
             self.box_offen.setVisible(True)
         else:
-            self._banner("⏳ Wartet auf dein Urteil", "warn")
+            self._banner("⏳ Wartet auf dein Urteil" + (f" · Spiel hat v{vorab['version']} (vorab)" if update else ""), "warn")
 
     # ---------- Warteschlange ----------
     def _warteleiste(self):
@@ -2043,6 +2076,46 @@ class Ansicht3DSeite(QWidget):
 
     def _zuruecknehmen(self):
         entscheidung.zuruecknehmen(self.kontext, self._bestaetigen, self._meld)
+
+    # ---------- VL1: vorab liefern ----------
+    def _vorab_karte(self, update: bool):
+        if update:
+            karte(self.b_vorab, "Vorab-Lieferung aktualisieren",
+                  "Das Spiel bekommt diese Version als neue vorläufige Fassung. Das Modell bleibt in Arbeit; deine "
+                  "Markierungen und die Anmerkung gehen als Wünsche an die KI.")
+            karte(self.b_ok, "Fertig – endgültig liefern",
+                  "Diese Version ist die fertige Fassung: Sie wird normal geliefert, der Auftrag wird abgeschlossen. "
+                  "Das kannst nur du entscheiden.")
+        else:
+            karte(self.b_vorab, "Vorab liefern – weiter verbessern",
+                  "Gut genug, dass das Spiel schon damit arbeiten kann, aber noch nicht fertig: Die Version wird geliefert "
+                  "(vorläufige Fassung), das Modell bleibt in Arbeit. Deine Markierungen und die Anmerkung gehen als Wünsche "
+                  "an die KI – ohne Wünsche wartet die Arbeit, bis du welche schickst.")
+            karte(self.b_ok, "Passt so – abnehmen", "Das Modell ist fertig und wird bereitgestellt. Das kannst nur du entscheiden.", "",
+                  "Danach kannst du es speichern; die Abnahme lässt sich zurücknehmen.")
+
+    def _vorab_liefern(self):
+        self._offene_eingaben_uebernehmen()               # PL1: Ungespeichertes geht mit
+        folge = self._folge()
+        text = self._wunschtext() if self.offene_wuensche() else ""
+        with entscheidung.knopf_arbeitet(self.b_vorab, "⏳  wird vorab geliefert …") as an:
+            ok = entscheidung.vorab_liefern(self.kontext, self._bestaetigen, self._meld, text,
+                                            entscheidung.wunsch_arten(None, self._marken,
+                                                                      self.anmerkung_arten.arten() if self.anmerkung.toPlainText().strip() else []),
+                                            self._wuensche(), arbeitet=an)
+        if ok:
+            self._nach_entscheidung("Vorab geliefert", folge)
+
+    def _vorab_wuensche(self):
+        frei = self.anmerkung_arten.arten() if self.anmerkung.toPlainText().strip() else []
+        entscheidung.vorab_wuensche_schicken(self.kontext, self._meld, self._wunschtext(),
+                                             entscheidung.wunsch_arten(None, self._marken, frei), self._wuensche())
+
+    def _endgueltig_liefern(self):
+        with entscheidung.knopf_arbeitet(self.b_endgueltig, "⏳  wird geliefert …") as an:
+            ok = entscheidung.endgueltig_liefern(self.kontext, self._bestaetigen, self._meld, arbeitet=an)
+        if ok:
+            _feiern(self, self.b_endgueltig)
 
     def _verwerfen(self):
         folge = self._folge()

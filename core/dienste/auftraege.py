@@ -11,11 +11,16 @@ from pathlib import Path
 from core.dienste import _datei as d
 from core.dienste import projekte
 
-STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen", "zusammengefuehrt")
+STATUS = ("eingang", "freigegeben", "in_arbeit", "abnahme", "bereitgestellt", "zurueck", "verworfen", "zusammengefuehrt",
+          "vorab")
+# VL1: „vorab“ = Timo hat eine Version vorab geliefert (das Spiel hat eine vorläufige Fassung), die Arbeit am Modell geht
+# weiter. Setzt nur Timo in der App (lieferung.bereitstellen(vorab=True)), nie die KI über MCP. Feld „vorab_version“: die
+# gelieferte Version; „vorab_wuensche“: Timo hat Wünsche geschickt – dann ist der Auftrag Arbeit für die KI (Regel 4:
+# zurück → vorab mit Wünschen → freigegeben → Eingang). Jeder andere Status löscht „vorab_wuensche“.
 # Offen = noch nicht abgeschlossen. Pro Modell soll höchstens EIN offener Auftrag führend sein (siehe ``fuehrender``).
 # „zusammengefuehrt“: Der Auftrag lebt in einem neueren Auftrag desselben Modells weiter (Feld „zusammengefuehrt_in“);
 # er zählt nicht mehr als offen und wartet auf niemanden.
-OFFEN = ("eingang", "freigegeben", "in_arbeit", "zurueck", "abnahme")
+OFFEN = ("eingang", "freigegeben", "in_arbeit", "zurueck", "abnahme", "vorab")
 # Gleicher Status + gleicher Text so kurz hintereinander = Doppelklick bzw. zweites Abschicken: kein zweiter Verlaufseintrag
 DOPPEL_SPERRE_S = 300
 WEGE = ("ki", "skript", "hand", "fremd")
@@ -249,14 +254,27 @@ def aendern(projekt_id: str, auftrag_id: str, **felder) -> dict:
     return _speichern(p, a)
 
 
-def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = "", arten=None) -> dict:
-    """``arten``: was sich ändern soll (siehe AENDERUNGEN); steht dann im Verlaufseintrag und als aktueller Stand im Auftrag."""
+def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = "", arten=None,
+                  vorab_wuensche: bool | None = None, vorab_version: int | None = None) -> dict:
+    """``arten``: was sich ändern soll (siehe AENDERUNGEN); steht dann im Verlaufseintrag und als aktueller Stand im Auftrag.
+    VL1: ``vorab_wuensche``/``vorab_version`` nur beim Status „vorab“ (siehe STATUS); jeder andere Status löscht
+    „vorab_wuensche“."""
     if status not in STATUS:
         raise ValueError(f"Unbekannter Status: {status}")
     p = _finde(projekt_id, auftrag_id)
     a = d.json_lesen(p / "auftrag.json")
-    if _doppelt(a, status, notiz, arten):
+    if _doppelt(a, status, notiz, arten) and not (status == "vorab" and vorab_wuensche and not a.get("vorab_wuensche")):
         return a
+    if status == "vorab":
+        if vorab_version is not None:
+            a["vorab_version"] = int(vorab_version)
+        if vorab_wuensche is not None:
+            if vorab_wuensche:
+                a["vorab_wuensche"] = True
+            else:
+                a.pop("vorab_wuensche", None)
+    else:
+        a.pop("vorab_wuensche", None)
     a["status"] = status
     eintrag = {"zeit": d.jetzt(), "status": status, "notiz": notiz}
     if arten is not None:
@@ -759,14 +777,23 @@ def fortschritt(b: dict | None, jetzt_=None) -> dict:
             "still_min": still, "schritte": list(b.get("schritte") or [])}
 
 
-# Reihenfolge der Warteschlange wie Regel 4 der Modellbau-Session: zurück mit Wünschen, freigegeben, Eingang
-KI_REIHENFOLGE = ("zurueck", "freigegeben", "eingang")
+# Reihenfolge der Warteschlange wie Regel 4 der Modellbau-Session: zurück mit Wünschen, vorab mit Wünschen (VL1),
+# freigegeben, Eingang
+KI_REIHENFOLGE = ("zurueck", "vorab", "freigegeben", "eingang")
+
+
+def vorab_mit_wuenschen(a: dict | None) -> bool:
+    """VL1: Vorab geliefert, und Timo hat Wünsche zur Weiterarbeit geschickt (Arbeit für die KI)."""
+    return bool(a) and a.get("status") == "vorab" and bool(a.get("vorab_wuensche"))
 
 
 def _fuer_ki(a: dict) -> bool:
     """Wartet der Auftrag auf die KI-Sitzung? Weg „Skript“ immer; „Bei der KI“ (zurück) auch beim Weg „KI“ –
-    freigegebene KI-Aufträge knetet dagegen das Programm selbst, Hand/Fremd macht niemand."""
+    freigegebene KI-Aufträge knetet dagegen das Programm selbst, Hand/Fremd macht niemand. VL1: „vorab“ nur mit Wünschen
+    (ohne Wünsche ruht die Arbeit, bis Timo welche schickt)."""
     weg = a.get("weg") or "ki"
+    if a.get("status") == "vorab":
+        return weg in ("ki", "skript") and vorab_mit_wuenschen(a)
     if weg == "skript":
         return True
     return weg == "ki" and a.get("status") == "zurueck"

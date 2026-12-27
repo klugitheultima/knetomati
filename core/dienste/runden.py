@@ -6,7 +6,7 @@ Modellbau-KI soll deshalb erst die ganze Runde lesen, eine Zusammenfassung schre
 Speicherung (kein Qt): ``projekte/<id>/runden.jsonl`` – nur anhängen, eine Zeile je Ereignis, unter einer Sperre
 (``runden.jsonl.lock``, flock):
 
-* ``{"art": "urteil", "runde": n, "zeit", "urteil": zurueck|neu_kneten|farben|abgenommen|verworfen, "bereich",
+* ``{"art": "urteil", "runde": n, "zeit", "urteil": zurueck|neu_kneten|farben|abgenommen|vorab|verworfen, "bereich",
   "modell", "version", "auftrag", "titel"}``
 * ``{"art": "aktiv", "runde": n, "zeit"}`` – Lebenszeichen ohne Urteil (Timo schreibt, markiert): verlängert die Runde
 * ``{"art": "ende", "runde": n, "zeit", "grund": knopf|zeit, "nachricht": Chat-ID}``
@@ -54,6 +54,7 @@ URTEILE = {                            # Code -> (Zeichen, Text in der Liste, Gr
     "neu_kneten": ("🔁", "neu geknetet", "rueckgabe"),
     "farben": ("🎨", "nur Farben neu", "rueckgabe"),
     "abgenommen": ("✓", "abgenommen", "abnahme"),
+    "vorab": ("📦", "vorab geliefert – weiter verbessern", "abnahme"),     # VL1
     "verworfen": ("🗑", "verworfen", "verworfen"),
 }
 GRUPPEN = (("rueckgabe", "Rückgabe", "Rückgaben"), ("abnahme", "Abnahme", "Abnahmen"),

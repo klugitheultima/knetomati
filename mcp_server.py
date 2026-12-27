@@ -38,7 +38,10 @@ Rezeptbuch: Vor jedem neuen Modell rezepte_suchen(text, art) → rezept_holen(id
 Beim Ablegen landen die Erzeuger-Skripte als Bauplan in versionen/vN/erzeuger/ (bauplan_ablegen, bauplan_lesen).
 Vor jeder Meldung „liegt zur Abnahme“: aenderungen_ablegen(projekt, bereich, modell, kurz, wuensche) – jeder Wunsch zur
 Vorversion mit Status (umgesetzt|teilweise|nicht umgesetzt|Rückfrage) und Erklärung in Klartext ohne Fachbegriffe.
-Gelungene, abgenommene Bauweisen: rezept_vorbild bzw. rezept_anlegen (Vorschlag, Timo gibt frei)."""
+Gelungene, abgenommene Bauweisen: rezept_vorbild bzw. rezept_anlegen (Vorschlag, Timo gibt frei).
+Auftragsstatus „vorab“: Timo hat eine Version vorab geliefert (das Spiel hat eine vorläufige Fassung), das Modell bleibt in
+Arbeit. Mit vorab_wuensche=true gibt es Wünsche zum Weiterbauen (Reihenfolge: zurück → vorab mit Wünschen → freigegeben →
+Eingang); ohne Wünsche nichts tun. „vorab“ setzt nur Timo in der App, du höchstens in_arbeit bzw. abnahme."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -87,7 +90,9 @@ def _schema(props: dict, req: list[str]) -> dict:
 TOOLS = [
     ("projekte", "Alle Projekte auflisten.", _schema({}, []), True),
     ("projekt_baum", "Bereiche, Modelle, Status und Versionen eines Projekts.", _schema({"projekt": _S}, ["projekt"]), True),
-    ("auftraege", "Aufträge eines Projekts, optional nach Status gefiltert.",
+    ("auftraege", "Aufträge eines Projekts, optional nach Status gefiltert (eingang, freigegeben, in_arbeit, zurueck, "
+     "abnahme, vorab = vorab geliefert und weiter in Arbeit – mit vorab_wuensche=true wartet Arbeit, bereitgestellt, "
+     "verworfen, zusammengefuehrt).",
      _schema({"projekt": _S, "status": {"type": "string"}}, ["projekt"]), True),
     ("auftrag_anlegen", "Neuen Auftrag anlegen (Status eingang; Timo gibt frei).",
      _schema({"projekt": _S, "titel": _S, "bereich": _S, "modell": _S,
@@ -735,6 +740,9 @@ def _chat(name: str, a: dict) -> dict:
         pl = _plaene_offen(liste)
         if pl:
             out = dict(out, plaene=pl, plaene_hinweis=_PLAN_HINWEIS)
+        vb = _vorab_offen(liste)
+        if vb:
+            out = dict(out, vorab=vb, vorab_hinweis=_VORAB_HINWEIS)
         teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
             _bilder_anhaengen(teile, alle_msgs)
@@ -783,6 +791,30 @@ _RUNDE_HINWEIS = ("Timo bewertet gerade (Bewertungsrunde läuft). Noch nicht bau
 _PLAN_HINWEIS = ("Plan zur Runde (RS1): erst bauen, wenn darf_starten=true – nach Timos „✓ passt, los“ oder ohne Rückmeldung "
                  "ab frist (10 min nach dem Plan). Bis dahin weiter chat_warten. Bei Rückfrage im Plan (status rueckfrage) "
                  "auf seine Antwort warten.")
+
+
+_VORAB_HINWEIS = ("Vorab geliefert (VL1): Das Spiel hat eine vorläufige Fassung, das Modell bleibt in Arbeit. "
+                  "wuensche=true: Timos Wünsche stehen in an_ki – nach den Rückgaben (zurück) und vor freigegeben bauen. "
+                  "Ohne Wünsche nichts tun. Den Status vorab setzt nur Timo; du meldest wie sonst in_arbeit bzw. abnahme.")
+
+
+def _vorab_offen(liste) -> list[dict]:
+    """VL1: Aufträge im Status „vorab“ ({projekt, auftrag, titel, bereich, modell, version, wuensche})."""
+    from core.dienste import auftraege
+    out = []
+    for p in liste:
+        if not p:
+            continue
+        try:
+            alle = auftraege.liste(p, "vorab")
+        except Exception:  # noqa: BLE001
+            continue
+        for a in alle:
+            out.append({"projekt": p, "auftrag": a.get("id"), "titel": a.get("titel"), "bereich": a.get("bereich"),
+                        "modell": a.get("modell"), "version": a.get("vorab_version"),
+                        "wuensche": auftraege.vorab_mit_wuenschen(a)})
+    out.sort(key=lambda e: (not e["wuensche"], e["projekt"], e["titel"] or ""))
+    return out
 
 
 def _runden_pruefen(projekt: str | None) -> None:

@@ -224,6 +224,10 @@ def beschreibung(projekt: str, modell: str, version: int) -> dict:
            "zeit": man.get("erstellt") or None,
            "detailstufen": sorted(stufen), "varianten": sorted(varianten),
            "beilagen": beilagen}
+    if man.get("vorab"):                    # VL1: vorläufige Fassung – das Spiel weiß, dass weitere folgen
+        from core.dienste.lieferung import VORAB_HINWEIS
+        out["vorab"] = True
+        out["vorab_hinweis"] = man.get("vorab_hinweis") or VORAB_HINWEIS
     z = ordner / "beilagen" / "zustaende.json"
     if z.is_file():
         zd = d.json_lesen(z, {}) or {}

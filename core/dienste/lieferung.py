@@ -8,16 +8,28 @@ from core.dienste import _datei as d
 from core.dienste import auftraege, lizenzen, projekte, versionen
 
 
-OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben", "in_arbeit")
+OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben", "in_arbeit", "vorab")
+# VL1: Text für Lieferhinweis, Manifest-Vermerk und Paketbeschreibung einer Vorab-Lieferung
+VORAB_HINWEIS = "vorläufige Fassung, weitere folgen – Teile/Maße können sich noch ändern"
 
 
-def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, paket: bool = True) -> Path:
+def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, paket: bool = True, vorab: bool = False,
+                  wuensche: bool = False) -> Path:
     """Lieferung anlegen. ``paket=False``: das ZIP daneben baut der Aufrufer selbst (``pakete.nach_bereitstellen``),
-    z. B. die Oberfläche im Hintergrund (AB1), damit „Passt so“ nicht auf die Kompression wartet."""
+    z. B. die Oberfläche im Hintergrund (AB1), damit „Passt so“ nicht auf die Kompression wartet.
+
+    VL1 ``vorab=True`` („📦 Vorab liefern – weiter verbessern“, nur Timo in der App): geliefert wird wie sonst, das
+    Manifest trägt ``vorab: true``. Das Modell bleibt aber offen: Modellstatus „vorab“, der Auftrag wird nicht
+    abgeschlossen, sondern geht auf „vorab“ (``wuensche``: Timo schickt gleich Wünsche zur Weiterarbeit). Ältere offene
+    Aufträge des Modells leben in diesem einen weiter. Eine normale Lieferung danach schließt alles ab."""
     vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
     man = versionen.manifest_lesen(vd)
     if man.get("status") != "abgenommen":
         raise PermissionError(f"Version nicht abgenommen (Status: {man.get('status')})")
+    if vorab and not man.get("vorab"):
+        man = versionen.manifest_aendern(vd, vorab=True, vorab_hinweis=VORAB_HINWEIS)
+    elif not vorab and man.get("vorab"):               # „Doch fertig“: dieselbe Version wird die endgültige Lieferung
+        man = versionen.manifest_aendern(vd, vorab=False, vorab_hinweis=None)
     ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
     if ziel.exists():
         shutil.rmtree(ziel)
@@ -38,8 +50,11 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, pake
                     d.kopieren(p, ziel / unter / p.name)
                     zeilen.append(f"{d.sha256_datei(ziel / unter / p.name)}  {unter}/{p.name}")
     d.schreiben(ziel / "pruefsummen.sha256", "\n".join(zeilen) + "\n")
-    projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "bereitgestellt"})
-    for a in auftraege.liste(projekt_id):
+    projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "vorab" if vorab else "bereitgestellt"})
+    if vorab:
+        _vorab_auftraege(projekt_id, bereich_id, modell_id, int(n), man, ziel.name, wuensche)
+    _vorab_versionen_markieren(projekt_id, bereich_id, modell_id, abgeschlossen=not vorab, ausser=int(n))
+    for a in ([] if vorab else auftraege.liste(projekt_id)):
         # Offene Aufträge des Modells mit abschließen – auch „zurueck“/„freigegeben“: Wer bereitstellt, ist fertig.
         # Ausnahme: ein freigegebener Folgeauftrag, der erst NACH dieser Version angelegt wurde (z. B. „v3 mit …“) –
         # den kann diese Version nicht erfüllen; er bleibt offen. Ebenso „in Arbeit“, wenn die Arbeit erst NACH dieser
@@ -73,6 +88,55 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, pake
     return ziel
 
 
+def _vorab_auftraege(projekt_id: str, bereich_id: str, modell_id: str, n: int, man: dict, name: str, wuensche: bool) -> None:
+    """VL1: Der neueste offene Auftrag des Modells (wie beim Bereitstellen ohne Folgeaufträge) geht auf „vorab“, ältere
+    offene leben in ihm weiter (zusammengeführt) – pro Modell bleibt EIN führender Auftrag."""
+    offen = [a for a in auftraege.des_modells(projekt_id, bereich_id, modell_id)
+             if a.get("status") in OFFEN_BEI_LIEFERUNG and not _folgeauftrag(a, man)]
+    if not offen:
+        return
+    fuehrend = offen[-1]
+    auftraege.status_setzen(projekt_id, fuehrend["id"], "vorab", f"Vorab-Lieferung {name}", vorab_wuensche=bool(wuensche),
+                            vorab_version=n)
+    for a in offen[:-1]:
+        auftraege.zusammenfuehren(projekt_id, a["id"], fuehrend["id"],
+                                  f"v{n} vorab geliefert – weiter in Auftrag {fuehrend.get('titel', fuehrend['id'])}")
+
+
+def _vorab_versionen_markieren(projekt_id: str, bereich_id: str, modell_id: str, abgeschlossen: bool,
+                               ausser: int | None = None) -> None:
+    """VL1: Frühere Vorab-Versionen des Modells: nach der endgültigen Lieferung zählen ihre Wünsche nicht mehr als offen
+    (``vorab_abgeschlossen``); wird das Modell wieder vorab (z. B. Zurücknehmen), zählen sie wieder."""
+    md = projekte.modell_pfad(projekt_id, bereich_id, modell_id)
+    for k in projekte.versionen_liste(md):
+        if k == ausser:
+            continue
+        vd = md / "versionen" / f"v{k}"
+        try:
+            m = versionen.manifest_lesen(vd)
+        except (OSError, ValueError):
+            continue
+        if m.get("vorab") and bool(m.get("vorab_abgeschlossen")) != abgeschlossen:
+            versionen.manifest_aendern(vd, vorab_abgeschlossen=abgeschlossen)
+
+
+def vorab_stand(projekt_id: str, modell_id: str) -> dict | None:
+    """VL1: Hat das Spiel von diesem Modell gerade eine Vorabfassung? Maßgeblich ist die neueste Lieferung des Modells:
+    trägt ihr Manifest ``vorab: true``, gilt {"version", "lieferung", "hinweis"}; sonst (keine oder endgültige) None."""
+    return vorab_modelle(projekt_id).get(modell_id)
+
+
+def vorab_modelle(projekt_id: str) -> dict:
+    """VL1: {modell: vorab_stand} für alle Modelle des Projekts, deren neueste Lieferung vorab ist (ein Blick in den
+    Lieferungsordner, je Modell ein Manifest)."""
+    neueste: dict[str, dict] = {}
+    for e in liste(projekt_id):
+        if e["version"] is not None and e["version"] > neueste.get(e["modell"], {}).get("version", 0):
+            neueste[e["modell"]] = e
+    return {m: {"version": e["version"], "lieferung": e["name"], "hinweis": e["vorab_hinweis"]}
+            for m, e in neueste.items() if e.get("vorab")}
+
+
 def _folgeauftrag(a: dict, man: dict) -> bool:
     """Gehört der Auftrag zu späterer Arbeit als diese Version? Freigegeben: jünger als die Version (Erstellzeit).
     In Arbeit: der letzte Wechsel auf „in Arbeit“ liegt nach der Erstellzeit der Version."""
@@ -81,6 +145,7 @@ def _folgeauftrag(a: dict, man: dict) -> bool:
     version_t = auftraege._alter({"erstellt": man["erstellt"]})[0]
     if a.get("status") == "freigegeben":
         return auftraege._alter(a)[0] > version_t
+    # „vorab“ (VL1) ist nie ein Folgeauftrag: Die endgültige Lieferung schließt ihn ab
     if a.get("status") == "in_arbeit":
         start = next((v.get("zeit") for v in reversed(a.get("verlauf") or []) if v.get("status") == "in_arbeit"), None)
         return auftraege._alter({"erstellt": start or a.get("erstellt") or ""})[0] > version_t
@@ -89,11 +154,16 @@ def _folgeauftrag(a: dict, man: dict) -> bool:
 
 def _gelieferter_auftrag(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> dict | None:
     """Der Auftrag, der mit dieser Lieferung abgeschlossen wurde: bevorzugt der, dessen Verlauf „Lieferung <modell>_v<n>“
-    nennt, sonst der zuletzt bereitgestellte des Modells."""
+    nennt, sonst der zuletzt bereitgestellte des Modells. VL1: bei einer Vorab-Lieferung der Auftrag im Status „vorab“
+    (Verlauf „Vorab-Lieferung <modell>_v<n>“)."""
     name = f"Lieferung {modell_id}_v{int(n)}"
-    bereit = [a for a in auftraege.des_modells(projekt_id, bereich_id, modell_id) if a.get("status") == "bereitgestellt"]
+    alle = auftraege.des_modells(projekt_id, bereich_id, modell_id)
+    bereit = [a for a in alle if a.get("status") == "bereitgestellt"]
     for a in reversed(bereit):
         if (a.get("verlauf") or [{}])[-1].get("notiz") == name:
+            return a
+    for a in reversed([a for a in alle if a.get("status") == "vorab"]):
+        if any(e.get("notiz") == "Vorab-" + name for e in a.get("verlauf") or []):
             return a
     return bereit[-1] if bereit else None
 
@@ -108,13 +178,18 @@ def zuruecknehmen(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> d
 
     Rückgabe {"auftrag": ID|None, "zusammengefuehrt_in": ID|None}."""
     vd = projekte.version_pfad(projekt_id, bereich_id, modell_id, n)
-    versionen.manifest_aendern(vd, status="abnahme")
+    felder = {"status": "abnahme"}
+    if versionen.manifest_lesen(vd).get("vorab"):     # VL1: auch eine Vorab-Lieferung lässt sich zurücknehmen
+        felder.update(vorab=False, vorab_hinweis=None)
+    versionen.manifest_aendern(vd, **felder)
     ziel = projekte.projekt_pfad(projekt_id) / "lieferungen" / f"{modell_id}_v{int(n)}"
     if ziel.exists():
         shutil.rmtree(ziel)
     from core.dienste import pakete       # PK1: das ZIP-Paket der Lieferung verschwindet mit
     pakete.entfernen(projekt_id, modell_id, n)
     projekte.modell_speichern(projekt_id, bereich_id, modell_id, {"status": "abnahme"})
+    if vorab_stand(projekt_id, modell_id):            # VL1: davor war eine Vorab-Fassung geliefert – ihre Wünsche gelten wieder
+        _vorab_versionen_markieren(projekt_id, bereich_id, modell_id, abgeschlossen=False)
     a = _gelieferter_auftrag(projekt_id, bereich_id, modell_id, n)
     if a is None:
         return {"auftrag": None, "zusammengefuehrt_in": None}
@@ -140,6 +215,13 @@ def liste(projekt_id: str) -> list[dict]:
             if p.is_dir() and "_v" in p.name:
                 modell, _, n = p.name.rpartition("_v")
                 g = p / "modell.glb"
-                out.append({"name": p.name, "modell": modell, "version": int(n) if n.isdigit() else None,
-                            "pfad": str(p), "groesse": g.stat().st_size if g.is_file() else 0})
+                e = {"name": p.name, "modell": modell, "version": int(n) if n.isdigit() else None,
+                     "pfad": str(p), "groesse": g.stat().st_size if g.is_file() else 0}
+                try:
+                    man = d.json_lesen(p / "manifest.json", {})
+                except (OSError, ValueError):
+                    man = {}
+                if isinstance(man, dict) and man.get("vorab"):          # VL1: vorläufige Fassung
+                    e.update(vorab=True, vorab_hinweis=man.get("vorab_hinweis") or VORAB_HINWEIS)
+                out.append(e)
     return out

@@ -42,7 +42,7 @@ def test_filtern_zeigt_nur_die_letzten_n_abgenommenen():
     f = dict(FILTER_STANDARD)
     gezeigt, versteckt, anzahl = filtern(liste, f)
     assert versteckt == 4 and len(gezeigt) == LETZTE_N + 2
-    assert anzahl == {"zurueck": 1, "abgenommen": LETZTE_N + 4, "bereitgestellt": 0, "verworfen": 1}
+    assert anzahl == {"vorab": 0, "zurueck": 1, "abgenommen": LETZTE_N + 4, "bereitgestellt": 0, "verworfen": 1}   # VL1: + vorab
     assert gezeigt[0]["name"] == f"a{LETZTE_N + 3}"                         # neueste zuerst
     assert "a0" not in [v["name"] for v in gezeigt]                         # die ältesten Abgenommenen sind eingeklappt
     assert filtern(liste, dict(f, alle_zeigen=True))[1] == 0
@@ -87,7 +87,7 @@ def test_filterleiste_klappt_ein_und_merkt_sich_den_zustand(fenster, ws):
     assert len(e._fertig_kacheln) == LETZTE_N + 4 and merker.wert("entscheiden_filter")["alle_zeigen"] is True
     e.filter.chips["abgenommen"].setChecked(False)                          # Abgenommene ausblenden
     assert {v["art"] for v in e._fertige} == {"zurueck", "bereitgestellt"}
-    assert merker.wert("entscheiden_filter")["arten"] == ["zurueck", "bereitgestellt", "verworfen"]
+    assert merker.wert("entscheiden_filter")["arten"] == ["vorab", "zurueck", "bereitgestellt", "verworfen"]
     e.filter.suche.setText("geliefert")
     assert [v["modell"] for v in e._fertige] == [bereit]
     e.filter.suche.setText("gibtsnicht")

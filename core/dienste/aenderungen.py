@@ -149,7 +149,7 @@ def wuensche_vorbelegen(vd, quell: int | None = None) -> list[dict]:
     if not out:
         man = d.json_lesen(qd / "manifest.json", {}) or {}
         anm = str(man.get("anmerkung") or "").strip() if isinstance(man, dict) else ""
-        if anm and man.get("status") != "abgenommen":
+        if anm and (man.get("status") != "abgenommen" or man.get("vorab")):      # VL1: Vorab-Wünsche zählen
             out.append({"wunsch_id": "anmerkung", "markierung": None, "version": q, "text": _kurz(anm),
                         "quelle": "anmerkung", "allgemein": True})
     return out
