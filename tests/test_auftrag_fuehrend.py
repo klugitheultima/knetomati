@@ -220,3 +220,32 @@ def test_alte_unentschiedene_version_wartet_nicht(fall):
     # eine neue Version v3 wartet wieder – auch wenn v2 in dieser Sitzung weggeschickt wurde (andere Nummer)
     n3, _ = _version(f["pid"], f["b"], f["m"], "abnahme", _vor(1), f["bb"])
     assert [(v["version"]) for v in entscheidung.wartende_versionen(k)] == [n3]
+
+
+# ---------------------------------------------------------------- 27.12.: Auftrag blieb nach Lieferung auf „in Arbeit“
+def _modell_in_arbeit(start_vor: float, version_vor: float):
+    pid = projekte.anlegen("Demo", "dateien")["id"]
+    b = projekte.bereich_anlegen(pid, "fahrzeuge")
+    m = projekte.modell_anlegen(pid, b, "Wagen")
+    a = auftraege.anlegen(pid, {"titel": "Wagen", "bereich": b, "modell": m, "weg": "skript"})
+    auftraege.aendern(pid, a["id"], erstellt=_vor(600))
+    auftraege.status_setzen(pid, a["id"], "in_arbeit", "Nachbesserung beginnt")
+    v = auftraege.lade(pid, a["id"])
+    v["verlauf"][-1]["zeit"] = _vor(start_vor)
+    auftraege.aendern(pid, a["id"], verlauf=v["verlauf"])
+    n, _vp = _version(pid, b, m, "abgenommen", _vor(version_vor), a["id"])
+    return pid, b, m, a["id"], n
+
+
+def test_lieferung_schliesst_vergessenen_in_arbeit_auftrag():
+    """Worker hat nach dem Bau nicht „abnahme“ gemeldet, Timo nimmt die Version trotzdem ab und liefert."""
+    pid, b, m, aid, n = _modell_in_arbeit(start_vor=120, version_vor=60)
+    lieferung.bereitstellen(pid, b, m, n)
+    assert auftraege.lade(pid, aid)["status"] == "bereitgestellt"
+
+
+def test_lieferung_laesst_laufende_nachbesserung_offen():
+    """Arbeit begann NACH der gelieferten Version: das ist eine laufende Nachbesserung und bleibt „in Arbeit“."""
+    pid, b, m, aid, n = _modell_in_arbeit(start_vor=30, version_vor=60)
+    lieferung.bereitstellen(pid, b, m, n)
+    assert auftraege.lade(pid, aid)["status"] == "in_arbeit"

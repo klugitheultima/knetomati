@@ -8,7 +8,7 @@ from core.dienste import _datei as d
 from core.dienste import auftraege, lizenzen, projekte, versionen
 
 
-OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben")
+OFFEN_BEI_LIEFERUNG = ("abnahme", "zurueck", "freigegeben", "in_arbeit")
 
 
 def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, paket: bool = True) -> Path:
@@ -42,7 +42,9 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, pake
     for a in auftraege.liste(projekt_id):
         # Offene Aufträge des Modells mit abschließen – auch „zurueck“/„freigegeben“: Wer bereitstellt, ist fertig.
         # Ausnahme: ein freigegebener Folgeauftrag, der erst NACH dieser Version angelegt wurde (z. B. „v3 mit …“) –
-        # den kann diese Version nicht erfüllen; er bleibt offen.
+        # den kann diese Version nicht erfüllen; er bleibt offen. Ebenso „in Arbeit“, wenn die Arbeit erst NACH dieser
+        # Version begann (läuft gerade eine Nachbesserung). Begann sie davor, ist diese Version ihr Ergebnis – der Worker
+        # hat nur vergessen, „abnahme“ zu melden (27.12.: Auftrag blieb nach Abnahme und Lieferung auf „in Arbeit“).
         if a.get("modell") == modell_id and a.get("bereich", bereich_id) in (bereich_id, "") \
                 and a.get("status") in OFFEN_BEI_LIEFERUNG and not _folgeauftrag(a, man):
             auftraege.status_setzen(projekt_id, a["id"], "bereitgestellt", f"Lieferung {ziel.name}")
@@ -72,10 +74,17 @@ def bereitstellen(projekt_id: str, bereich_id: str, modell_id: str, n: int, pake
 
 
 def _folgeauftrag(a: dict, man: dict) -> bool:
-    """Freigegebener Auftrag, der jünger ist als die Version (Erstellzeit)?"""
-    if a.get("status") != "freigegeben" or not man.get("erstellt"):
+    """Gehört der Auftrag zu späterer Arbeit als diese Version? Freigegeben: jünger als die Version (Erstellzeit).
+    In Arbeit: der letzte Wechsel auf „in Arbeit“ liegt nach der Erstellzeit der Version."""
+    if not man.get("erstellt"):
         return False
-    return auftraege._alter(a)[0] > auftraege._alter({"erstellt": man["erstellt"]})[0]
+    version_t = auftraege._alter({"erstellt": man["erstellt"]})[0]
+    if a.get("status") == "freigegeben":
+        return auftraege._alter(a)[0] > version_t
+    if a.get("status") == "in_arbeit":
+        start = next((v.get("zeit") for v in reversed(a.get("verlauf") or []) if v.get("status") == "in_arbeit"), None)
+        return auftraege._alter({"erstellt": start or a.get("erstellt") or ""})[0] > version_t
+    return False
 
 
 def _gelieferter_auftrag(projekt_id: str, bereich_id: str, modell_id: str, n: int) -> dict | None:
