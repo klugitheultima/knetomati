@@ -157,14 +157,16 @@ def stand() -> KiStand:
 class KiBalken(QProgressBar):
     """Schmaler Balken: Anteil 0..1 – oder unbestimmt, wenn kein Wert bekannt ist.
 
-    Unbestimmt füllt sich der Balken ruhig und langsam (Timo 27.12.: Qts eingebaute „Beschäftigt“-Animation war viel
-    zu hektisch): ein gemeinsamer Takt für alle Balken, ein Hin und Zurück dauert ``RUHE_ZYKLUS_S`` Sekunden."""
+    Unbestimmt gleitet ein kurzes Stück ruhig von links nach rechts und beginnt dann wieder links (wie Qts
+    „Beschäftigt“-Anzeige, aber langsam – Timo 27.12.: die eingebaute Animation war viel zu hektisch, Hin-und-Her
+    wirkte unlogisch). Ein gemeinsamer Takt für alle Balken; ein Durchlauf dauert ``DURCHLAUF_S`` Sekunden."""
 
-    RUHE_ZYKLUS_S = 12.0
-    TAKT_MS = 200
+    DURCHLAUF_S = 6.0
+    TAKT_MS = 40
+    STUECK = 0.3                                   # Länge des gleitenden Stücks (Anteil der Breite)
     _alle: "list[KiBalken]" = []
     _takt: QTimer | None = None
-    _phase = 0.0
+    _phase = 0.0                                   # 0..1: Lage des Stücks im Durchlauf
 
     def __init__(self, breite: int | None = None):
         super().__init__()
@@ -178,15 +180,14 @@ class KiBalken(QProgressBar):
 
     @classmethod
     def _ticken(cls):
-        cls._phase = (cls._phase + cls.TAKT_MS / 1000.0 / cls.RUHE_ZYKLUS_S) % 1.0
-        wert = int((1.0 - abs(2.0 * cls._phase - 1.0)) * 1000)       # 0 → 1000 → 0, gleichmäßig
+        cls._phase = (cls._phase + cls.TAKT_MS / 1000.0 / cls.DURCHLAUF_S) % 1.0
         lebend = []
         for b in cls._alle:
             try:
                 if b._unbestimmt:
-                    b.setValue(wert)
+                    b.update()
                 lebend.append(b)
-            except RuntimeError:                                       # Widget schon gelöscht
+            except RuntimeError:                   # Widget schon gelöscht
                 pass
         cls._alle = lebend
         if not any(b._unbestimmt for b in lebend) and cls._takt is not None:
@@ -201,16 +202,44 @@ class KiBalken(QProgressBar):
         if not cls._takt.isActive():
             cls._takt.start()
 
+    def stueck(self) -> tuple[float, float]:
+        """Lage des gleitenden Stücks als (von, bis) in Anteilen der Breite, auf 0..1 beschnitten."""
+        start = KiBalken._phase * (1.0 + self.STUECK) - self.STUECK
+        return max(0.0, start), min(1.0, start + self.STUECK)
+
+    def paintEvent(self, e):
+        if not self._unbestimmt:
+            return super().paintEvent(e)
+        from PySide6.QtGui import QColor, QLinearGradient, QPainter
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect()
+        radius = min(4.0, r.height() / 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 22))
+        p.drawRoundedRect(r, radius, radius)
+        von, bis = self.stueck()
+        if bis > von:
+            x0, x1 = r.left() + von * r.width(), r.left() + bis * r.width()
+            g = QLinearGradient(x0, 0, x1, 0)
+            g.setColorAt(0.0, QColor("#ff8a2a"))
+            g.setColorAt(0.6, QColor("#ff4f9a"))
+            g.setColorAt(1.0, QColor("#ff2bd6"))
+            p.setBrush(g)
+            from PySide6.QtCore import QRectF
+            p.drawRoundedRect(QRectF(x0, r.top(), x1 - x0, r.height()), radius, radius)
+        p.end()
+
     def setze(self, anteil):
         self.setRange(0, 1000)
         if anteil is None:
-            if not self._unbestimmt:
-                self._unbestimmt = True
-                self.setValue(int((1.0 - abs(2.0 * KiBalken._phase - 1.0)) * 1000))
+            self._unbestimmt = True
+            self.setValue(0)
             KiBalken._takt_an()
         else:
             self._unbestimmt = False
             self.setValue(int(max(0.0, min(1.0, float(anteil))) * 1000))
+        self.update()
 
     def unbestimmt(self) -> bool:
         return self._unbestimmt

@@ -211,15 +211,21 @@ def test_3d_kopf_zeigt_ki_fortschritt(fenster, ws):
 
 
 def test_unbestimmter_balken_laeuft_ruhig(fenster):
-    """Timo 27.12.: Ohne Prozentwert bewegt sich der Balken langsam (ein Hin und Zurück ≥ 10 s), nicht Qts Hektik-Animation."""
+    """Timo 27.12.: Ohne Prozentwert gleitet ein Stück langsam von links nach rechts (kein Hin und Her, keine Hektik)."""
     from app.ui.ki_fortschritt import KiBalken
-    b = KiBalken()
+    b = KiBalken(200)
     b.setze(None)
-    assert b.unbestimmt() and b.maximum() == 1000          # kein setRange(0, 0) mehr
-    assert KiBalken.RUHE_ZYKLUS_S >= 10
-    vorher = b.value()
+    assert b.unbestimmt() and b.maximum() == 1000          # kein setRange(0, 0) mehr (Qts schnelle Animation)
+    assert KiBalken.DURCHLAUF_S >= 4
+    KiBalken._phase = 0.4
+    v1 = b.stueck()
     KiBalken._ticken()
-    schritt = abs(b.value() - vorher)
-    assert schritt <= 2000 * KiBalken.TAKT_MS / 1000 / KiBalken.RUHE_ZYKLUS_S + 2
+    v2 = b.stueck()
+    assert v2[1] > v1[1]                                   # wandert nach rechts
+    assert v2[1] - v1[1] < 0.05                            # ruhig
+    KiBalken._phase = 0.999
+    KiBalken._ticken()
+    assert b.stueck()[0] == 0.0                            # beginnt wieder links
+    b.grab()                                               # Zeichnen ohne Fehler
     b.setze(0.5)
     assert not b.unbestimmt() and b.value() == 500
