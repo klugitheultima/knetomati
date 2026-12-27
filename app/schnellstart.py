@@ -113,7 +113,7 @@ def abholen(kontext, aufloesung=1024) -> list[str]:
     for p in kern.wert("projekte.liste", standard=[]):
         pid = p["id"]
         for a in kern.wert("auftraege.liste", pid, "freigegeben", standard=[]):
-            if a.get("weg") != "ki" or a.get("status") != "freigegeben":
+            if a.get("weg") != "ki" or a.get("status") != "freigegeben" or a.get("geparkt"):   # PK1: geparkt
                 continue
             bild = _bild_fuer_auftrag(pid, a)
             if bild is None:

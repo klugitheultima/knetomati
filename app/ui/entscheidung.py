@@ -141,12 +141,66 @@ def merke_weggeschickt(k):
         w.add((k.projekt, k.bereich, k.modell, int(k.version)))
 
 
-def wartet(kontext, v: dict) -> bool:
-    return v["status"] in WARTET and v.get("modell_status") != "verworfen" and not ist_weggeschickt(kontext, v)
+def geparkte(kontext) -> dict:
+    """PK1: {(bereich, modell): Auftrag} der geparkten Modelle des aktuellen Projekts (siehe auftraege.geparkte_modelle)."""
+    if not getattr(kontext, "projekt", None):
+        return {}
+    return kern.wert("auftraege.geparkte_modelle", kontext.projekt, standard={}) or {}
+
+
+def ist_geparkt(kontext, v: dict, geparkt: dict | None = None) -> bool:
+    """PK1: Ist das Modell geparkt (Timo hat es zur Seite gelegt)? ``geparkt``: schon gelesenes ``geparkte(kontext)``."""
+    g = geparkte(kontext) if geparkt is None else geparkt
+    return bool(g) and ((v["bereich"], v["modell"]) in g or ("", v["modell"]) in g)
+
+
+def wartet(kontext, v: dict, geparkt: dict | None = None) -> bool:
+    """Wartet die Version auf Timos Urteil? PK1: Geparkte Modelle warten nicht (eigene Gruppe „🅿️ Geparkt“)."""
+    return v["status"] in WARTET and v.get("modell_status") != "verworfen" and not ist_weggeschickt(kontext, v) \
+        and not ist_geparkt(kontext, v, geparkt)
+
+
+# Test-Haken für die Rückfrage „Modell ist geparkt – trotzdem senden?“: callable(auftrag) -> "aus" | "behalten" | None
+GEPARKT_FRAGE = None
+
+
+def _geparkt_dialog(a: dict) -> str | None:
+    from PySide6.QtWidgets import QApplication
+    m = QMessageBox(QApplication.activeWindow())
+    m.setWindowTitle("Modell ist geparkt")
+    m.setIcon(QMessageBox.Question)
+    grund = ((a.get("geparkt") or {}).get("grund") or "").strip()
+    m.setText(f"„{a.get('titel') or a.get('modell')}“ ist geparkt – niemand arbeitet daran."
+              + (f"\nGrund: {grund}" if grund else "") + "\n\nTrotzdem senden?")
+    m.setInformativeText("„▶ Weiterarbeiten und senden“ holt das Modell zurück, die KI bekommt deine Wünsche. "
+                         "„Nur notieren“ lässt es geparkt – die Wünsche stehen im Chat, die KI fasst sie nicht an.")
+    b_aus = m.addButton("▶ Weiterarbeiten und senden", QMessageBox.AcceptRole)
+    b_beh = m.addButton("Nur notieren (bleibt geparkt)", QMessageBox.ActionRole)
+    b_nein = m.addButton("Abbrechen", QMessageBox.RejectRole)
+    m.setDefaultButton(b_nein)
+    m.exec()
+    return {id(b_aus): "aus", id(b_beh): "behalten"}.get(id(m.clickedButton()))
+
+
+def geparkt_rueckfrage(projekt: str | None, bereich: str | None, modell: str | None) -> bool:
+    """PK1: Wünsche zu einem geparkten Modell? Fragt nach: weiterarbeiten (ausparken) und senden, nur notieren (bleibt
+    geparkt) oder abbrechen. True = senden. Nicht geparkt: True ohne Frage."""
+    if not projekt or not modell:
+        return True
+    a = kern.wert("auftraege.modell_geparkt", projekt, bereich or None, modell, standard=None)
+    if not a:
+        return True
+    wahl = GEPARKT_FRAGE(a) if GEPARKT_FRAGE is not None else _geparkt_dialog(a)
+    if wahl is None:
+        return False
+    if wahl == "aus":
+        kern.rufe("auftraege.ausparken", projekt, a["id"])
+    return True
 
 
 def wartende_versionen(kontext) -> list[dict]:
-    return [v for v in versionen_uebersicht(kontext) if wartet(kontext, v)]
+    g = geparkte(kontext)
+    return [v for v in versionen_uebersicht(kontext) if wartet(kontext, v, g)]
 
 
 def nachbar(liste: list[dict], bereich: str, modell: str, schritt: int = 1) -> dict | None:
@@ -164,9 +218,11 @@ def nachbar(liste: list[dict], bereich: str, modell: str, schritt: int = 1) -> d
 def fortschritt(kontext) -> tuple[int, int]:
     """(entschieden, gesamt): abgenommen, zurückgegeben oder verworfen zählt als entschieden."""
     alle = versionen_uebersicht(kontext, mit_verworfen=True)
+    g = geparkte(kontext)
+    alle = [v for v in alle if not ist_geparkt(kontext, v, g)]          # PK1: Geparktes zählt nicht mit
     fertig = sum(1 for v in alle if v["modell_status"] == "verworfen" or v["status"] in ENTSCHIEDEN
                  or (v["status"] in WARTET and ist_weggeschickt(kontext, v)))
-    wartend = sum(1 for v in alle if wartet(kontext, v))
+    wartend = sum(1 for v in alle if wartet(kontext, v, g))
     return fertig, fertig + wartend
 
 
@@ -757,6 +813,8 @@ def vorab_wuensche_schicken(k, meld, text: str, arten=None, wuensche: dict | Non
     if not text:
         meld("Schreib erst auf, was besser werden soll: eine Markierung am Modell oder eine Anmerkung.", False)
         return False
+    if not geparkt_rueckfrage(k.projekt, k.bereich, k.modell):        # PK1: Modell ist geparkt – trotzdem senden?
+        return False
     arten = normal(arten)
     wuensche_in_chat(k, "ki", text, arten, wuensche)
     kern.rufe("versionen.manifest_aendern", vd, anmerkung=text, **({"anmerkung_arten": arten} if arten else {}))
@@ -936,6 +994,8 @@ def ki_beauftragen(k, meld, text: str, arten=None, wuensche: dict | None = None)
         return False
     if not text:
         meld("Schreib erst auf, was besser werden soll: eine Markierung am Modell oder eine Anmerkung.", False)
+        return False
+    if not geparkt_rueckfrage(k.projekt, k.bereich, k.modell):        # PK1: Modell ist geparkt – trotzdem senden?
         return False
     arten = normal(arten)
     wuensche_in_chat(k, "ki", text, arten, wuensche)        # vor dem Statuswechsel: der Chat fasst ihn dann kurz zusammen

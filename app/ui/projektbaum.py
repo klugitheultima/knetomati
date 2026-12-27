@@ -164,6 +164,7 @@ class Projektbaum(QWidget):
                 self._auf.add(("p", pid))             # das gewählte Projekt ist anfangs offen
             baum = k.baum() if aktiv else kern.wert("projekte.baum", pid, standard={"bereiche": []})
             vorab = kern.wert("lieferung.vorab_modelle", pid, standard={}) or {}     # VL1: Spiel hat eine Vorabfassung
+            geparkt = kern.wert("auftraege.geparkte_modelle", pid, standard={}) or {}  # PK1: zur Seite gelegt
             for b in baum.get("bereiche", []):
                 bi = QTreeWidgetItem([f"🧱 {b['name']}"])
                 bi.setData(0, ROLLE, ("bereich", b["id"], pid))
@@ -174,7 +175,9 @@ class Projektbaum(QWidget):
                     mi.setData(0, ROLLE, ("modell", b["id"], m["id"], (m.get("versionen") or [None])[-1], pid))
                     bi.addChild(mi)
                     mi.setSizeHint(0, QSize(0, 50))
-                    art = status_art(m.get("status", ""))
+                    gp = kern.wert("auftraege.modell_geparkt", pid, b["id"], m["id"], geparkt, standard=None) \
+                        if geparkt else None
+                    art = "geparkt" if gp else status_art(m.get("status", ""))
                     farbe = STATUS[art]["farbe"]
                     ok_, md_ = kern.rufe("projekte.modell_pfad", pid, b["id"], m["id"])
                     offen = entscheidung.offene_anmerkungen(md_) if ok_ else []
@@ -195,6 +198,9 @@ class Projektbaum(QWidget):
                     st.setStyleSheet(f"color: {QColor(farbe).lighter(125).name()}; font-size: 13px;")
                     v.addWidget(st)
                     tip = f"{m['name']}\nStatus: {STATUS[art]['text']}"
+                    if gp:
+                        tip += ("\n🅿️ Geparkt: Du hast das Modell zur Seite gelegt – niemand bearbeitet es. Zurückholen in "
+                                "der Auftragstafel („▶ Weiterarbeiten“).")
                     if vb:
                         tip += (f"\n🔄 Vorab geliefert: Das Spiel hat v{vb['version']} als vorläufige Fassung, "
                                 "die Arbeit am Modell geht weiter.")

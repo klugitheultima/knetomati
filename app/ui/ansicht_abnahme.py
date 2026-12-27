@@ -152,6 +152,9 @@ class _LeerZustand(Flaeche):
 ARTEN = (("vorab", "🔄 Vorab geliefert"), ("zurueck", "Zurückgegeben"), ("abgenommen", "Abgenommen"),
          ("bereitgestellt", "Bereitgestellt"), ("verworfen", "Verworfen"))
 VORAB_TITEL = "🔄 Vorab geliefert – in Arbeit"         # VL1: eigene Gruppe über „Schon entschieden“
+GEPARKT_TITEL = "🅿️ Geparkt"                            # PK1: zur Seite gelegt – eingeklappte Gruppe unter „Wartet auf dich“
+GEPARKT_TIPP = ("Diese Modelle hast du zur Seite gelegt: Sie warten nicht auf dich und niemand arbeitet daran. "
+                "Zurückholen: Rechtsklick auf die Kachel → „▶ Weiterarbeiten“ (oder in der Auftragstafel).")
 SORTIERUNGEN = (("neueste", "Neueste zuerst"), ("aelteste", "Älteste zuerst"), ("name", "Name A–Z"), ("ort", "Projekt / Bereich"))
 LETZTE_N = 8                # so viele Abgenommene/Bereitgestellte zeigt die Übersicht, solange „alle zeigen“ aus ist
 GEKLAPPT = ("abgenommen", "bereitgestellt")
@@ -928,6 +931,19 @@ class AbnahmeAnsicht(QWidget):
         self.warte = QWidget()
         self.warte_l = FlowLayout(self.warte, 12)
         l.addWidget(self.warte)
+        gk = QHBoxLayout()                                    # PK1: „🅿️ Geparkt (n)“, eingeklappt
+        gk.setSpacing(10)
+        self._geparkt_auf = False
+        self.b_geparkt = knopf("", "werkzeug", self._geparkt_umschalten, ("Geparkt", GEPARKT_TIPP))
+        self.b_geparkt.setObjectName("geparkt_gruppe")
+        gk.addWidget(self.b_geparkt)
+        gk.addStretch(1)
+        l.addLayout(gk)
+        self.geparkt_box = QWidget()
+        self.geparkt_l = FlowLayout(self.geparkt_box, 12)
+        l.addWidget(self.geparkt_box)
+        self._geparkt: list = []
+        self._geparkt_kacheln: list = []
         vk = QHBoxLayout()                                    # VL1: eigene Gruppe „🔄 Vorab geliefert – in Arbeit“
         vk.setSpacing(10)
         self.vorab_titel = h3(VORAB_TITEL)
@@ -1024,12 +1040,15 @@ class AbnahmeAnsicht(QWidget):
         """Baut die Kacheln neu auf (nur bei geänderten Daten, nicht bei Klicks: so springt nichts)."""
         self._faul_veraltet = False
         k = self.kontext
-        for lay in (self.warte_l, self.fertig_l):
+        for lay in (self.warte_l, self.fertig_l, self.geparkt_l):
             leeren(lay)
-        self._kacheln, self._fertig_kacheln = [], []
+        self._kacheln, self._fertig_kacheln, self._geparkt_kacheln = [], [], []
         self.titel.setText(f"Entscheiden – {k.projekt_name()}" if k.projekt else "Entscheiden")
         alle = versionen_uebersicht(k, mit_verworfen=True)
-        self._wartend = [v for v in alle if entscheidung.wartet(k, v)]
+        self._gp = entscheidung.geparkte(k)                   # PK1: geparkte Modelle (je Neuaufbau einmal gelesen)
+        self._wartend = [v for v in alle if entscheidung.wartet(k, v, self._gp)]
+        self._geparkt = [v for v in alle if v.get("modell_status") != "verworfen" and entscheidung.ist_geparkt(k, v, self._gp)]
+        self._geparkt_bauen()
         self._fertige = self._fertige_laden()
         nummer, gesamt = fortschritt(k)
         self.fortschritt_text.setText(f"{nummer} von {gesamt} entschieden" if gesamt else "nichts zu entscheiden")
@@ -1081,12 +1100,16 @@ class AbnahmeAnsicht(QWidget):
         bereiche = sorted({v["bereich_name"] for v in self._alle_fertigen}, key=str.lower)
         self.filter.setze_daten(self._projekte, bereiche, anzahl)
         self._fertige = gezeigt
-        vorab = [v for v in gezeigt if v["art"] == "vorab"]
+        gp = getattr(self, "_gp", {}) or {}
+        vorab = [v for v in gezeigt if v["art"] == "vorab"
+                 and not (v.get("projekt", self.kontext.projekt) == self.kontext.projekt      # PK1: steht unter „Geparkt“
+                          and entscheidung.ist_geparkt(self.kontext, v, gp))]
         for v in vorab:
             self.vorab_l.addWidget(self._fertig_kachel(v))
         for v in gezeigt:
             if v["art"] != "vorab":
                 self.fertig_l.addWidget(self._fertig_kachel(v))
+        gezeigt = [v for v in gezeigt if v["art"] != "vorab" or v in vorab]
         for w in (self.vorab_titel, self.vorab_zahl, self.vorab):
             w.setVisible(bool(vorab))
         self.vorab_zahl.setText(f"{len(vorab)} Modell" + ("" if len(vorab) == 1 else "e") if vorab else "")
@@ -1139,6 +1162,56 @@ class AbnahmeAnsicht(QWidget):
         self._fertig_kacheln.append(c)
         return c
 
+    # ---------- PK1: „🅿️ Geparkt (n)“ ----------
+    def _geparkt_bauen(self):
+        n = len(self._geparkt)
+        self.b_geparkt.setText(f"{'▾' if self._geparkt_auf else '▸'} {GEPARKT_TITEL} ({n})")
+        self.b_geparkt.setVisible(bool(n))
+        self.geparkt_box.setVisible(bool(n) and self._geparkt_auf)
+        if not (n and self._geparkt_auf):
+            return
+        for v in self._geparkt:
+            a = self._gp.get((v["bereich"], v["modell"])) or self._gp.get(("", v["modell"]))
+            grund = ((a or {}).get("geparkt") or {}).get("grund") or ""
+            c = Kachel(v["vorschau"], v["name"], f"v{v['version']} · {v['bereich_name']}", "🅿️ geparkt",
+                       STATUS_FARBEN["geparkt"], vorlage=v.get("quelle"))
+            c.setObjectName("kachel_geparkt")
+            c.setToolTip((f"Grund: {grund}\n" if grund else "") + "Geparkt – niemand arbeitet daran.\n"
+                         "Klick = Vorschau · Doppelklick = in 3D · Rechtsklick → „▶ Weiterarbeiten“")
+            c.setContextMenuPolicy(Qt.CustomContextMenu)
+            c.customContextMenuRequested.connect(lambda pos, v=v, c=c: self._geparkt_menue(v, c.mapToGlobal(pos)))
+            c.auftrag_id = (a or {}).get("id")
+            self._verdrahte(c, v)
+            self.geparkt_l.addWidget(c)
+            self._geparkt_kacheln.append(c)
+
+    def _geparkt_umschalten(self):
+        self._geparkt_auf = not self._geparkt_auf
+        leeren(self.geparkt_l)
+        self._geparkt_kacheln = []
+        self._geparkt_bauen()
+        self._zeige_auswahl()
+
+    def _geparkt_menue(self, v: dict, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction("▶ Weiterarbeiten", lambda: self.ausparken(v))
+        m.exec(pos)
+
+    def ausparken(self, v: dict) -> bool:
+        """Geparktes Modell zurückholen: Sein (führender) Auftrag wird wieder aufgenommen."""
+        k = self.kontext
+        a = (self._gp or {}).get((v["bereich"], v["modell"])) or (self._gp or {}).get(("", v["modell"]))
+        if not a:
+            return False
+        ok, w = kern.rufe("auftraege.ausparken", k.projekt, a["id"])
+        if not ok:
+            k.meldung.emit(str(w))
+            return False
+        k.meldung.emit(f"▶ „{v['name']}“ ist wieder aufgenommen.")
+        k.aktualisieren()
+        return True
+
     def _filter_neu(self):
         """Filter geändert: Projekte neu laden (falls nötig) und die Kacheln neu legen; die Auswahl bleibt, wenn sie noch zu sehen ist."""
         self._fertige_laden()
@@ -1178,13 +1251,13 @@ class AbnahmeAnsicht(QWidget):
     def _finde(self, bereich: str, modell: str) -> dict | None:
         """Eintrag im aktuellen Projekt (Karten anderer Projekte werden erst nach dem Wechsel auswählbar)."""
         p = self.kontext.projekt
-        return next((v for v in self._wartend + self._fertige
+        return next((v for v in self._wartend + self._fertige + getattr(self, "_geparkt", [])
                      if (v["bereich"], v["modell"]) == (bereich, modell) and v.get("projekt", p) == p), None)
 
     def _zeige_auswahl(self):
         """Hebt die gewählte Kachel hervor und füllt die Vorschau – ohne etwas umzubauen."""
         v = self._finde(*self._gewaehlt) if self._gewaehlt else None
-        for c in self._kacheln + self._fertig_kacheln:
+        for c in self._kacheln + self._fertig_kacheln + getattr(self, "_geparkt_kacheln", []):
             c.setze_gewaehlt(v is not None and (c.version["bereich"], c.version["modell"]) == self._gewaehlt)
         self.vorschau.setze(v, kachel_daten(self.kontext, v) if v else None)
         self._pruefliste_zeigen(v)

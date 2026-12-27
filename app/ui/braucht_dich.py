@@ -30,7 +30,10 @@ def _kurz(text: str, n: int = 60) -> str:
 
 
 def auftrag_braucht_dich(a: dict, jetzt=None) -> bool:
-    """Muss Timo bei diesem Auftrag etwas tun? Eingang (ohne laufende KI-Bearbeitung) oder „Wartet auf dich“."""
+    """Muss Timo bei diesem Auftrag etwas tun? Eingang (ohne laufende KI-Bearbeitung) oder „Wartet auf dich“.
+    PK1: Geparktes nie (Timo hat es zur Seite gelegt)."""
+    if a.get("geparkt"):
+        return False
     st = a.get("status")
     if st == "abnahme":
         return True
@@ -40,8 +43,10 @@ def auftrag_braucht_dich(a: dict, jetzt=None) -> bool:
 
 
 def _unterwegs_art(a: dict, jetzt=None) -> str:
-    """„ki“, „kneten“, „freigegeben“, „vorab“ oder „“ (nicht unterwegs bzw. braucht Timo)."""
+    """„ki“, „kneten“, „freigegeben“, „vorab“, „geparkt“ oder „“ (nicht unterwegs bzw. braucht Timo)."""
     st, weg = a.get("status"), a.get("weg") or "ki"
+    if a.get("geparkt") and st in ("eingang", "freigegeben", "in_arbeit", "zurueck", "abnahme", "vorab"):
+        return "geparkt"                  # PK1: zur Seite gelegt – weder Timo noch KI
     ki = kern.wert("auftraege.bearbeitung_gilt", a.get("bearbeitung"), jetzt, standard=False)
     if st == "zurueck" or (st in ("eingang", "freigegeben") and ki) or (st == "in_arbeit" and (weg == "skript" or ki)):
         return "ki"
@@ -65,6 +70,8 @@ def unterwegs_zeile(z: dict) -> str:
         teile.append(f"{z['freigegeben']} freigegeben")
     if z.get("vorab"):
         teile.append(f"{z['vorab']} vorab geliefert")
+    if z.get("geparkt"):
+        teile.append(f"🅿️ {z['geparkt']} geparkt")
     return ("Unterwegs: " + " · ".join(teile)) if teile else ""
 
 

@@ -291,10 +291,13 @@ def _abschliessen(projekt: str, nr: int, grund: str) -> dict | None:
         if r is None or r["ende"]:
             return None
         wuensche = _wuensche_der_runde(projekt, nr)
-        text = abschluss_text(r, grund, wuensche)
-        an_ki = any(u.get("urteil") == "zurueck" for u in letzte_urteile(r)) or any(m.get("braucht_antwort") for m in wuensche)
-        modelle = sorted({u.get("modell") for u in r["urteile"] if u.get("modell")}
-                         | {(m.get("bezug") or {}).get("modell") for m in wuensche if (m.get("bezug") or {}).get("modell")})
+        geparkt = geparkte_modelle(projekt)                # PK1: Geparktes kommt nicht in die Arbeit der Runde
+        text = abschluss_text(r, grund, wuensche, geparkt)
+        an_ki = any(u.get("urteil") == "zurueck" and u.get("modell") not in geparkt for u in letzte_urteile(r)) or \
+            any(m.get("braucht_antwort") and (m.get("bezug") or {}).get("modell") not in geparkt for m in wuensche)
+        modelle = sorted(({u.get("modell") for u in r["urteile"] if u.get("modell")}
+                          | {(m.get("bezug") or {}).get("modell") for m in wuensche if (m.get("bezug") or {}).get("modell")})
+                         - geparkt)
         m = chat.schreiben(projekt, "system", text, art="status", status="runde_ende", braucht_antwort=an_ki,
                            schluessel=f"runde:{nr}:ende", gelesen=True,
                            extra={"runde": nr, "runde_ende": True, "runde_modelle": modelle})
@@ -303,8 +306,22 @@ def _abschliessen(projekt: str, nr: int, grund: str) -> dict | None:
     return m
 
 
-def abschluss_text(r: dict, grund: str, wuensche: list[dict]) -> str:
-    """„🏁 Runde 3 abgeschlossen: 2 Rückgaben, 1 Abnahme“ + je Modell eine Zeile."""
+def geparkte_modelle(projekt: str) -> set[str]:
+    """PK1: IDs der Modelle, deren führender Auftrag geparkt ist (Timo hat sie zur Seite gelegt)."""
+    try:
+        from core.dienste import auftraege
+        return {m for (_b, m) in auftraege.geparkte_modelle(projekt)}
+    except (FileNotFoundError, OSError):
+        return set()
+
+
+GEPARKT_ZEILE = " – 🅿️ geparkt, nicht bearbeiten"
+
+
+def abschluss_text(r: dict, grund: str, wuensche: list[dict], geparkt: set | None = None) -> str:
+    """„🏁 Runde 3 abgeschlossen: 2 Rückgaben, 1 Abnahme“ + je Modell eine Zeile. PK1: Zeilen geparkter Modelle tragen
+    „🅿️ geparkt, nicht bearbeiten“; sie wecken die KI nicht."""
+    geparkt = geparkt or set()
     z = zahlen(r)
     n_w = len(wuensche)
     kopf = f"🏁 Runde {r['nr']} abgeschlossen: {zahlen_text(z)}" + (f" · {n_w} Wünsche" if n_w > 1 else
@@ -319,11 +336,13 @@ def abschluss_text(r: dict, grund: str, wuensche: list[dict]) -> str:
         v = f" v{u['version']}" if u.get("version") not in (None, "") else ""
         n = w_je.pop(u.get("modell") or "", 0)
         zeilen.append(f"{zeichen} {u.get('titel') or u.get('modell')}{v} – {wort}"
-                      + (f" ({n} {'Wunsch' if n == 1 else 'Wünsche'})" if n else ""))
+                      + (f" ({n} {'Wunsch' if n == 1 else 'Wünsche'})" if n else "")
+                      + (GEPARKT_ZEILE if u.get("modell") in geparkt else ""))
     for mo, n in w_je.items():
         if mo:
-            zeilen.append(f"• {mo} – {n} {'Wunsch' if n == 1 else 'Wünsche'}")
-    if any(u.get("urteil") == "zurueck" for u in r["urteile"]) or any(m.get("braucht_antwort") for m in wuensche):
+            zeilen.append(f"• {mo} – {n} {'Wunsch' if n == 1 else 'Wünsche'}" + (GEPARKT_ZEILE if mo in geparkt else ""))
+    if any(u.get("urteil") == "zurueck" and u.get("modell") not in geparkt for u in r["urteile"]) or \
+            any(m.get("braucht_antwort") and (m.get("bezug") or {}).get("modell") not in geparkt for m in wuensche):
         zeilen.append("KI: erst runde_lesen, dann den Plan zur Runde als Antwort auf diese Nachricht schreiben; danach auf "
                       f"„✓ passt, los“ warten (höchstens {PLAN_FRIST_S // 60} min, runde_lesen → plan.darf_starten).")
     return "\n".join(zeilen)
@@ -433,6 +452,7 @@ def lesen(projekt: str, runde: int | None = None, chat_grenze: int = 8) -> dict:
     msgs = [chat.mit_pfaden(projekt, m) for m in chat.alle(projekt) if m.get("runde") == nr]
     timo = [m for m in msgs if m.get("von") == "timo"]
     kand = kandidaten(projekt)
+    geparkt = geparkte_modelle(projekt)
     titel_von = {c["modell"]: c["name"] for c in kand}
     modelle: dict[str, dict] = {}
 
@@ -490,9 +510,15 @@ def lesen(projekt: str, runde: int | None = None, chat_grenze: int = 8) -> dict:
     ende = r.get("ende") or {}
     out = {"projekt": projekt, "runde": nr, "laeuft": laeuft, "start": r["start"], "letzte": r["letzte"],
            "ende": ende.get("zeit"), "grund": ende.get("grund"), "abschluss_nachricht": ende.get("nachricht") or None,
-           "zahlen": zahlen(r), "text": zahlen_text(zahlen(r)), "modelle": list(modelle.values()),
+           "zahlen": zahlen(r), "text": zahlen_text(zahlen(r)),
+           "modelle": [m for m in modelle.values() if m["modell"] not in geparkt],
            "nachrichten_ohne_modell": sonstige, "querbezuege": quer, "bezugs_chats": bezugs_chats,
            "runden": sorted(rs)}
+    weg = [dict(m, geparkt=True) for m in modelle.values() if m["modell"] in geparkt]
+    if weg:                                            # PK1: zur Seite gelegt – nur zur Kenntnis, nicht bearbeiten
+        out["geparkt"] = weg
+        out["geparkt_hinweis"] = ("Geparkte Modelle (Timo hat sie zur Seite gelegt): nicht bearbeiten, nicht in den Plan "
+                                  "aufnehmen – erst, wenn Timo sie zurückholt.")
     if laeuft:
         out["hinweis"] = (f"Die Runde läuft noch (endet spätestens in {st.get('rest_s', 0)} s oder wenn Timo „Runde fertig“ "
                           "drückt). Warte mit chat_warten auf die Abschlussnachricht, bevor du baust.")

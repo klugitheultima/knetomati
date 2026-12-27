@@ -41,7 +41,10 @@ Vorversion mit Status (umgesetzt|teilweise|nicht umgesetzt|Rückfrage) und Erkl�
 Gelungene, abgenommene Bauweisen: rezept_vorbild bzw. rezept_anlegen (Vorschlag, Timo gibt frei).
 Auftragsstatus „vorab“: Timo hat eine Version vorab geliefert (das Spiel hat eine vorläufige Fassung), das Modell bleibt in
 Arbeit. Mit vorab_wuensche=true gibt es Wünsche zum Weiterbauen (Reihenfolge: zurück → vorab mit Wünschen → freigegeben →
-Eingang); ohne Wünsche nichts tun. „vorab“ setzt nur Timo in der App, du höchstens in_arbeit bzw. abnahme."""
+Eingang); ohne Wünsche nichts tun. „vorab“ setzt nur Timo in der App, du höchstens in_arbeit bzw. abnahme.
+Geparkt (Feld „geparkt“ am Auftrag, in den Listen „geparkt – nicht bearbeiten“): Timo hat Auftrag bzw. Modell zur Seite
+gelegt. Nie bearbeiten, nicht in Runden-Pläne aufnehmen, nicht freigeben – bis Timo es in der App zurückholt. Parken und
+Zurückholen kann nur Timo."""
 
 _S = {"type": "string"}
 _MASS = {"type": "array", "items": {"type": "object", "properties": {
@@ -92,7 +95,8 @@ TOOLS = [
     ("projekt_baum", "Bereiche, Modelle, Status und Versionen eines Projekts.", _schema({"projekt": _S}, ["projekt"]), True),
     ("auftraege", "Aufträge eines Projekts, optional nach Status gefiltert (eingang, freigegeben, in_arbeit, zurueck, "
      "abnahme, vorab = vorab geliefert und weiter in Arbeit – mit vorab_wuensche=true wartet Arbeit, bereitgestellt, "
-     "verworfen, zusammengefuehrt).",
+     "verworfen, zusammengefuehrt). Aufträge mit Feld „geparkt“ (bearbeiten: „geparkt – nicht bearbeiten …“) hat Timo "
+     "zur Seite gelegt: nicht anfassen.",
      _schema({"projekt": _S, "status": {"type": "string"}}, ["projekt"]), True),
     ("auftrag_anlegen", "Neuen Auftrag anlegen (Status eingang; Timo gibt frei).",
      _schema({"projekt": _S, "titel": _S, "bereich": _S, "modell": _S,
@@ -475,9 +479,16 @@ def call_tool(name: str, args: dict) -> dict:
         if name == "projekte":
             return _text(projekte.liste())
         if name == "projekt_baum":
-            return _text(projekte.baum(a["projekt"]))
+            baum = projekte.baum(a["projekt"])
+            gp = auftraege.geparkte_modelle(a["projekt"])          # PK1: geparkte Modelle deutlich markieren
+            for b in baum.get("bereiche", []):
+                for m in b.get("modelle", []):
+                    if auftraege.modell_geparkt(a["projekt"], b["id"], m["id"], gp):
+                        m["geparkt"] = auftraege.GEPARKT_HINWEIS
+            return _text(baum)
         if name == "auftraege":
-            return _text(auftraege.liste(a["projekt"], a.get("status")))
+            return _text([dict(x, bearbeiten=auftraege.GEPARKT_HINWEIS) if auftraege.ist_geparkt(x) else x
+                          for x in auftraege.liste(a["projekt"], a.get("status"))])
         if name == "auftrag_anlegen":
             daten = {k: v for k, v in a.items() if k != "projekt"}
             daten.setdefault("absender", "claude")
@@ -539,6 +550,7 @@ def call_tool(name: str, args: dict) -> dict:
             return {"content": teile}
         if name == "auftrag_freigeben":
             from core.dienste import vorbereitung
+            _nicht_geparkt(a["projekt"], a["auftrag_id"])
             return _text(vorbereitung.auftrag_freigeben(a["projekt"], a["auftrag_id"],
                                                         a.get("einstellungen"), a.get("anweisung")))
         if name == "bild_bearbeitet_ablegen":
@@ -620,6 +632,7 @@ def call_tool(name: str, args: dict) -> dict:
         if name == "auftrag_bearbeitung":
             if a.get("fertig"):
                 return _text(auftraege.bearbeitung_beenden(a["projekt"], a["auftrag_id"]))
+            _nicht_geparkt(a["projekt"], a["auftrag_id"])
             return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis"),
                                                       schritt=a.get("schritt"), nr=a.get("nr"), von=a.get("von"),
                                                       prozent=a.get("prozent")))
@@ -653,6 +666,53 @@ def call_tool(name: str, args: dict) -> dict:
 
 
 _KI: dict = {}               # Anmeldung dieser Sitzung (ki_anmelden): name, art
+
+
+def _nicht_geparkt(projekt: str, auftrag_id: str) -> None:
+    """PK1: An geparkten Aufträgen arbeitet niemand – Werkzeuge, die Arbeit beginnen, lehnen ab."""
+    from core.dienste import auftraege
+    if auftraege.ist_geparkt(auftraege.lade(projekt, auftrag_id)):
+        raise ValueError(f"Auftrag {auftrag_id} ist {auftraege.GEPARKT_HINWEIS}.")
+
+
+def _geparkt_trennen(projekt: str | None, msgs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """PK1: (Nachrichten zu nicht geparkten Modellen, Nachrichten zu geparkten – mit geparkt-Hinweis)."""
+    from core.dienste import auftraege
+    if not projekt:
+        return msgs, []
+    try:
+        gp = auftraege.geparkte_modelle(projekt)
+    except OSError:
+        return msgs, []
+    if not gp:
+        return msgs, []
+    rein, weg = [], []
+    for m in msgs:
+        b = m.get("bezug") or {}
+        if b.get("modell") and auftraege.modell_geparkt(projekt, b.get("bereich") or None, b["modell"], gp):
+            weg.append(dict(m, geparkt=auftraege.GEPARKT_HINWEIS))
+        else:
+            rein.append(m)
+    return rein, weg
+
+
+def _geparkte_auftraege(liste) -> list[dict]:
+    """PK1: geparkte Aufträge ({projekt, auftrag, titel, bereich, modell, status, seit, grund})."""
+    from core.dienste import auftraege
+    out = []
+    for p in liste:
+        if not p:
+            continue
+        try:
+            alle = auftraege.geparkte(p)
+        except Exception:  # noqa: BLE001
+            continue
+        for a in alle:
+            g = a.get("geparkt") or {}
+            out.append({"projekt": p, "auftrag": a.get("id"), "titel": a.get("titel"), "bereich": a.get("bereich"),
+                        "modell": a.get("modell"), "status": a.get("status"), "seit": g.get("zeit"),
+                        "grund": g.get("grund") or "", "bearbeiten": auftraege.GEPARKT_HINWEIS})
+    return out
 
 
 def _ki_name() -> str:
@@ -692,7 +752,7 @@ def _chat(name: str, a: dict) -> dict:
         _KI.update(name=s["name"], art=s["art"])
         if _ALS_SERVER:
             chat.QUELLE.update({"von": "ki", "name": s["name"]})
-        offen = {p or "": len(chat.offen(p)["an_ki"]) for p in chat.chats()}
+        offen = {p or "": len(_geparkt_trennen(p, chat.offen(p)["an_ki"])[0]) for p in chat.chats()}
         return _text({"angemeldet": s, "offen_an_ki": {k: v for k, v in offen.items() if v},
                       "hinweis": "Weiter mit chat_offen; danach chat_warten in einer Schleife."})
     if name == "chat_lesen":
@@ -726,8 +786,11 @@ def _chat(name: str, a: dict) -> dict:
         liste = [projekt] if projekt else chat.chats()
         _runden_pruefen(projekt)
         out, alle_msgs = {}, []
+        weg_msgs = []
         for p in liste:
             o = chat.offen(p)
+            o["an_ki"], weg = _geparkt_trennen(p, o["an_ki"])          # PK1: Wünsche zu geparkten Modellen abseits
+            weg_msgs += [dict(m, projekt=p) for m in weg]
             if o["an_ki"] or o["fragen_an_timo"]:
                 out[p or ""] = {k: [chat.mit_pfaden(p, m) for m in v] for k, v in o.items()}
                 alle_msgs += out[p or ""]["an_ki"]
@@ -743,6 +806,12 @@ def _chat(name: str, a: dict) -> dict:
         vb = _vorab_offen(liste)
         if vb:
             out = dict(out, vorab=vb, vorab_hinweis=_VORAB_HINWEIS)
+        gp = _geparkte_auftraege(liste)
+        if gp or weg_msgs:
+            out = dict(out, geparkt=gp, geparkt_hinweis=_GEPARKT_HINWEIS)
+            if weg_msgs:
+                out["geparkt_nachrichten"] = [{k: m.get(k) for k in ("id", "projekt", "zeit", "text", "bezug", "geparkt")}
+                                              for m in weg_msgs]
         teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
             _bilder_anhaengen(teile, alle_msgs)
@@ -771,6 +840,14 @@ def _chat(name: str, a: dict) -> dict:
             chat.ki_abgeholt_setzen(p, ms)
         if any(m.get("gespraech_art") == "frage" for m in erg.get("neu") or []):
             erg["frage_hinweis"] = chat.FRAGE_HINWEIS
+        if erg.get("neu"):                                   # PK1: Nachrichten zu geparkten Modellen markieren
+            markiert = []
+            for m in erg["neu"]:
+                _r, w = _geparkt_trennen(m.get("projekt") or None, [m])
+                markiert.append(w[0] if w else m)
+            erg["neu"] = markiert
+            if any(m.get("geparkt") for m in markiert):
+                erg["geparkt_hinweis"] = _GEPARKT_HINWEIS
         rl = _runden_laufend([projekt] if projekt else [p for p in chat.chats() if p])
         erg["runde_laeuft"] = bool(rl)
         if rl:
@@ -793,6 +870,11 @@ _PLAN_HINWEIS = ("Plan zur Runde (RS1): erst bauen, wenn darf_starten=true – n
                  "auf seine Antwort warten.")
 
 
+_GEPARKT_HINWEIS = ("Geparkt (PK1): Timo hat diese Aufträge/Modelle zur Seite gelegt. Nicht bearbeiten, nicht in "
+                    "Runden-Pläne aufnehmen, nicht freigeben – auch wenn Nachrichten dazu kommen. Erst wieder, wenn Timo "
+                    "sie in der App zurückholt (dann fehlt „geparkt“). Parken/Zurückholen kann nur Timo.")
+
+
 _VORAB_HINWEIS = ("Vorab geliefert (VL1): Das Spiel hat eine vorläufige Fassung, das Modell bleibt in Arbeit. "
                   "wuensche=true: Timos Wünsche stehen in an_ki – nach den Rückgaben (zurück) und vor freigegeben bauen. "
                   "Ohne Wünsche nichts tun. Den Status vorab setzt nur Timo; du meldest wie sonst in_arbeit bzw. abnahme.")
@@ -810,6 +892,8 @@ def _vorab_offen(liste) -> list[dict]:
         except Exception:  # noqa: BLE001
             continue
         for a in alle:
+            if auftraege.ist_geparkt(a):              # PK1: steht unter „geparkt“
+                continue
             out.append({"projekt": p, "auftrag": a.get("id"), "titel": a.get("titel"), "bereich": a.get("bereich"),
                         "modell": a.get("modell"), "version": a.get("vorab_version"),
                         "wuensche": auftraege.vorab_mit_wuenschen(a)})

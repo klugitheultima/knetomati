@@ -30,6 +30,9 @@ SPALTEN = [
     ("Freigegeben", "freigegeben", ("freigegeben",), "Darf loslegen – das Programm startet es selbst, sobald die Grafikkarte frei ist."),
     ("In Arbeit", "in_arbeit", ("in_arbeit",), "Wird gerade geknetet. Das setzt nur das Programm, nicht du."),
     ("Wartet auf dich", "abnahme", ("abnahme",), "Ergebnis ist fertig und wartet auf dein Urteil."),
+    ("Geparkt", "geparkt", (),
+     "Zur Seite gelegt: Niemand arbeitet daran, nichts wartet auf dich – auch nicht in „Entscheiden“ oder in den Runden "
+     "der KI. Karte hierher ziehen = parken, wieder herausziehen = weiterarbeiten (Status bleibt, wie er war)."),
     ("Bereitgestellt", "bereitgestellt", ("vorab", "bereitgestellt"),
      "Fertig und abgenommen; liegt zum Abholen bereit bzw. bei Schnelltests: fertig gespeichert. Oben als eigene Gruppe "
      "„🔄 Vorab geliefert – in Arbeit“: Das Spiel hat schon eine vorläufige Fassung, die Arbeit am Modell geht weiter."),
@@ -40,7 +43,7 @@ VORAB_GRUPPE = ("🔄 Vorab geliefert – in Arbeit",
                 "Wünschen baut die KI die nächste Version – die lieferst du dann als neue Vorab-Fassung oder endgültig.")
 STATUS_NAME = {"eingang": "Eingang", "zurueck": "Bei der KI", "freigegeben": "Freigegeben", "in_arbeit": "In Arbeit",
                "abnahme": "Wartet auf dich", "bereitgestellt": "Bereitgestellt", "verworfen": "Verworfen",
-               "zusammengefuehrt": "Zusammengeführt", "vorab": "Vorab geliefert – in Arbeit"}   # lebt in einem neueren Auftrag desselben Modells weiter (keine Spalte)
+               "zusammengefuehrt": "Zusammengeführt", "vorab": "Vorab geliefert – in Arbeit", "geparkt": "🅿️ Geparkt"}   # lebt in einem neueren Auftrag desselben Modells weiter (keine Spalte)
 # Wohin eine Karte von Hand gezogen werden darf (alles andere geht nur über die Knöpfe/das Programm).
 # „In Arbeit“ setzt nur das Programm; „Wartet auf dich“/„Bereitgestellt“ entstehen durch Kneten bzw. Abnehmen.
 ERLAUBT = {
@@ -50,6 +53,12 @@ ERLAUBT = {
     "abnahme": ("zurueck",),            # = nachbessern lassen
     "bereitgestellt": ("abnahme",),     # = Abnahme zurücknehmen
 }
+# PK1: Parken geht bei allen offenen Aufträgen (Spalte „Geparkt“ bzw. Rechtsklick „🅿️ Parken“). Ziehen in die Spalte parkt,
+# Herausziehen holt zurück: in die Spalte des eigenen Status (oder wohin der Status sonst wechseln darf).
+PARKBAR = ("eingang", "freigegeben", "in_arbeit", "zurueck", "abnahme", "vorab")
+GEPARKT = "geparkt"
+SPALTE_MIN = 150          # Breite einer Spalte mit Karten
+SPALTE_ZU = 50            # eingeklappte leere Spalte (wenn nicht alle nebeneinander passen)
 WEG_TEXT = {"ki": "KI knetet", "skript": "🤖 KI baut", "hand": "Hand", "fremd": "Fremd"}
 # Weg „Skript“: Eine KI-Sitzung baut das Modell mit Blender – nicht aus dem Bild kneten
 SKRIPT_TIPP = ("Weg „Skript“: Diesen Auftrag baut eine KI-Sitzung mit Blender – nicht aus dem Bild kneten. "
@@ -356,13 +365,16 @@ class _Spalte(Flaeche):
 
     abgelegt = Signal(str, str)         # Auftrags-ID, Zielstatus
 
-    def __init__(self, name: str, ziel: str, erklaerung: str):
+    def __init__(self, name: str, ziel: str, erklaerung: str, stati: tuple = ()):
         super().__init__("spalte")
         self.ziel = ziel
+        self.name = name
+        self.stati = tuple(stati)
         self.farbe = QColor(STATUS[status_art(ziel)]["farbe"])
         self._drueber = False
+        self.eingeklappt = False
         self.setAcceptDrops(True)
-        self.setMinimumWidth(150)
+        self.setMinimumWidth(SPALTE_MIN)
         self.setMinimumHeight(250)
         l = QVBoxLayout(self)
         l.setContentsMargins(10, 10, 10, 14)
@@ -370,6 +382,7 @@ class _Spalte(Flaeche):
         kopf = QHBoxLayout()
         kopf.setSpacing(6)
         sym = STATUS[status_art(ziel)]["symbol"]
+        self.symbol = sym
         self.kopf = label(f"{sym} {name}", "abschnitt")
         self.kopf.setStyleSheet(f"margin-top: 0px; color: {self.farbe.lighter(115).name()};")
         hovercard.karte(self.kopf, name, erklaerung)
@@ -391,9 +404,45 @@ class _Spalte(Flaeche):
         self.inhalt.setSpacing(7)
         l.addLayout(self.inhalt)
         l.addStretch(1)
+        self._kopf_layout = kopf
+
+    def einklappen(self, an: bool):
+        """PK1: Leere Spalte schmal (nur Symbol, Name senkrecht) – so passen alle Spalten auch bei 1184 px nebeneinander.
+        Sie nimmt weiter Karten an."""
+        an = bool(an)
+        if an == self.eingeklappt:
+            return
+        self.eingeklappt = an
+        self.kopf.setText(self.symbol if an else f"{self.symbol} {self.name}")
+        self.zahl.setVisible(not an)
+        for i in range(self.inhalt.count()):
+            w = self.inhalt.itemAt(i).widget()
+            if w is not None:
+                w.setVisible(not an)
+        m = self.layout().contentsMargins()
+        self.layout().setContentsMargins(4 if an else 10, m.top(), 4 if an else 10, m.bottom())
+        if an:
+            self.setFixedWidth(SPALTE_ZU)
+            self.setToolTip(f"{self.name} – leer. Karten hierher ziehen.")
+        else:
+            self.setMinimumWidth(SPALTE_MIN)
+            self.setMaximumWidth(16777215)
+            self.setToolTip("")
+        self.update()
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        if self.eingeklappt:                                    # Name senkrecht, damit nichts unbemerkt verschwindet
+            p1 = QPainter(self)
+            p1.setRenderHint(QPainter.Antialiasing)
+            p1.setPen(self.farbe.lighter(115))
+            f = p1.font()
+            f.setBold(True)
+            p1.setFont(f)
+            p1.translate(self.width() / 2 + p1.fontMetrics().ascent() / 2 - 2, 46)
+            p1.rotate(90)
+            p1.drawText(0, 0, f"{self.name} · 0")
+            p1.end()
         p0 = QPainter(self)                                     # Statusfarbe als leuchtende Kante oben
         p0.setRenderHint(QPainter.Antialiasing)
         for b_, a_ in ((6, 0.12), (2.5, 0.9)):
@@ -415,7 +464,7 @@ class _Spalte(Flaeche):
             return False
         teile = bytes(e.mimeData().data(MIME)).decode("utf-8").split("\n")
         status = teile[1] if len(teile) > 1 else ""
-        return self.ziel in ERLAUBT.get(status, ())
+        return darf_ablegen(status, self.ziel, self.stati)
 
     def dragEnterEvent(self, e):
         if self._darf(e):
@@ -441,6 +490,17 @@ class _Spalte(Flaeche):
         if self._darf(e):
             e.acceptProposedAction()
             self.abgelegt.emit(bytes(e.mimeData().data(MIME)).decode("utf-8").split("\n")[0], self.ziel)
+
+
+def darf_ablegen(karte_status: str, ziel: str, ziel_stati: tuple = ()) -> bool:
+    """Darf eine Karte (Status bzw. „geparkt:<Status>“) in die Spalte ``ziel``? PK1: Offenes darf in „Geparkt“; Geparktes
+    darf zurück in die Spalte seines Status oder dorthin, wohin der Status sonst wechseln darf."""
+    if karte_status.startswith(GEPARKT + ":"):
+        st = karte_status.split(":", 1)[1]
+        return ziel != GEPARKT and (st in ziel_stati or ziel in ERLAUBT.get(st, ()))
+    if ziel == GEPARKT:
+        return karte_status in PARKBAR
+    return ziel in ERLAUBT.get(karte_status, ())
 
 
 class _BearbeitenDialog(_Dialog):
@@ -508,8 +568,10 @@ class AuftraegeAnsicht(QWidget):
         tafel_scroll.setObjectName("auftrag_tafel")
         tafel_scroll.setWidgetResizable(True)
         tafel_scroll.setFrameShape(QFrame.NoFrame)
-        tafel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tafel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)   # PK1: lieber scrollen als abschneiden
         tafel_scroll.setWidget(self.tafel)
+        self.tafel_scroll = tafel_scroll
+        tafel_scroll.viewport().installEventFilter(self)
         tafel_scroll.setMinimumHeight(260)
         self.teiler = QSplitter(Qt.Vertical)
         self.teiler.setObjectName("auftrag_teiler")
@@ -517,8 +579,8 @@ class AuftraegeAnsicht(QWidget):
         self.teiler.addWidget(tafel_scroll)
         l.addWidget(self.teiler, 1)
         self.spaltenwidgets: list[_Spalte] = []
-        for name, ziel, _stati, erkl in SPALTEN:
-            sp = _Spalte(name, ziel, erkl)
+        for name, ziel, stati, erkl in SPALTEN:
+            sp = _Spalte(name, ziel, erkl, stati)
             sp.abgelegt.connect(self._abgelegt)
             self.spalten.addWidget(sp, 1)
             self.spaltenwidgets.append(sp)
@@ -582,6 +644,24 @@ class AuftraegeAnsicht(QWidget):
         self._ki_stand = ki_fortschritt.stand()          # PG1: Fortschritt der KI-Sitzungen je Karte, ohne Neuaufbau
         self._ki_stand.neu.connect(self._ki_neu)
         self.neu()
+
+    def eventFilter(self, obj, e):
+        from PySide6.QtCore import QEvent
+        if e.type() == QEvent.Resize and obj is self.tafel_scroll.viewport():
+            self._spalten_anpassen()
+        return super().eventFilter(obj, e)
+
+    def _spalten_anpassen(self):
+        """PK1: Passen nicht alle sichtbaren Spalten mit SPALTE_MIN nebeneinander, werden leere Spalten schmal
+        eingeklappt; reicht auch das nicht, scrollt die Tafel waagerecht (nie unbemerkt abgeschnitten)."""
+        sichtbar = [sp for sp in self.spaltenwidgets if not sp.isHidden()]
+        if not sichtbar:
+            return
+        breite = self.tafel_scroll.viewport().width()
+        abstand = self.spalten.spacing() * (len(sichtbar) - 1)
+        eng = len(sichtbar) * (SPALTE_MIN + 10) + abstand > breite
+        for sp in self.spaltenwidgets:
+            sp.einklappen(eng and not sp.isHidden() and sp.zahl.text() == "0")
 
     def meldungs_zeile(self):
         """Kurzmeldungen erscheinen in der Titelzeile, frei zwischen Titel und Knöpfen."""
@@ -695,18 +775,22 @@ class AuftraegeAnsicht(QWidget):
         b1.setText(NUR_ICH_TEXT + (f" ({len(mich)})" if mich else ""))
         b1.setMinimumWidth(b1.fontMetrics().horizontalAdvance(b1.text()) + 40)   # Emoji wird sonst zu schmal gemessen
         self.hinweis.setText(HINWEIS_NUR_ICH if nur_ich else HINWEIS_ALLE)
-        for i, (name, _ziel, stati, _erkl) in enumerate(SPALTEN):
+        for i, (name, ziel, stati, _erkl) in enumerate(SPALTEN):
             sp = self.spaltenwidgets[i]
+            sp.einklappen(False)
             sp.setVisible(not nur_ich or any(st in NUR_ICH_STATI for st in stati))
-            treffer = [a for a in (mich if nur_ich else self._auftraege) if a.get("status") in stati and
-                       (not such or such in (a.get("titel", "") + a.get("beschreibung", "")).lower())]
+            # PK1: Geparktes steht nur in „Geparkt“ (nicht in der Spalte seines Status)
+            treffer = [a for a in (mich if nur_ich else self._auftraege)
+                       if (bool(a.get("geparkt")) if ziel == GEPARKT else (a.get("status") in stati and not a.get("geparkt")))
+                       and (not such or such in (a.get("titel", "") + a.get("beschreibung", "")).lower())]
             sp.zahl.setText(str(len(treffer)))
             if not treffer:
                 leer = ({"Eingang": "Nichts zu prüfen ✓", "Wartet auf dich": "Nichts zu beurteilen ✓"}.get(name, "Hierher ziehen")
                         if nur_ich else
-                        {"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern"}.get(name, "Hierher ziehen"))
+                        {"In Arbeit": "Nichts in Arbeit", "Bei der KI": "Nichts zum Nachbessern",
+                         "Geparkt": "Hierher ziehen = zur Seite legen"}.get(name, "Hierher ziehen"))
                 sp.inhalt.addWidget(label(leer, "unterzeile_aus", wort=True))
-            gruppen = any(a.get("status") == "vorab" for a in treffer)
+            gruppen = ziel != GEPARKT and any(a.get("status") == "vorab" for a in treffer)
             treffer.sort(key=lambda a: a.get("status") != "vorab")             # VL1: Vorab-Gruppe oben
             zuletzt = None
             for a in treffer:
@@ -722,6 +806,7 @@ class AuftraegeAnsicht(QWidget):
                 c = self._job(a, cache)
                 self._karten[a["id"]] = c
                 sp.inhalt.addWidget(c)
+        self._spalten_anpassen()
         self.leer.setVisible(not self._auftraege)
         self.detail.setVisible(bool(self._auftraege))
         self.detail_scroll.setVisible(bool(self._auftraege))
@@ -754,8 +839,9 @@ class AuftraegeAnsicht(QWidget):
 
     def _job(self, a: dict, cache: dict | None = None) -> _Karte:
         st = a.get("status", "")
-        ziehbar = bool(ERLAUBT.get(st)) and not (st == "in_arbeit")
-        f = _Karte(a["id"], ziehbar=ziehbar, status=st)
+        geparkt = bool(a.get("geparkt"))
+        ziehbar = geparkt or ((bool(ERLAUBT.get(st)) or st in PARKBAR) and not (st == "in_arbeit" and self._laeuft(a)))
+        f = _Karte(a["id"], ziehbar=ziehbar, status=f"{GEPARKT}:{st}" if geparkt else st)
         f.setProperty("rolle", "karte2")
         f.setCursor(Qt.OpenHandCursor if ziehbar else Qt.PointingHandCursor)   # nur Ziehbares zeigt die Hand zum Greifen
         n, vorschau = self._version_von(a, cache)
@@ -790,7 +876,17 @@ class AuftraegeAnsicht(QWidget):
             absender = _GekuerztLabel(absender_text(a.get("absender")), "klein")
             absender.setObjectName("karte_absender")
             v.addWidget(absender)
-        if a.get("weg") == "skript" and st in ("eingang", "zurueck"):
+        if geparkt:                                      # PK1: seit wann, warum, welcher Status bleibt
+            g = a["geparkt"]
+            war = "vorab geliefert" if st == "vorab" else STATUS_NAME.get(st, st)
+            pz = label(f"🅿️ seit {datum_text(g.get('zeit', ''))[:6]} · war: {war}", "klein", wort=True)
+            pz.setObjectName("karte_geparkt")
+            v.addWidget(pz)
+            if g.get("grund"):
+                gz = label(g["grund"], "klein", wort=True)
+                gz.setObjectName("karte_geparkt_grund")
+                v.addWidget(gz)
+        if a.get("weg") == "skript" and st in ("eingang", "zurueck") and not geparkt:
             tun = label("Nicht kneten – Doppelklick, dann „Von KI bauen lassen“", "klein", wort=True)
             tun.setObjectName("karte_skript_hinweis")
             v.addWidget(tun)
@@ -811,7 +907,7 @@ class AuftraegeAnsicht(QWidget):
                     f._fortschritt = (fl, bar)
                     break
         vorab_tipp = ""
-        if st == "vorab":                               # VL1: „Spiel hat v5 (vorab) · in Arbeit: …“
+        if st == "vorab" and not geparkt:                               # VL1: „Spiel hat v5 (vorab) · in Arbeit: …“
             from app.ui.entscheidung import in_arbeit_text, vorab_zeile
             info = kern.wert("lieferung.vorab_stand", self.kontext.projekt, a.get("modell") or "", standard=None) \
                 or ({"version": a["vorab_version"]} if a.get("vorab_version") else None)
@@ -825,7 +921,7 @@ class AuftraegeAnsicht(QWidget):
                                                           a.get("modell") or "", a), "klein", wort=True)
                 wz.setObjectName("karte_vorab_arbeit")
                 v.addWidget(wz)
-        if st in ("eingang", "zurueck", "freigegeben", "in_arbeit", "vorab"):
+        if st in ("eingang", "zurueck", "freigegeben", "in_arbeit", "vorab") and not geparkt:
             # PG1: Fortschritt der KI-Sitzung (MCP auftrag_bearbeitung) – Balken, Schritt „3/6“, wer, seit wann
             ki = ki_fortschritt.KiFortschritt()
             ki.setze(self._ki_stand.zum_auftrag(self.kontext.projekt, a["id"]))
@@ -838,6 +934,9 @@ class AuftraegeAnsicht(QWidget):
             tipp.append(f"Absender: {a['absender']}")
         if vorab_tipp:
             tipp.append(vorab_tipp)
+        if geparkt:
+            tipp.append("🅿️ Geparkt – niemand arbeitet daran. Zurückholen: aus der Spalte ziehen oder Rechtsklick → "
+                        "„▶ Weiterarbeiten“.")
         if tipp:
             f.setToolTip("\n\n".join(tipp))
         f.geklickt.connect(lambda a=a: self._waehle(a))
@@ -899,7 +998,8 @@ class AuftraegeAnsicht(QWidget):
             return
         k = self.kontext
         self.d_titel.setText(a.get("titel", a["id"]))
-        self.d_status.setText("· " + STATUS_NAME.get(a.get("status", ""), a.get("status", "")))
+        self.d_status.setText("· " + STATUS_NAME.get(a.get("status", ""), a.get("status", ""))
+                              + (" · 🅿️ geparkt" if a.get("geparkt") else ""))
         budget = k.budgets().get(a.get("bereich", "")) if k.projekt else None
         self.d_steck.zeige(steckbrief_daten(a, budget), anhang_bild(k.projekt, a) if k.projekt else None)
         roh = kern.wert("auftraege.markdown", k.projekt, a["id"], standard="(auftrag.md nicht lesbar)")
@@ -911,7 +1011,7 @@ class AuftraegeAnsicht(QWidget):
         self.d_anh.setze(anh)
         self.d_anh_titel.setVisible(bool(anh))
         self.d_anh.setVisible(bool(anh))
-        self.d_freigeben.setEnabled(a.get("status") in ("eingang", "zurueck"))
+        self.d_freigeben.setEnabled(a.get("status") in ("eingang", "zurueck") and not a.get("geparkt"))
         self.d_verwerfen.setEnabled(a.get("status") not in ("verworfen", "bereitgestellt"))
 
     def _roh(self, an: bool):
@@ -932,6 +1032,12 @@ class AuftraegeAnsicht(QWidget):
             m.addAction("🖐 In der Werkstatt öffnen", lambda: self.in_werkstatt_oeffnen(a))
         if not m.isEmpty():
             m.addSeparator()
+        if a.get("geparkt"):                               # PK1: geparkt – nur zurückholen oder verwerfen
+            m.addAction("▶ Weiterarbeiten", lambda: self.ausparken(a["id"]))
+            m.addAction("🗑 Verwerfen", lambda: self.setze_status(a["id"], "verworfen"))
+            return m
+        if st in PARKBAR:
+            m.addAction("🅿️ Parken (zur Seite legen)", lambda: self.parken(a["id"]))
         if st not in ("eingang", "zurueck", "in_arbeit"):
             m.addAction("↩ Zurück zur Bearbeitung", lambda: self.setze_status(a["id"], "zurueck"))
         if st not in ("freigegeben", "in_arbeit"):
@@ -968,6 +1074,17 @@ class AuftraegeAnsicht(QWidget):
         if a is None:
             return False
         alt = a.get("status")
+        if ziel == GEPARKT:
+            return self.parken(aid)
+        if a.get("geparkt"):                               # PK1: aus „Geparkt“ herausgezogen = weiterarbeiten
+            if not self.ausparken(aid, still=True):
+                return False
+            sp = next((x for x in self.spaltenwidgets if x.ziel == ziel), None)
+            if sp is not None and alt in sp.stati:
+                k.meldung.emit(f"▶ „{a.get('titel', aid)}“ ist wieder aufgenommen ({STATUS_NAME.get(alt, alt)}).")
+                return True
+            a = dict(a)
+            a.pop("geparkt", None)
         if ziel == "in_arbeit":
             k.meldung.emit("„In Arbeit“ setzt nur das Programm selbst, sobald es knetet. Gib den Auftrag frei, dann geht es von allein los.")
             return False
@@ -999,6 +1116,40 @@ class AuftraegeAnsicht(QWidget):
                 kern.rufe("projekte.modell_speichern", k.projekt, a["bereich"], a["modell"], {"status": ziel})
         self.gewaehlt = aid
         k.meldung.emit(f"„{a.get('titel', aid)}“ → {STATUS_NAME.get(ziel, ziel)}")
+        k.aktualisieren()
+        return True
+
+    def parken(self, aid: str, grund: str = "") -> bool:
+        """PK1: Auftrag zur Seite legen – Spalte „Geparkt“; niemand arbeitet daran, nichts wartet auf Timo."""
+        k = self.kontext
+        a = self._auftrag(aid)
+        if a is None or a.get("geparkt"):
+            return False
+        if a.get("status") == "in_arbeit" and self._laeuft(a):
+            k.meldung.emit("Dieser Auftrag wird gerade geknetet – warte, bis er fertig ist.")
+            return False
+        ok, w = kern.rufe("auftraege.parken", k.projekt, aid, grund)
+        if not ok:
+            k.meldung.emit(str(w))
+            return False
+        self.gewaehlt = aid
+        k.meldung.emit(f"🅿️ „{a.get('titel', aid)}“ ist geparkt – niemand arbeitet daran, bis du es zurückholst.")
+        k.aktualisieren()
+        return True
+
+    def ausparken(self, aid: str, still: bool = False) -> bool:
+        """PK1: Geparkten Auftrag zurückholen (Status bleibt, wie er war)."""
+        k = self.kontext
+        a = self._auftrag(aid)
+        if a is None or not a.get("geparkt"):
+            return False
+        ok, w = kern.rufe("auftraege.ausparken", k.projekt, aid)
+        if not ok:
+            k.meldung.emit(str(w))
+            return False
+        self.gewaehlt = aid
+        if not still:
+            k.meldung.emit(f"▶ „{a.get('titel', aid)}“ ist wieder aufgenommen ({STATUS_NAME.get(a.get('status'), a.get('status'))}).")
         k.aktualisieren()
         return True
 

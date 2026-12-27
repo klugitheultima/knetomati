@@ -73,6 +73,8 @@ STATUS = {
     "zusammen":  {"farbe": "#8fb3d9", "symbol": "⇢", "text": "zusammengeführt"},
     # VL1: vorab geliefert – das Spiel hat eine vorläufige Fassung, die Arbeit am Modell geht weiter
     "vorab":     {"farbe": "#4fd0e6", "symbol": "🔄", "text": "vorab – in Arbeit"},
+    # PK1: Timo hat Auftrag/Modell zur Seite gelegt – niemand bearbeitet es, bis er es zurückholt
+    "geparkt":   {"farbe": "#b7a6ff", "symbol": "🅿️", "text": "geparkt"},
 }
 # Ältere Schnittstelle (Projektbaum, Entscheiden): Status -> Farbe
 STATUS_FARBEN = {k: v["farbe"] for k, v in STATUS.items()}
@@ -314,7 +316,7 @@ def status_art(status: str) -> str:
         "zurueck": "zurueck", "abnahme": "abnahme",
         "abgenommen": "fertig", "bereitgestellt": "fertig", "fertig": "fertig",
         "fehler": "fehler", "verworfen": "aus", "abgebrochen": "aus", "zusammengefuehrt": "zusammen",
-        "vorab": "vorab",
+        "vorab": "vorab", "geparkt": "geparkt",
     }.get(s, "neu")
 
 
@@ -325,7 +327,7 @@ def status_klasse(status: str) -> tuple[str, str]:
         "neu": "neu", "eingang": "neu", "freigegeben": "freigegeben", "in_arbeit": "in Arbeit", "arbeit": "in Arbeit",
         "abnahme": "Abnahme", "zurueck": "zurück", "abgenommen": "fertig", "bereitgestellt": "fertig", "fertig": "fertig",
         "uebernommen": "übernommen", "verworfen": "verworfen", "vorbereitet": "vorbereitet",
-        "zusammengefuehrt": "zusammengeführt", "vorab": "vorab",
+        "zusammengefuehrt": "zusammengeführt", "vorab": "vorab", "geparkt": "geparkt",
     }
     return tabelle.get(s, s or "–"), STATUS[status_art(s)]["farbe"]
 

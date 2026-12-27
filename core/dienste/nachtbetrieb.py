@@ -442,7 +442,7 @@ def _freigaben_von_platte() -> list[dict]:
         aus = []
         for p in projekte.liste():
             for a in auftraege.liste(p["id"], "freigegeben"):
-                if a.get("weg") == "ki":
+                if a.get("weg") == "ki" and not a.get("geparkt"):          # PK1: Geparktes knetet niemand
                     aus.append({"projekt": p["id"], "auftrag": a.get("id"), "titel": a.get("titel")})
         return aus
     except Exception:  # noqa: BLE001

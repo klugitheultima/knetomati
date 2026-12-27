@@ -37,7 +37,7 @@ def abholbare_freigaben(kontext) -> list[tuple[str, str]]:
     aus = []
     for p in kern.wert("projekte.liste", standard=[]) or []:
         for a in kern.wert("auftraege.liste", p["id"], "freigegeben", standard=[]) or []:
-            if a.get("weg") != "ki" or a.get("status") != "freigegeben":
+            if a.get("weg") != "ki" or a.get("status") != "freigegeben" or a.get("geparkt"):   # PK1: geparkt
                 continue
             try:
                 if schnellstart._bild_fuer_auftrag(p["id"], a) is None:

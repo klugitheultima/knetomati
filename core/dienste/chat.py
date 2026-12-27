@@ -818,6 +818,16 @@ def status_nachricht(projekt: str, a: dict, eintrag: dict, index: int, *, quelle
     notiz = str(eintrag.get("notiz") or "").strip()
     bezug = _auftrag_bezug(a)
     titel = a.get("titel") or a.get("id")
+    if eintrag.get("parken") in ("geparkt", "ausgeparkt"):
+        # PK1: Timo hat den Auftrag geparkt bzw. wieder aufgenommen – Statuszeile, keine Arbeit für die KI
+        if eintrag["parken"] == "geparkt":
+            grund = notiz[len("Geparkt"):].lstrip(" –") if notiz.startswith("Geparkt") else notiz
+            text = f"🅿️ Geparkt – {titel}" + (f"\n{grund}" if grund else "") + \
+                "\nNicht bearbeiten, bis Timo es zurückholt."
+        else:
+            text = f"▶ Wieder aufgenommen – {titel}"
+        return schreiben(projekt, "system", text, bezug=bezug, art="status", status=eintrag["parken"],
+                         braucht_antwort=False, schluessel=schl, zeit=eintrag.get("zeit") if uebernahme else None)
     if eintrag.get("hinweis"):
         # Notiz OHNE Statuswechsel (auftraege.hinweis_anhaengen, z. B. „… ist hier zusammengeführt“): „status“ ist dort
         # nur der damals aktuelle Status – kein neues „zurück“, kein Wunsch von Timo, keine offene Frage.

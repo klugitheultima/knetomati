@@ -277,6 +277,8 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
         a.pop("vorab_wuensche", None)
     a["status"] = status
     eintrag = {"zeit": d.jetzt(), "status": status, "notiz": notiz}
+    if status in ABGESCHLOSSEN and a.pop("geparkt", None) is not None:
+        eintrag["ausgeparkt"] = True                   # PK1: abgeschlossen = nicht mehr geparkt
     if arten is not None:
         eintrag["arten"] = arten_normal(arten)
         if eintrag["arten"]:
@@ -291,6 +293,83 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
         _zurueckgegebene_version_wieder_vorlegen(projekt_id, a, notiz)
     _chat("bei_status", projekt_id, a, eintrag)
     return a
+
+
+# ---- PK1: Parken – Timo legt einen Auftrag (und damit sein Modell) zur Seite ---------------------------------------
+# Feld „geparkt“ = {zeit, grund, vorher_status}. Der Status bleibt (z. B. „vorab“), geparkt ist ein Zusatz: Geparktes wartet
+# weder auf Timo noch auf die KI, kommt in keine Warteschlange, Runde oder Arbeitsliste, bis Timo es zurückholt. Parken und
+# Ausparken nur in der App (Timo) bzw. vom Planer per Python – nie über MCP. Abschließen (bereitgestellt, verworfen,
+# zusammengeführt) parkt von selbst aus.
+ABGESCHLOSSEN = ("bereitgestellt", "verworfen", "zusammengefuehrt")
+GEPARKT_HINWEIS = "geparkt – nicht bearbeiten (nur Timo holt es zurück)"
+
+
+def ist_geparkt(a: dict | None) -> bool:
+    return bool(a) and isinstance(a.get("geparkt"), dict)
+
+
+def parken(projekt_id: str, auftrag_id: str, grund: str = "") -> dict:
+    """Auftrag parken (nur offene Aufträge). Schon geparkt: nichts ändern. Verlaufseintrag + Chat „🅿️ Geparkt – …“."""
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    if ist_geparkt(a):
+        return a
+    if a.get("status") not in OFFEN:
+        raise ValueError(f"Nur offene Aufträge lassen sich parken (Status: {a.get('status')})")
+    grund = " ".join(str(grund or "").split())
+    a["geparkt"] = {"zeit": d.jetzt(), "grund": grund, "vorher_status": a.get("status")}
+    a.pop("bearbeitung", None)             # wer gerade daran baut, ist ab jetzt ausgetragen
+    a.setdefault("verlauf", []).append({"zeit": a["geparkt"]["zeit"], "status": a.get("status", ""),
+                                        "notiz": "Geparkt" + (f" – {grund}" if grund else ""), "hinweis": True,
+                                        "parken": "geparkt"})
+    _speichern(p, a)
+    _chat("bei_hinweis", projekt_id, a)
+    return a
+
+
+def ausparken(projekt_id: str, auftrag_id: str) -> dict:
+    """Geparkten Auftrag wieder aufnehmen (Status bleibt, wie er war). Nicht geparkt: nichts ändern."""
+    p = _finde(projekt_id, auftrag_id)
+    a = d.json_lesen(p / "auftrag.json")
+    if not ist_geparkt(a):
+        return a
+    a.pop("geparkt", None)
+    a.setdefault("verlauf", []).append({"zeit": d.jetzt(), "status": a.get("status", ""), "notiz": "Wieder aufgenommen",
+                                        "hinweis": True, "parken": "ausgeparkt"})
+    _speichern(p, a)
+    _chat("bei_hinweis", projekt_id, a)
+    return a
+
+
+def geparkte(projekt_id: str) -> list[dict]:
+    """Alle geparkten Aufträge des Projekts (Kopien)."""
+    return [json.loads(text) for _n, text, a in _alle(projekt_id) if isinstance(a.get("geparkt"), dict)]
+
+
+def geparkte_modelle(projekt_id: str) -> dict[tuple[str, str], dict]:
+    """{(bereich, modell): Auftrag} der geparkten Modelle: Modelle, deren führender Auftrag geparkt ist. Aufträge ohne
+    Bereich stehen unter („“, modell) – ``modell_geparkt`` prüft beides."""
+    out = {}
+    for a in geparkte(projekt_id):
+        if not a.get("modell"):
+            continue
+        f = fuehrender(projekt_id, a.get("bereich") or None, a["modell"])
+        if f is not None and f.get("id") == a.get("id"):
+            out[(a.get("bereich") or "", a["modell"])] = a
+    return out
+
+
+def modell_geparkt(projekt_id: str, bereich_id: str | None, modell_id: str, geparkt: dict | None = None) -> dict | None:
+    """Der geparkte (führende) Auftrag des Modells, sonst None. ``geparkt``: schon gelesenes ``geparkte_modelle``."""
+    if not projekt_id or not modell_id:
+        return None
+    try:
+        g = geparkte_modelle(projekt_id) if geparkt is None else geparkt
+    except OSError:
+        return None
+    if bereich_id is None:
+        return next((a for (_b, m), a in g.items() if m == modell_id), None)
+    return g.get((bereich_id or "", modell_id)) or g.get(("", modell_id))
 
 
 def _zurueckgegebene_version_wieder_vorlegen(projekt_id: str, a: dict, notiz: str) -> None:
@@ -792,6 +871,8 @@ def _fuer_ki(a: dict) -> bool:
     freigegebene KI-Aufträge knetet dagegen das Programm selbst, Hand/Fremd macht niemand. VL1: „vorab“ nur mit Wünschen
     (ohne Wünsche ruht die Arbeit, bis Timo welche schickt)."""
     weg = a.get("weg") or "ki"
+    if ist_geparkt(a):                     # PK1: Geparktes bearbeitet niemand
+        return False
     if a.get("status") == "vorab":
         return weg in ("ki", "skript") and vorab_mit_wuenschen(a)
     if weg == "skript":
@@ -828,6 +909,8 @@ def ki_warteschlange(projekt_ids=None, jetzt_=None, sperren: list[dict] | None =
                     "bereich": a.get("bereich"), "modell": a.get("modell"), "status": st, "weg": a.get("weg") or "ki",
                     "ordner": name}
             b = a.get("bearbeitung")
+            if ist_geparkt(a):             # PK1: geparkt – weder in Arbeit noch als Nächstes
+                continue
             if bearbeitung_gilt(b, t):
                 in_arbeit.append({**kopf, **fortschritt(b, t), "gemeldet_fehlt": False})
             elif st == "in_arbeit" and kopf["weg"] == "skript":

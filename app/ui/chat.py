@@ -1035,8 +1035,13 @@ class ChatPanel(QWidget):
                                  and c["pfad"] not in bilder]
         if not text and anhaenge:
             text = "📎 " + ", ".join(_chip_kurz(c) for c in anhaenge)
+        bezug = self._bezug(anhaenge)
+        if self.an != "planer" and bezug and bezug.get("modell"):         # PK1: Modell ist geparkt – trotzdem senden?
+            from app.ui.entscheidung import geparkt_rueckfrage
+            if not geparkt_rueckfrage(self.projekt, bezug.get("bereich"), bezug["modell"]):
+                return
         ok, w = kern.rufe("chat.schreiben", self.projekt, "timo", text, name="Timo", bilder=bilder,
-                          bezug=self._bezug(anhaenge), antwort_auf=self._antwort_ids() or None,
+                          bezug=bezug, antwort_auf=self._antwort_ids() or None,
                           anhaenge=anhaenge or None, **self._gespraech_felder())
         if not ok:
             self.kontext.meldung.emit(f"Nachricht nicht gesendet: {w}")
