@@ -269,8 +269,32 @@ def status_setzen(projekt_id: str, auftrag_id: str, status: str, notiz: str = ""
     if notiz:
         a["notiz"] = notiz
     _speichern(p, a)
+    if status == "abnahme":
+        _zurueckgegebene_version_wieder_vorlegen(projekt_id, a, notiz)
     _chat("bei_status", projekt_id, a, eintrag)
     return a
+
+
+def _zurueckgegebene_version_wieder_vorlegen(projekt_id: str, a: dict, notiz: str) -> None:
+    """Auftrag geht auf „abnahme“, aber die neueste Version des Modells steht noch auf „zurueck“: Die KI legt sie
+    unverändert erneut vor (z. B. nach einer Klärung mit der Spiel-Session). Dann muss auch die Version wieder auf
+    „abnahme“, sonst zählt „Wartet auf dich“ den Auftrag, „Entscheiden“ zeigt die Version aber nicht (27.12.)."""
+    try:
+        from core.dienste import projekte, versionen
+        b, m = a.get("bereich"), a.get("modell")
+        if not b or not m:
+            return
+        ordner = projekte.modell_pfad(projekt_id, b, m) / "versionen"
+        nummern = sorted(int(x.name[1:]) for x in ordner.glob("v*") if x.name[1:].isdigit() and (x / "manifest.json").is_file())
+        if not nummern:
+            return
+        vd = ordner / f"v{nummern[-1]}"
+        if versionen.manifest_lesen(vd).get("status") != "zurueck":
+            return
+        versionen.manifest_aendern(vd, status="abnahme", erneut_vorgelegt={"zeit": d.jetzt(), "notiz": notiz})
+        projekte.modell_speichern(projekt_id, b, m, {"status": "abnahme"})
+    except Exception:  # noqa: BLE001 – der Auftragsstatus selbst ist schon gespeichert
+        pass
 
 
 def _chat(fn: str, *args, **kw) -> None:

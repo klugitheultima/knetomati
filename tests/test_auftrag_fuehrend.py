@@ -249,3 +249,28 @@ def test_lieferung_laesst_laufende_nachbesserung_offen():
     pid, b, m, aid, n = _modell_in_arbeit(start_vor=30, version_vor=60)
     lieferung.bereitstellen(pid, b, m, n)
     assert auftraege.lade(pid, aid)["status"] == "in_arbeit"
+
+
+def test_unveraendert_erneut_vorgelegt_erscheint_wieder_in_entscheiden():
+    """27.12.: KI setzt den Auftrag nach einer Klärung wieder auf „abnahme“, ohne neue Version. Die zurückgegebene
+    Version muss dann wieder zur Abnahme stehen (sonst 13 „Wartet auf dich“, aber nur 8 in „Entscheiden“)."""
+    pid = projekte.anlegen("Demo", "dateien")["id"]
+    b = projekte.bereich_anlegen(pid, "fahrzeuge")
+    m = projekte.modell_anlegen(pid, b, "Kran")
+    a = auftraege.anlegen(pid, {"titel": "Kran", "bereich": b, "modell": m, "weg": "skript"})
+    n, vp = _version(pid, b, m, "zurueck", _vor(60), a["id"])
+    auftraege.status_setzen(pid, a["id"], "zurueck", "Frage klären")
+    auftraege.status_setzen(pid, a["id"], "abnahme", "unverändert, geklärt")
+    man = versionen.manifest_lesen(vp)
+    assert man["status"] == "abnahme" and man["erneut_vorgelegt"]["notiz"] == "unverändert, geklärt"
+    assert projekte.modell_lade(pid, b, m)["status"] == "abnahme"
+
+
+def test_abgenommene_version_wird_nicht_wieder_geoeffnet():
+    pid = projekte.anlegen("Demo", "dateien")["id"]
+    b = projekte.bereich_anlegen(pid, "fahrzeuge")
+    m = projekte.modell_anlegen(pid, b, "Kran")
+    a = auftraege.anlegen(pid, {"titel": "Kran", "bereich": b, "modell": m, "weg": "skript"})
+    n, vp = _version(pid, b, m, "abgenommen", _vor(60), a["id"])
+    auftraege.status_setzen(pid, a["id"], "abnahme", "x")
+    assert versionen.manifest_lesen(vp)["status"] == "abgenommen"
