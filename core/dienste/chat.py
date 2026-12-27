@@ -11,7 +11,8 @@ Speicherung (kein Qt, keine Datenbank):
   ``bis_nr``, ``zeit`` und ``ids`` {id: zeit} – getrennt von Timos Lesestand. Daraus zeigt die App unter Timos
   Nachrichten „gesendet“ → „von KI abgeholt“ → „beantwortet“.
 
-Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system|planer, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
+Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system|planer, name, text, bilder: [rel. Pfade], vorbilder: [rel. Pfade,
+Teilmenge von bilder: Vorbild-Bilder von Timo, BW1], bezug: {projekt, bereich,
 modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
 arten, pose, status, schluessel, runde, runde_ende, runde_modelle, plan_runde, plan_ok, plan_frist}`` (Rundenfelder: RU1,
 core/dienste/runden.py). ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
@@ -215,13 +216,15 @@ def _normal_bezug(projekt: str | None, bezug: dict | None) -> dict:
     return b
 
 
-def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilder=None, bezug: dict | None = None,
+def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilder=None, vorbilder=None, bezug: dict | None = None,
               art: str = "nachricht", antwort_auf=None, frage: bool = False, braucht_antwort: bool | None = None,
               arten=None, pose: dict | None = None, status: str | None = None, schluessel: str | None = None,
               zeit: str | None = None, gelesen: bool = False, extra: dict | None = None) -> dict | None:
     """Eine Nachricht anhängen. Rückgabe: die Nachricht – oder None, wenn ``schluessel`` schon vorkommt.
 
     ``bilder``: Pfade zu Bilddateien; sie werden verkleinert nach ``chat_bilder/`` kopiert (fehlende werden ausgelassen).
+    ``vorbilder`` (BW1): Vorbild-Bilder von Timo („so sieht das aus“) – wie ``bilder`` abgelegt (hinter ihnen) und
+    zusätzlich in ``vorbilder`` vermerkt, damit App und KI sie vom Bildschirmfoto unterscheiden.
     ``braucht_antwort`` (Standard: Nachrichten von Timo und vom Planer ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
     ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe).
     ``extra``: Rundenfelder (RU1, core/dienste/runden.py): runde, runde_ende, runde_modelle, plan_ok.
@@ -233,7 +236,7 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
     if art not in ARTEN:
         raise ValueError(f"Unbekannte Art: {art}")
     text = str(text or "").strip()
-    if not text and not bilder:
+    if not text and not bilder and not vorbilder:
         raise ValueError("Leere Nachricht")
     ordner = chat_dir(projekt)
     mid = _neue_id()
@@ -277,16 +280,22 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
             if ziel is not None:                   # Antwort auf „Runde abgeschlossen“: der Plan zur Runde
                 m["plan_runde"] = ziel.get("runde")
                 m["runde_modelle"] = ziel.get("runde_modelle") or []
-        rel = []
-        for i, q in enumerate(bilder or [], 1):
+        rel, vrel = [], []
+        quellen = [(q, False) for q in bilder or []] + [(q, True) for q in vorbilder or []]
+        for i, (q, vorbild) in enumerate(quellen, 1):
             q = Path(str(q)).expanduser()
             if q.is_file():
                 try:
-                    rel.append(_bild_ablegen(ordner, q, mid, i))
+                    r = _bild_ablegen(ordner, q, mid, i)
                 except OSError:
-                    pass
+                    continue
+                rel.append(r)
+                if vorbild:
+                    vrel.append(r)
         if rel:
             m["bilder"] = rel
+        if vrel:
+            m["vorbilder"] = vrel
         if not m["text"] and not rel:
             raise ValueError("Leere Nachricht (Bilder nicht gefunden)")
         m["nr"] = max((int(x.get("nr") or 0) for x in vorhanden), default=0) + 1
@@ -501,10 +510,27 @@ def _markierung_erledigt(projekt: str | None, m: dict) -> bool:
         return False
 
 
+VORBILD_ETIKETT = "Vorbild von Timo"
+VORBILD_HINWEIS = ("Vorbild von Timo: Gestaltungsvorgabe („so soll es aussehen“) – das Modell orientiert sich daran. "
+                   "Fremde Bilder nur als Referenz, nie als Textur übernehmen (Lizenz).")
+
+
+def ist_vorbild(m: dict, rel: str) -> bool:
+    """Ist das Bild ``rel`` der Nachricht ein Vorbild-Bild von Timo (BW1) – und nicht das Bildschirmfoto der Stelle?"""
+    return rel in (m.get("vorbilder") or [])
+
+
 def mit_pfaden(projekt: str | None, m: dict) -> dict:
-    """Nachricht mit absoluten Bildpfaden (für MCP)."""
+    """Nachricht mit absoluten Bildpfaden (für MCP). Vorbild-Bilder (BW1) stehen zusätzlich in ``vorbilder_pfade`` und
+    ``bilder_info`` (je Bild ``vorbild: true|false`` und Etikett) samt ``vorbild_hinweis``."""
     if m.get("bilder"):
         m = dict(m, bilder_pfade=[str(bild_pfad(projekt, b)) for b in m["bilder"]])
+        if m.get("vorbilder"):
+            info = [{"pfad": p, "vorbild": ist_vorbild(m, b),
+                     "etikett": VORBILD_ETIKETT if ist_vorbild(m, b) else "Bildschirmfoto/Anhang"}
+                    for b, p in zip(m["bilder"], m["bilder_pfade"])]
+            m = dict(m, bilder_info=info, vorbilder_pfade=[i["pfad"] for i in info if i["vorbild"]],
+                     vorbild_hinweis=VORBILD_HINWEIS)
     if projekt and "projekt" not in m:
         m = dict(m, projekt=projekt)
     return m

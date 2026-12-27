@@ -124,6 +124,10 @@ class PruefstandPanel(QWidget):
         nb.addWidget(mit_mikro(self.neu_text))
         self.neu_arten = AenderungsChips()
         nb.addWidget(self.neu_arten)
+        from app.ui.vorbild_anhang import VorbildAnhang     # BW1: Vorbild-Bild(er) zum Wunsch
+        self.neu_vorbild = VorbildAnhang()
+        self.neu_vorbild.beobachte(self.neu_text)
+        nb.addWidget(self.neu_vorbild)
         self.b_speichern = knopf("＋ Wunsch speichern", "primaer", klick=speichern)
         self.b_abbrechen = knopf("Abbrechen", klick=lambda: self.wunsch_abbrechen.emit(),
                                  tip=("Abbrechen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc)."))
@@ -252,6 +256,7 @@ class PruefstandPanel(QWidget):
             s.blockSignals(False)
         self.b_hier.setChecked(False)
         self.neu_box.hide()
+        self.neu_vorbild.leeren()
         self.zustand = self.grund()
         self.s_grundriss.blockSignals(True)
         self.s_grundriss.setChecked(False)
@@ -451,8 +456,9 @@ class PruefstandPanel(QWidget):
     def stand_zeigen(self, text: str):
         self.stand_text.setText("Ein Wunsch merkt sich jetzt: " + (text or "intakt, Grundstellung") + ".")
 
-    def wuensche_zeigen(self, marken: list[dict], aktiv_fn=None):
-        """Wünsche aus dem Prüfstand (mit Zustand bzw. Pose) – Klick stellt ihren Stand wieder her."""
+    def wuensche_zeigen(self, marken: list[dict], aktiv_fn=None, vd=None):
+        """Wünsche aus dem Prüfstand (mit Zustand bzw. Pose) – Klick stellt ihren Stand wieder her.
+        ``vd``: Versionsordner (für die Vorbild-Bilder, BW1)."""
         leeren(self.wunsch_liste)
         eigene = [m for m in marken if m.get("zustand") or (m.get("pose") or {}).get("quelle") == "pruefstand"
                   or (m.get("kamera") or {}).get("ego")]
@@ -477,6 +483,11 @@ class PruefstandPanel(QWidget):
                 zl = label("🧪 " + st, "dim", wort=True)
                 zl.setContentsMargins(32, 0, 0, 0)
                 f.layout().addWidget(zl)
+            if m.get("vorbilder"):                                 # BW1: Vorbild-Bilder (Klick vergrößert)
+                from app.ui.vorbild_anhang import vorbild_zeile
+                vz = vorbild_zeile(vd, m["vorbilder"], 48, 32)
+                if vz is not None:
+                    f.layout().addWidget(vz)
             f.setCursor(Qt.PointingHandCursor)
             karte(f, f"Wunsch {m.get('nr', '')}", "Klick stellt Zustand und Stellung dieses Wunsches wieder her"
                   + (" und springt zum Blickwinkel." if m.get("kamera") else "."))

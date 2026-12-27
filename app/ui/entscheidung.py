@@ -730,8 +730,9 @@ def wuensche_in_chat(k, weg: str, text: str = "", arten=None, wuensche: dict | N
             t = (m.get("text") or "").strip()
             if ist_allgemein(m):
                 t = "(allgemein, fürs ganze Modell) " + t
+            vorbilder = [vd / r for r in m.get("vorbilder") or [] if (vd / r).is_file()]     # BW1
             ok, _w = kern.rufe("chat.schreiben", k.projekt, "timo", t, name="Timo", bilder=[bild] if bild else [],
-                               bezug={**basis, "version": n, "markierung": m.get("nr")}, art="wunsch",
+                               vorbilder=vorbilder, bezug={**basis, "version": n, "markierung": m.get("nr")}, art="wunsch",
                                arten=normal(m.get("arten")) or normal(arten), pose=m.get("pose"), braucht_antwort=braucht)
             n_msg += 1 if ok else 0
         if frei:

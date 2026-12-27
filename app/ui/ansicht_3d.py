@@ -29,6 +29,7 @@ from app.ui.bausteine import Segment, h2, knopf, label, mit_mikro, rahmen, textf
 from app.ui.dialoge import _Dialog
 from app.ui.diktat_knopf import wache
 from app.ui.material_panel import MaterialAbschnitt
+from app.ui.vorbild_anhang import VorbildAnhang, vorbild_zeile
 from app.ui.hovercard import karte
 from app.ui.listenwahl import ListenWahl, schoen, viele as viele_eintraege
 from app.theme import FARBEN, GROESSE
@@ -339,6 +340,12 @@ class Ansicht3DSeite(QWidget):
         z2.addWidget(self.auftrag_titel, 0, Qt.AlignBottom)
         z2.addStretch(1)
         kl.addLayout(z2)
+        from app.ui import ki_fortschritt               # PG1: „Wird gerade von einer KI-Sitzung gebaut“ mit Schritt und Balken
+        self.ki_fortschritt = ki_fortschritt.KiFortschritt(rolle="text", balken_breite=260,
+                                                           praefix="Wird gerade von einer KI-Sitzung gebaut")
+        self.ki_fortschritt.setObjectName("modellkopf_ki")
+        kl.addWidget(self.ki_fortschritt)
+        ki_fortschritt.stand().neu.connect(self._ki_stand_neu)
         raster.addWidget(kopf)
         self._modellkopf = kopf
         # Warteschlange: „Wartet auf dich: 2 von 3“ mit Vorheriges/Nächstes und Namens-Chips (Reihenfolge wie in „Entscheiden“)
@@ -767,6 +774,9 @@ class Ansicht3DSeite(QWidget):
         nb.addWidget(mit_mikro(self.neu_text))
         self.neu_arten = AenderungsChips()                    # was an dieser Stelle anders werden soll
         nb.addWidget(self.neu_arten)
+        self.neu_vorbild = VorbildAnhang()                    # BW1: Vorbild-Bild(er) zum Wunsch
+        self.neu_vorbild.beobachte(self.neu_text)
+        nb.addWidget(self.neu_vorbild)
         self.b_marke = knopf("＋ Wunsch speichern", "primaer", klick=marke_speichern)
         self.b_wunsch_abbrechen = knopf("Abbrechen", klick=lambda: self.wunsch_abbrechen(),
                                         tip=("Abbrechen", "Ohne Wunsch schließen – die gesetzte Stelle wird verworfen (auch Esc)."))
@@ -800,6 +810,9 @@ class Ansicht3DSeite(QWidget):
         self.anmerkung_arten = AenderungsChips()
         self.anmerkung_arten.geaendert.connect(lambda _a: self._anm_timer.start())
         m2.addWidget(self.anmerkung_arten)
+        self.anm_vorbild = VorbildAnhang()                    # BW1: Vorbild-Bild(er) zum allgemeinen Wunsch
+        self.anm_vorbild.beobachte(self.anmerkung)
+        m2.addWidget(self.anm_vorbild)
         allg_hinzu = wache(self.anmerkung, self._allgemein_hinzufuegen, lambda: self.b_allg_hinzu)
         self.b_allg_hinzu = knopf("＋ Wunsch hinzufügen", "primaer", klick=allg_hinzu,
                                   tip=("Wunsch hinzufügen", "Legt den Text als allgemeinen Wunsch (ganzes Modell) in die Liste oben. "
@@ -994,7 +1007,7 @@ class Ansicht3DSeite(QWidget):
         vd = self.kontext.version_dir()
         self.pruefstand.aktivieren(vd / "modell.glb" if vd is not None else None)
         self.clip_ton.zustand_merken("pruefstand", self.pruefstand.zustand)   # AU5: Start im Grundzustand, ohne Ton
-        self.pruefstand.wuensche_zeigen(self._marken)
+        self.pruefstand.wuensche_zeigen(self._marken, vd=self.kontext.version_dir())
         self._ps_stand = None
         self._pruefstand_stand_pruefen()
         self._ps_timer.start()
@@ -1613,6 +1626,7 @@ class Ansicht3DSeite(QWidget):
         md = k.modell_dir()
         self._neu_punkt = None
         self.neu_box.hide()
+        self.neu_vorbild.leeren()                          # BW1: angefangene Vorbilder gehören zur alten Eingabe
         self.meldung.hide()
         if self._eingabe_pfad is not None and (md is None or not self._eingabe_pfad.is_file()):
             self._eingabe_pfad = None
@@ -1727,6 +1741,21 @@ class Ansicht3DSeite(QWidget):
         self.auftrag_titel.setText(f"„{at}“" if zeigen else "")
         self.auftrag_titel.setToolTip(f"Auftrag: {at}" if zeigen else "")
         self.auftrag_titel.setVisible(zeigen)
+        self._ki_auftrag = (a or {}).get("id")
+        self._ki_kopf_neu()
+
+    def _ki_stand_neu(self, _daten=None):
+        if self.isVisible():
+            self._ki_kopf_neu()
+
+    def _ki_kopf_neu(self):
+        """PG1: Baut gerade eine KI-Sitzung an diesem Modell? Dann im Kopf wer, Schritt „3/6“, Balken und seit wann."""
+        from app.ui import ki_fortschritt
+        k = self.kontext
+        st = ki_fortschritt.stand()
+        aid = getattr(self, "_ki_auftrag", None)
+        e = (st.zum_auftrag(k.projekt, aid) if aid else None) or st.zum_modell(k.projekt, k.bereich, k.modell)
+        self.ki_fortschritt.setze(e if k.modell else None)
 
     def _material_zeigen(self, auftrag, leer=False):
         k = self.kontext
@@ -2078,6 +2107,8 @@ class Ansicht3DSeite(QWidget):
 
     # ---------- Wünsche ----------
     def _anm_laden(self, vd):
+        if vd != getattr(self, "_anm_vd", None) and getattr(self, "anm_vorbild", None) is not None:
+            self.anm_vorbild.leeren()                      # BW1: andere Version – Vorbilder des Feldes verwerfen
         self._anm_vd = vd
         self.anmerkung.blockSignals(True)
         man = kern.wert("versionen.manifest_lesen", vd, standard={}) if vd is not None else {}
@@ -2144,6 +2175,8 @@ class Ansicht3DSeite(QWidget):
             feld.clear()
             chips.leeren()
             box.hide()
+        for anh in self._vorbild_anhaenge():
+            anh.leeren()
         self._neu_punkt = None
         self._neu_allgemein = False
         self._ego_kamera = None
@@ -2152,11 +2185,21 @@ class Ansicht3DSeite(QWidget):
             self._meld("Wunsch-Eingabe geschlossen – die Stelle wurde verworfen.")
         return hatte
 
+    def _vorbild_anhaenge(self) -> list:
+        """BW1: Vorbild-Anhänge der Wunschboxen (Schublade, Prüfstand) – nicht der des allgemeinen Feldes."""
+        out = [self.neu_vorbild]
+        ps = getattr(self, "pruefstand", None)
+        if ps is not None and getattr(ps, "neu_vorbild", None) is not None:
+            out.append(ps.neu_vorbild)
+        return out
+
     def _wunsch_inhalt(self) -> bool:
-        """Steht in einer offenen Wunsch-Eingabe schon Text, oder läuft dort ein Diktat?"""
-        for feld, _chips, _box in self._offene_wunsch_eingaben():
+        """Steht in einer offenen Wunsch-Eingabe schon Text (oder ein Vorbild-Bild), oder läuft dort ein Diktat?"""
+        for feld, _chips, box in self._offene_wunsch_eingaben():
             k = getattr(feld, "_diktat_knopf", None)
             if feld.text().strip() or (k is not None and k.aktiv()):
+                return True
+            if any(a.bilder() for a in self._vorbild_anhaenge() if box.isAncestorOf(a)):
                 return True
         return False
 
@@ -2224,12 +2267,15 @@ class Ansicht3DSeite(QWidget):
         arten = self.anmerkung_arten.arten()
         self._anm_timer.stop()
         alt_neu_punkt, alt_allg = self._neu_punkt, self._neu_allgemein
-        neu_text, neu_arten = self.neu_text.text(), self.neu_arten.arten()
-        self._wunsch_ablegen(vd, text, None, None, arten, self.markier_pose(), None, None)
+        neu_text, neu_arten, neu_vb = self.neu_text.text(), self.neu_arten.arten(), self.neu_vorbild.bilder()
+        self._wunsch_ablegen(vd, text, None, None, arten, self.markier_pose(), None, None,
+                             vorbilder=self.anm_vorbild.bilder())
+        self.anm_vorbild.leeren()
         if alt_neu_punkt is not None or alt_allg:        # eine angefangene Markierung nicht mit wegräumen
             self._neu_punkt, self._neu_allgemein = alt_neu_punkt, alt_allg
             self.neu_text.setText(neu_text)
             self.neu_arten.setze(neu_arten)
+            self.neu_vorbild.setze(neu_vb)
             self.neu_box.show()
         self.anmerkung.blockSignals(True)
         self.anmerkung.clear()
@@ -2303,9 +2349,11 @@ class Ansicht3DSeite(QWidget):
         if kamera is None and self._ego_kamera and self._ego_kamera.get("ego"):
             kamera = self._ego_kamera
         arten = chips.arten()
+        anhang = self.pruefstand.neu_vorbild if ps else self.neu_vorbild
+        vorbilder = anhang.bilder()                      # BW1: Vorbild-Bilder (Kopie zur Version beim Ablegen)
         if not ps:
             pose = getattr(self, "_neu_pose", None) if self._neu_punkt is not None else self.markier_pose()
-            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, None, None)
+            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, None, None, vorbilder=vorbilder)
             return
         # Prüfstand: Schadenszustand, Gelenkstellung bzw. Clip und Zeit, dazu ein Bildausschnitt der 3D-Ansicht
         zustand, pose = self.pruefstand_stand()
@@ -2314,6 +2362,7 @@ class Ansicht3DSeite(QWidget):
         ziel.parent.mkdir(parents=True, exist_ok=True)
         feld.clear()
         chips.leeren()
+        anhang.leeren()
         box.hide()
         fertig_schon = []
 
@@ -2322,23 +2371,24 @@ class Ansicht3DSeite(QWidget):
                 return
             fertig_schon.append(1)
             bild = f"markierungen/{name}" if pfad and Path(pfad).is_file() else None
-            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, zustand, bild)
+            self._wunsch_ablegen(vd, text, punkt, kamera, arten, pose, zustand, bild, vorbilder=vorbilder)
         self._marken_senden()                              # den „(neu)“-Marker nicht mit aufs Bild nehmen
         if not self.ansicht.bild_speichern(ziel, ablegen):
             ablegen(None)
         else:
             QTimer.singleShot(4000, lambda: ablegen(ziel if ziel.is_file() else None))   # falls die Antwort ausbleibt
 
-    def _wunsch_ablegen(self, vd, text, punkt, kamera, arten, pose, zustand, bild):
+    def _wunsch_ablegen(self, vd, text, punkt, kamera, arten, pose, zustand, bild, vorbilder=None):
         k = self.kontext
         ok, w = kern.rufe("versionen.markierung_hinzu", vd, text, punkt, kamera, arten=arten, pose=pose,
-                          zustand=zustand, bild=bild)
+                          zustand=zustand, bild=bild, **({"vorbilder": list(vorbilder)} if vorbilder else {}))
         if not ok:
             k.meldung.emit("Markierung nicht gespeichert: " + str(w))
             return
         self._wunschbild_aufnehmen(vd, w)
         self.neu_text.clear()
         self.neu_arten.leeren()
+        self.neu_vorbild.leeren()
         self._neu_punkt = None
         self._neu_allgemein = False
         self.neu_box.hide()
@@ -2400,6 +2450,9 @@ class Ansicht3DSeite(QWidget):
                 zp = label(f"◐ in: {m['pose'].get('name', '?')}", "dim", wort=True)       # CL1: „in: Gehen @ 0,8 s“
                 zp.setContentsMargins(34, 0, 0, 0)
                 f.layout().addWidget(zp)
+            vz = vorbild_zeile(self.kontext.version_dir(), m.get("vorbilder")) if m.get("vorbilder") else None
+            if vz is not None:                                     # BW1: Vorbild-Bilder (Klick vergrößert)
+                f.layout().addWidget(vz)
             if m.get("arten"):                                     # was sich ändern soll, als Symbole mit Namen
                 sy = label("Betrifft: " + " · ".join(f"{ART_SYMBOL.get(a, '')} {art_kurztext([a])}" for a in m["arten"]), "dim", wort=True)
                 sy.setContentsMargins(34, 0, 0, 0)
@@ -2424,7 +2477,7 @@ class Ansicht3DSeite(QWidget):
             f.mousePressEvent = lambda e, mm=m: self._springe(mm)
             self.wuensche.addWidget(f)
         if getattr(self, "pruefstand", None) is not None:
-            self.pruefstand.wuensche_zeigen(self._marken)
+            self.pruefstand.wuensche_zeigen(self._marken, vd=self.kontext.version_dir())
         self._marken_senden()
         self._kacheln_aktualisieren()
 

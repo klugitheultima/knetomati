@@ -29,6 +29,7 @@ from app.ui.deko import (CYAN, Flaeche, LogoWidget, MAGENTA, MeshHintergrund, OR
 from app.ui import hovercard
 from app.ui.dialoge import FeedbackDialog, ImportDialog
 from app.ui.jobanzeige import AKTIV, job_titel
+from app.ui.ki_fortschritt import KiLeiste
 from app.ui.projektbaum import Projektbaum
 from app.ui.toast import ToastStapel, art_aus_text
 from app.ui.ueberlagerung import AblageEbene, Befehlspalette, Konfetti, KuerzelUebersicht, Tour
@@ -555,6 +556,9 @@ class Hauptfenster(QMainWindow):
         f.addWidget(self.f_rest)
         self.f_danach = label("", "dim")
         f.addWidget(self.f_danach)
+        self.f_ki = KiLeiste()                             # PG1: woran die KI-Sitzungen gerade arbeiten (Klick: Liste)
+        self.f_ki.oeffnen.connect(self.ki_eintrag_oeffnen)
+        f.addWidget(self.f_ki, 3)
         f.addStretch(1)
         self.f_meldung = label("", "warn")                 # alte Statuszeile: Meldungen kommen jetzt als Toast
         self.f_meldung.hide()
@@ -955,6 +959,26 @@ class Hauptfenster(QMainWindow):
         n = (vs[0].get("versionen") or [None])[-1] if vs else None
         self.kontext.waehle(bereich, modell, n)
         self.zeige("ansicht")
+
+    def ki_eintrag_oeffnen(self, e: dict):
+        """PG1: Eintrag aus der KI-Liste der Fußzeile: Projekt wählen, dann wie Doppelklick auf der Auftragstafel – das
+        Ergebnis in 3D, sonst den Auftrag in der Werkstatt; ohne Modell den Auftrag auf der Tafel."""
+        if not e or not e.get("projekt"):
+            return
+        k = self.kontext
+        if k.projekt != e["projekt"]:
+            k.setze_projekt(e["projekt"])
+        a = kern.wert("auftraege.lade", e["projekt"], e.get("id"), standard=None)
+        tafel = self.seiten["auftraege"]
+        if a is None:
+            self.zeige("auftraege")
+            return
+        tafel.gewaehlt = a["id"]
+        if a.get("bereich") and a.get("modell"):
+            tafel._oeffnen(a)
+        else:
+            self.zeige("auftraege")
+            tafel.neu()
 
     def auftrag_in_werkstatt(self, bereich: str, modell: str, auftrag_id: str = "") -> bool:
         """Auftrag in der Werkstatt öffnen: Modell wählen (fehlt es noch, wird es leer angelegt), Auftrag und Anhänge daneben zeigen."""

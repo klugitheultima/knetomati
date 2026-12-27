@@ -584,15 +584,56 @@ def abnahmen_zusammenfuehren(projekt_id: str, bereich_id: str | None, modell_id:
 
 # ---- Wer arbeitet gerade daran? (KI-Sitzungen, die per Skript bauen) ---------------------------------------
 
-def bearbeitung_setzen(projekt_id: str, auftrag_id: str, wer: str, bis=None) -> dict:
-    """Optionales Feld „bearbeitung“ = {wer, seit, bis}: eine KI-Sitzung meldet „ich baue gerade an diesem Auftrag“.
+# PG1: Fortschritt der KI-Arbeit. Ohne neue Meldung so lange gilt die Meldung als still („keine Meldung seit 20 min“).
+STILL_MIN = 20
+VERLAUF_MAX = 12          # so viele Schritte merkt sich „bearbeitung.schritte“
+
+
+def _ganz(v, name: str, minimum: int = 0):
+    if v is None or v == "":
+        return None
+    try:
+        n = int(float(v))
+    except (TypeError, ValueError):
+        raise ValueError(f"„{name}“ ist keine Zahl: {v}") from None
+    if n < minimum:
+        raise ValueError(f"„{name}“ muss mindestens {minimum} sein")
+    return n
+
+
+def bearbeitung_gilt(b: dict | None, jetzt_=None) -> bool:
+    """Gilt die Meldung „bearbeitung“ noch? Wie eine Wach-Sperre – die 12 h ohne „bis“ zählen ab der letzten Meldung."""
+    from core.dienste import nachtbetrieb as nb
+    if not isinstance(b, dict) or not b.get("wer"):
+        return False
+    return nb.sperre_pruefen({**b, "seit": b.get("gemeldet") or b.get("seit")}, jetzt_)[0]
+
+
+def bearbeitung_setzen(projekt_id: str, auftrag_id: str, wer: str, bis=None, schritt=None, nr=None, von=None,
+                       prozent=None) -> dict:
+    """Optionales Feld „bearbeitung“ = {wer, seit, bis, gemeldet, schritt, nr, von, prozent, schritte}: eine KI-Sitzung meldet
+    „ich baue gerade an diesem Auftrag“ – und mit ``schritt``/``nr``/``von``/``prozent`` wie weit sie ist.
 
     ``bis``: ISO-Zeit, Minuten (Zahl) oder None (dann gilt es höchstens 12 h ab „seit“, wie bei Wach-Sperren).
+    Meldet dieselbe Sitzung erneut (Fortschritt), bleibt „seit“ – der Chat bekommt dann keine zweite Nachricht. Nicht
+    gemeldete Fortschrittsfelder bleiben vom letzten Aufruf stehen, solange der Schritt nicht wechselt.
     Ändert den Status nicht – das bleibt Timos bzw. des Programms Sache."""
     from datetime import timedelta
     from core.dienste import nachtbetrieb as nb
     if not str(wer or "").strip():
         raise ValueError("„wer“ fehlt")
+    wer = str(wer).strip()
+    nr, von = _ganz(nr, "nr", 1), _ganz(von, "von", 1)
+    if prozent not in (None, ""):
+        try:
+            prozent = max(0.0, min(100.0, float(prozent)))
+        except (TypeError, ValueError):
+            raise ValueError(f"„prozent“ ist keine Zahl: {prozent}") from None
+    else:
+        prozent = None
+    if nr is not None and von is not None and nr > von:
+        von = nr
+    schritt = " ".join(str(schritt).split()) if schritt not in (None, "") else None
     t = nb.jetzt()
     if isinstance(bis, (int, float)) and not isinstance(bis, bool):
         bis_t = t + timedelta(minutes=float(bis))
@@ -602,9 +643,29 @@ def bearbeitung_setzen(projekt_id: str, auftrag_id: str, wer: str, bis=None) -> 
             raise ValueError(f"„bis“ ist keine ISO-Zeit: {bis}")
     else:
         bis_t = None
-    a = aendern(projekt_id, auftrag_id,
-                bearbeitung={"wer": str(wer).strip(), "seit": nb._iso(t), "bis": nb._iso(bis_t) if bis_t else None})
-    _chat("bei_bearbeitung", projekt_id, a)
+    alt = lade(projekt_id, auftrag_id).get("bearbeitung")
+    weiter = isinstance(alt, dict) and alt.get("wer") == wer and bearbeitung_gilt(alt, t)
+    b = {"wer": wer, "seit": alt.get("seit") if weiter and alt.get("seit") else nb._iso(t),
+         "bis": nb._iso(bis_t) if bis_t else (alt.get("bis") if weiter and not bis else None),
+         "gemeldet": nb._iso(t)}
+    vorher = alt if weiter else {}
+    neuer_schritt = schritt is not None and (schritt != vorher.get("schritt") or (nr is not None and nr != vorher.get("nr")))
+    for k_, v in (("schritt", schritt), ("nr", nr), ("von", von), ("prozent", prozent)):
+        if v is not None:
+            b[k_] = v
+        elif vorher.get(k_) is not None and not (neuer_schritt and k_ in ("prozent",)):
+            b[k_] = vorher[k_]                    # „von“ und „nr“ gelten weiter; Prozent nur im selben Schritt
+    verlauf = list(vorher.get("schritte") or [])
+    if schritt is not None or nr is not None or prozent is not None:
+        eintrag = {"zeit": nb._iso(t), **{k_: b[k_] for k_ in ("schritt", "nr", "von", "prozent") if b.get(k_) is not None}}
+        if verlauf and all(verlauf[-1].get(k_) == eintrag.get(k_) for k_ in ("schritt", "nr")):
+            verlauf[-1] = eintrag                 # derselbe Schritt: nur den Stand nachziehen
+        else:
+            verlauf.append(eintrag)
+    if verlauf:
+        b["schritte"] = verlauf[-VERLAUF_MAX:]
+    a = aendern(projekt_id, auftrag_id, bearbeitung=b)
+    _chat("bei_bearbeitung", projekt_id, a)        # Schlüssel „seit“: Fortschritt derselben Sitzung = keine neue Nachricht
     return a
 
 
@@ -639,10 +700,89 @@ def ki_bearbeitung(auftrag: dict | None, sperren: list[dict] | None = None) -> d
             sperren = []
     wer_sperren = [str(s.get("wer")) for s in sperren if s.get("wer")]
     b = auftrag.get("bearbeitung")
-    if isinstance(b, dict) and b.get("wer") and nb.sperre_pruefen(b)[0]:
+    if bearbeitung_gilt(b):
         return {"stufe": "auftrag", "wer": [str(b["wer"])], "seit": b.get("seit")}
     if auftrag.get("status") == "in_arbeit" and auftrag.get("weg") == "skript":
         return {"stufe": "auftrag", "wer": wer_sperren, "seit": None}
     if wer_sperren:
         return {"stufe": "allgemein", "wer": wer_sperren, "seit": None}
     return leer
+
+
+# ---- PG1: Fortschritt und Warteschlange der KI (für die Fußzeile, die Auftragstafel und die Auftrags-Köpfe) -----------
+
+def fortschritt(b: dict | None, jetzt_=None) -> dict:
+    """Aufbereiteter Fortschritt aus dem Feld „bearbeitung“ (ohne Qt, ohne Gültigkeitsprüfung).
+
+    Rückgabe {wer, seit, gemeldet, schritt, nr, von, prozent, anteil (0..1 oder None = unbestimmt), still_min (Minuten
+    ohne Meldung, wenn ≥ STILL_MIN, sonst None), schritte}."""
+    from core.dienste import nachtbetrieb as nb
+    b = b if isinstance(b, dict) else {}
+    t = jetzt_ or nb.jetzt()
+    nr, von, prozent = b.get("nr"), b.get("von"), b.get("prozent")
+    anteil = None
+    if isinstance(prozent, (int, float)) and not isinstance(prozent, bool):
+        anteil = max(0.0, min(1.0, float(prozent) / 100))
+    elif isinstance(nr, int) and isinstance(von, int) and von > 0:
+        anteil = max(0.0, min(1.0, (nr - 0.5) / von))      # „Schritt 3 von 6“: mitten im dritten Schritt
+    gem = nb._zeit(b.get("gemeldet") or b.get("seit"))
+    still = None
+    if gem is not None:
+        m = int((t - gem).total_seconds() // 60)
+        still = m if m >= STILL_MIN else None
+    return {"wer": b.get("wer") or "", "seit": b.get("seit"), "gemeldet": b.get("gemeldet") or b.get("seit"),
+            "schritt": b.get("schritt") or "", "nr": nr, "von": von, "prozent": prozent, "anteil": anteil,
+            "still_min": still, "schritte": list(b.get("schritte") or [])}
+
+
+# Reihenfolge der Warteschlange wie Regel 4 der Modellbau-Session: zurück mit Wünschen, freigegeben, Eingang
+KI_REIHENFOLGE = ("zurueck", "freigegeben", "eingang")
+
+
+def _fuer_ki(a: dict) -> bool:
+    """Wartet der Auftrag auf die KI-Sitzung? Weg „Skript“ immer; „Bei der KI“ (zurück) auch beim Weg „KI“ –
+    freigegebene KI-Aufträge knetet dagegen das Programm selbst, Hand/Fremd macht niemand."""
+    weg = a.get("weg") or "ki"
+    if weg == "skript":
+        return True
+    return weg == "ki" and a.get("status") == "zurueck"
+
+
+def ki_warteschlange(projekt_ids=None, jetzt_=None, sperren: list[dict] | None = None) -> dict:
+    """Woran arbeitet die KI, was kommt als Nächstes? Über alle Projekte (oder ``projekt_ids``), nur lesen.
+
+    Rückgabe {"in_arbeit": [...], "als_naechstes": [...]} – je Eintrag projekt, id, titel, bereich, modell, status, weg
+    und (in Arbeit) die Felder aus ``fortschritt``. In Arbeit = gültiges Feld „bearbeitung“ oder Status „in_arbeit“ beim
+    Weg „Skript“ (dann ohne Fortschritt, „wer“ aus den Wach-Sperren)."""
+    from core.dienste import nachtbetrieb as nb
+    t = jetzt_ or nb.jetzt()
+    if projekt_ids is None:
+        try:
+            projekt_ids = [p["id"] for p in projekte.liste()]
+        except OSError:
+            projekt_ids = []
+    if sperren is None:
+        try:
+            sperren = nb.gueltige_sperren()
+        except OSError:
+            sperren = []
+    wer_sperren = ", ".join(str(s.get("wer")) for s in sperren if s.get("wer"))
+    in_arbeit, wartend = [], []
+    for pid in projekt_ids:
+        for name, _text, a in _alle(pid):
+            st = a.get("status")
+            if st in _FERTIG:
+                continue
+            kopf = {"projekt": pid, "id": name.split("_", 1)[-1], "titel": a.get("titel") or a.get("id") or "",
+                    "bereich": a.get("bereich"), "modell": a.get("modell"), "status": st, "weg": a.get("weg") or "ki",
+                    "ordner": name}
+            b = a.get("bearbeitung")
+            if bearbeitung_gilt(b, t):
+                in_arbeit.append({**kopf, **fortschritt(b, t), "gemeldet_fehlt": False})
+            elif st == "in_arbeit" and kopf["weg"] == "skript":
+                in_arbeit.append({**kopf, **fortschritt({"wer": wer_sperren}, t), "gemeldet_fehlt": True})
+            elif st in KI_REIHENFOLGE and _fuer_ki(a):
+                wartend.append(kopf)
+    in_arbeit.sort(key=lambda e: (str(e.get("seit") or ""), e["projekt"], e["ordner"]))
+    wartend.sort(key=lambda e: (KI_REIHENFOLGE.index(e["status"]), e["projekt"], e["ordner"]))
+    return {"in_arbeit": in_arbeit, "als_naechstes": wartend}

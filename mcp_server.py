@@ -25,7 +25,7 @@ modell_info zeigt Manifest und GLB-Daten (Dreiecke, Maße in Metern), lieferunge
 Feedback: feedback_liste → feedback_holen → feedback_status(id, in_bearbeitung) → umsetzen → feedback_status(id, erledigt, antwort).
 360°-Fotos: rundum_ansehen(pfad) → Ansicht wählen (rundum_ansicht_ausschneiden) → rundum_als_quelle(projekt, bereich, modell, pfad, ansicht).
 Baust du einen Auftrag selbst (Weg „skript“), melde es mit auftrag_bearbeitung(projekt, auftrag_id, wer) – Timo sieht es
-in der Werkstatt; fertig=true trägt dich wieder aus.
+in der Werkstatt; bei jedem größeren Schritt erneut mit schritt, nr, von (Fortschrittsbalken); fertig=true trägt dich aus.
 Nachtbetrieb: Arbeitest du länger (auch nachts), setze wach_halten(wer, bis) – sonst schaltet sich der Rechner aus, sobald
 die Warteschlange leer ist. Danach wach_freigeben(wer). nachtbetrieb_status zeigt, worauf gewartet wird.
 Werkstatt-Chat (Modellbau-KI): ki_anmelden(name, art) → chat_offen (Wünsche von Timo mit Bild der Stelle, offene
@@ -208,11 +208,17 @@ TOOLS = [
               "bilder": {"type": "integer", "description": "Clip: Zahl der Bilder (Standard 24)"},
               "luft": {"type": "number", "description": "geforderter Mindestabstand in m (Standard 0)"}},
              ["projekt", "bereich", "modell"]), True),
-    ("auftrag_bearbeitung", "Melden, dass diese KI-Sitzung gerade an einem Auftrag baut (Feld „bearbeitung“ = wer, seit, bis). "
-     "Timo sieht dann in der Werkstatt „Wird gerade von einer KI-Sitzung gebaut“. Ändert den Status nicht. "
-     "Mit fertig=true wieder austragen.",
+    ("auftrag_bearbeitung", "Melden, dass diese KI-Sitzung gerade an einem Auftrag baut, und wie weit sie ist (Feld „bearbeitung“ "
+     "= wer, seit, bis, schritt, nr, von, prozent). Timo sieht es mit Fortschrittsbalken in der Fußzeile, auf der Auftragstafel "
+     "und im Auftrags-Kopf („Wird gerade von einer KI-Sitzung gebaut“). Beim Start und bei jedem größeren Schritt erneut aufrufen "
+     "(z. B. schritt=„Dach bauen“, nr=3, von=6) – ohne Meldung über 20 min zeigt die App „keine Meldung seit 20 min“. "
+     "Ändert den Status nicht. Mit fertig=true wieder austragen.",
      _schema({"projekt": _S, "auftrag_id": _S, "wer": {"type": "string", "description": "Kurzer Name der Sitzung, z. B. „FZ6“"},
-              "bis": {"type": ["string", "number", "null"], "description": "ISO-Zeit oder Minuten; null = höchstens 12 h"},
+              "bis": {"type": ["string", "number", "null"], "description": "ISO-Zeit oder Minuten; null = höchstens 12 h ab der letzten Meldung"},
+              "schritt": {"type": "string", "description": "Aktueller Schritt in Timos Sprache, z. B. „Dach bauen“, „Prüfbilder rendern“"},
+              "nr": {"type": "integer", "description": "Nummer des Schritts (ab 1), z. B. 3"},
+              "von": {"type": "integer", "description": "Zahl der Schritte insgesamt, z. B. 6"},
+              "prozent": {"type": "number", "description": "Fortschritt 0–100, wenn bekannt (sonst aus nr/von bzw. unbestimmter Balken)"},
               "fertig": {"type": "boolean"}}, ["projekt", "auftrag_id"]), False),
     ("wach_halten", "Wach-Sperre setzen: „ich arbeite noch“ – der Nachtbetrieb schaltet den Rechner nicht aus, solange sie gilt. "
      "Gilt bis „bis“ (ISO-Zeit oder Minuten ab jetzt), ohne „bis“ höchstens 12 h, und nur solange diese KI-Sitzung "
@@ -242,7 +248,8 @@ TOOLS = [
               "von": {"type": "string", "enum": ["ki", "spiel"], "description": "Standard ki"}}, ["text"]), False),
     ("chat_offen", "Was wartet: Timo-Nachrichten ohne Antwort (an_ki – z. B. Wünsche aus „Nachbessern“ mit Bild der Stelle, "
      "Kategorie und Pose; dazu Hinweise des Planers, von: planer, die ebenso per antwort_auf beantwortet werden) und eigene Rückfragen, die Timo noch nicht beantwortet hat (fragen_an_timo). Ohne projekt: alle "
-     "Chats. Beantwortet ist ein Wunsch durch chat_schreiben(antwort_auf=[id]) oder markierung_erledigt.",
+     "Chats. Beantwortet ist ein Wunsch durch chat_schreiben(antwort_auf=[id]) oder markierung_erledigt. Vorbild-Bilder von "
+     "Timo (vorbilder_pfade, bilder_info[].vorbild=true) sind Gestaltungsvorgaben: daran orientieren, nie als Textur übernehmen.",
      _schema({"projekt": _PROJEKT_CHAT, "bilder": {"type": "boolean", "description": "Bilder mitschicken (Standard ja, höchstens 6)"}}, []), True),
     ("chat_warten", "Blockiert, bis im Chat etwas Neues steht (nicht von der KI selbst) oder der Timeout um ist – ohne "
      "Dauerabfrage. Rückgabe: neu (Nachrichten mit projekt), stand ({projekt: nr} für den nächsten Aufruf als seit), timeout.",
@@ -569,7 +576,9 @@ def call_tool(name: str, args: dict) -> dict:
         if name == "auftrag_bearbeitung":
             if a.get("fertig"):
                 return _text(auftraege.bearbeitung_beenden(a["projekt"], a["auftrag_id"]))
-            return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis")))
+            return _text(auftraege.bearbeitung_setzen(a["projekt"], a["auftrag_id"], a.get("wer", ""), a.get("bis"),
+                                                      schritt=a.get("schritt"), nr=a.get("nr"), von=a.get("von"),
+                                                      prozent=a.get("prozent")))
         if name == "ki_anmelden" or name.startswith("chat_") or name == "runde_lesen":
             return _chat(name, a)
         if name in ("wach_halten", "wach_freigeben", "nachtbetrieb_status"):
@@ -622,7 +631,11 @@ def _bilder_anhaengen(teile: list, msgs: list[dict], hoechstens: int = 6) -> Non
                     daten = Path(p).read_bytes()
                 except OSError:
                     continue
-            teile.append({"type": "text", "text": f"Bild zu Nachricht {m.get('id')} ({Path(p).name}):"})
+            if p in (m.get("vorbilder_pfade") or []):     # BW1: Vorbild-Bild deutlich vom Bildschirmfoto unterscheiden
+                teile.append({"type": "text", "text": f"VORBILD von Timo zu Nachricht {m.get('id')} ({Path(p).name}) – "
+                                                      "Gestaltungsvorgabe, nur Referenz, nie als Textur übernehmen:"})
+            else:
+                teile.append({"type": "text", "text": f"Bild zu Nachricht {m.get('id')} ({Path(p).name}):"})
             teile.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(daten).decode()})
             n += 1
 
@@ -660,7 +673,8 @@ def _chat(name: str, a: dict) -> dict:
         r = runden.lesen(a["projekt"], a.get("runde"))
         teile = [{"type": "text", "text": json.dumps(r, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
-            msgs = [{"id": w["id"], "bilder_pfade": w.get("bilder_pfade")} for mo in r.get("modelle") or []
+            msgs = [{"id": w["id"], "bilder_pfade": w.get("bilder_pfade"), "vorbilder_pfade": w.get("vorbilder_pfade")}
+                    for mo in r.get("modelle") or []
                     for w in mo.get("wuensche") or [] if w.get("bilder_pfade")]
             _bilder_anhaengen(teile, list(reversed(msgs)), 8)
         return {"content": teile}

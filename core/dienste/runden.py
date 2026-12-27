@@ -451,6 +451,9 @@ def lesen(projekt: str, runde: int | None = None, chat_grenze: int = 8) -> dict:
              "bilder_pfade": m.get("bilder_pfade") or [], "braucht_antwort": bool(m.get("braucht_antwort"))}
         if m.get("pose"):
             w["pose"] = m["pose"]
+        if m.get("vorbilder_pfade"):                 # BW1: Vorbild-Bilder von Timo (Gestaltungsvorgabe, nie als Textur)
+            w["vorbilder_pfade"] = m["vorbilder_pfade"]
+            w["vorbild_hinweis"] = m.get("vorbild_hinweis") or chat.VORBILD_HINWEIS
         if b.get("markierung") and b.get("modell") and b.get("version"):
             try:
                 vd = projekte.version_pfad(projekt, b.get("bereich") or "", b["modell"], int(b["version"]))

@@ -24,6 +24,7 @@ from app.ui.bildleiste import ANSICHTEN, Bildleiste, pfade_aus
 from app.ui.dialoge import BildWarnDialog, ImportDialog, KiBauDialog, ModellWahlDialog, UebergabeDialog
 from app.ui.hovercard import karte
 from app.ui.jobanzeige import JobAnzeige
+from app.ui import ki_fortschritt
 from app.ui.panel_stil import Einklappbar
 
 BREITE_RECHTS = 316
@@ -375,7 +376,12 @@ class _Werkbank(QWidget):
         self.ki_text = label("", "text", wort=True)
         self.ki_text.setTextFormat(Qt.RichText)
         self.ki_hinweis.layout().addWidget(label("🤖", "symbol_mittel"))
-        self.ki_hinweis.layout().addWidget(self.ki_text, 1)
+        ki_spalte = QVBoxLayout()
+        ki_spalte.setSpacing(4)
+        ki_spalte.addWidget(self.ki_text)
+        self.ki_fortschritt = ki_fortschritt.KiFortschritt(rolle="text", balken_breite=260)   # PG1: Schritt 3/6, Balken
+        ki_spalte.addWidget(self.ki_fortschritt)
+        self.ki_hinweis.layout().addLayout(ki_spalte, 1)
         self.ki_hinweis.hide()
         mitte.addWidget(self.ki_hinweis)
         # Weg „Skript“: Hier wird nicht geknetet – eine KI-Sitzung baut. Ein Satz, was zu tun ist, und der Knopf dazu.
@@ -607,6 +613,7 @@ class _Werkbank(QWidget):
         self._ki_timer.setInterval(20000)
         self._ki_timer.timeout.connect(lambda: self.isVisible() and (self._ki_hinweis_neu(), self._leisten_neu()))
         self._ki_timer.start()
+        ki_fortschritt.stand().neu.connect(self._ki_stand_neu)      # PG1: Fortschritt der KI im Takt nachziehen
         self._speicher_timer = QTimer(self)
         self._speicher_timer.setSingleShot(True)
         self._speicher_timer.setInterval(400)
@@ -1346,9 +1353,28 @@ class _Werkbank(QWidget):
         st = info.get("stufe")
         return st == "auftrag" or (st == "allgemein" and a is not None and a.get("weg") == "skript")
 
+    def _ki_eintrag(self) -> dict | None:
+        """PG1: Fortschritt der KI-Sitzung zu diesem Auftrag bzw. Modell (aus dem gemeinsamen Stand)."""
+        k, a = self.kontext, self._auftrag
+        st = ki_fortschritt.stand()
+        return st.zum_auftrag(k.projekt, a.get("id")) if a else st.zum_modell(k.projekt, k.bereich, k.modell)
+
+    def _ki_stand_neu(self, _daten=None):
+        if not self.isVisible():
+            return
+        e = self._ki_eintrag()
+        if bool(e and not e.get("gemeldet_fehlt")) != (self.ki_fortschritt.eintrag is not None and
+                                                       not self.ki_fortschritt.eintrag.get("gemeldet_fehlt")):
+            self._ki_hinweis_neu()                  # KI hat angefangen bzw. aufgehört: Hinweis ganz neu
+        elif self.ki_hinweis.isVisible():
+            self.ki_fortschritt.setze(e)
+
     def _ki_hinweis_neu(self):
         """„Wird gerade gebaut – du musst nichts tun.“ – aus dem Feld „bearbeitung“, dem Status oder den Wach-Sperren."""
         info = self._ki_info()
+        e = self._ki_eintrag()
+        if e and not e.get("gemeldet_fehlt"):       # frische Meldung (der geladene Auftrag kann älter sein)
+            info = {"stufe": "auftrag", "wer": [e["wer"]] if e.get("wer") else [], "seit": e.get("seit")}
         text = ""
         if self._ki_baut(info):
             wer = ", ".join(info.get("wer") or [])
@@ -1361,6 +1387,7 @@ class _Werkbank(QWidget):
             text = ("<b>Wird gerade gebaut – du musst nichts tun.</b><br><span style='font-size:13px'>"
                     f"{genauer} Das fertige Modell erscheint unter „Entscheiden“. Schauen und Bilder vorbereiten geht trotzdem.</span>")
         self.ki_text.setText(text)
+        self.ki_fortschritt.setze(e if text else None)
         self.ki_hinweis.setVisible(bool(text))
         self._skript_leiste_neu(bool(text))
 

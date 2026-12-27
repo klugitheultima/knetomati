@@ -53,7 +53,7 @@ def markierungen_lesen(version_dir) -> list:
 
 
 def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None, pose: dict | None = None,
-                     zustand: str | None = None, bild: str | None = None) -> dict:
+                     zustand: str | None = None, bild: str | None = None, vorbilder=None) -> dict:
     """``punkt`` None = allgemeiner Wunsch ohne Stelle am Modell: gespeichert ohne ``punkt``, mit ``allgemein: true``
     (alte Einträge haben immer einen Punkt und kein ``allgemein`` – Leser prüfen ``m.get("punkt")``).
     ``kamera`` ist optional (Blickwinkel beim Wünschen). ``arten``: was sich ändern soll (Liste aus auftraege.AENDERUNGEN, z. B. ["oberflaeche"]); fehlt bei alten Markierungen.
@@ -61,7 +61,9 @@ def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None
     siehe core.dienste.zustaende.pose_von); fehlt in Ruhe und bei alten Markierungen. Aus dem Prüfstand: Gelenkstellungen
     ({"art": "gelenke", "gelenke": {…}}) bzw. Clip und Zeit ({"art": "clip", "clip": …, "zeit": …}), ``quelle: "pruefstand"``.
     ``zustand``: Schadenszustand (intakt, beschaedigt, eingedrueckt, umgeknickt, platt, zerbrochen); fehlt bei intakt.
-    ``bild``: Bildausschnitt der 3D-Ansicht, relativ zum Versionsordner (z. B. "markierungen/wunsch_….png")."""
+    ``bild``: Bildausschnitt der 3D-Ansicht, relativ zum Versionsordner (z. B. "markierungen/wunsch_….png").
+    ``vorbilder`` (BW1): Pfade zu Vorbild-Bildern von Timo („so sieht das aus“); sie werden als Kopie nach
+    ``wunschbilder/vorbild_m<nr>_<i>.png|jpg`` gelegt und relativ im Eintrag gemerkt (``vorbilder``)."""
     liste = markierungen_lesen(version_dir)
     eintrag = {"nr": max([m["nr"] for m in liste], default=0) + 1, "text": text}
     if punkt is not None:
@@ -84,11 +86,57 @@ def markierung_hinzu(version_dir, text: str, punkt=None, kamera=None, arten=None
         eintrag["zustand"] = str(zustand)
     if bild:
         eintrag["bild"] = str(bild)
+    vb = vorbilder_ablegen(version_dir, eintrag["nr"], vorbilder)
+    if vb:
+        eintrag["vorbilder"] = vb
     liste.append(eintrag)
     d.json_schreiben(Path(version_dir) / "markierungen.json", liste)
     from core.dienste import runden
     runden.bei_markierung(version_dir)         # RU1: Markieren hält eine laufende Bewertungsrunde offen
     return eintrag
+
+
+VORBILD_KANTE = 1600                      # Vorbild-Bilder: höchstens so viele Pixel an der langen Kante
+
+
+def vorbilder_ablegen(version_dir, nr, quellen) -> list[str]:
+    """BW1: Vorbild-Bilder als Kopie zur Version legen (``wunschbilder/vorbild_m<nr>_<i>.png|jpg``, JPEG bleibt JPEG,
+    alles andere wird PNG; große Bilder verkleinert). Fehlende oder unlesbare Dateien werden ausgelassen.
+    Rückgabe: Pfade relativ zum Versionsordner. ``wunschbilder/`` bleibt auch in abgelegten Versionen beschreibbar."""
+    vd = Path(version_dir)
+    out: list[str] = []
+    ziel_dir = vd / "wunschbilder"
+    for q in quellen or []:
+        q = Path(str(q)).expanduser()
+        if not q.is_file():
+            continue
+        jpg = q.suffix.lower() in (".jpg", ".jpeg")
+        i = len(out) + 1
+        while True:
+            name = f"vorbild_m{nr}_{i}{'.jpg' if jpg else '.png'}"
+            if not (ziel_dir / name).exists():
+                break
+            i += 1
+        ziel = ziel_dir / name
+        try:
+            ziel_dir.mkdir(parents=True, exist_ok=True)
+            from PIL import Image
+            with Image.open(q) as im:
+                im.load()
+                if max(im.size) > VORBILD_KANTE:
+                    im.thumbnail((VORBILD_KANTE, VORBILD_KANTE))
+                if jpg:
+                    im.convert("RGB").save(ziel, quality=90)
+                else:
+                    (im if im.mode in ("RGB", "RGBA", "L", "LA", "P") else im.convert("RGBA")).save(ziel)
+        except Exception:  # noqa: BLE001 – kein Bild (oder kein Pillow): auslassen
+            try:
+                ziel.unlink()
+            except OSError:
+                pass
+            continue
+        out.append(f"wunschbilder/{name}")
+    return out
 
 
 def markierung_erledigt(version_dir, nr: int, erledigt: bool = True, notiz: str = "") -> bool:

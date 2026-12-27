@@ -313,6 +313,23 @@ class _Bild(QLabel):
         e.accept()
 
 
+def _vorbild_kachel(pfad: Path, kante: int) -> QWidget:
+    """BW1: Vorbild-Bild in der Nachricht mit Etikett „Vorbild“ (Klick öffnet groß)."""
+    w = QWidget()
+    w.setObjectName("chat_vorbild")
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(2)
+    b = _Bild(pfad, kante)
+    b.setToolTip("Vorbild von Timo – Klick: Bild groß öffnen")
+    v.addWidget(b)
+    et = label("Vorbild", "klein")
+    et.setObjectName("chat_vorbild_etikett")
+    et.setStyleSheet(f"color: {FARBEN['cyan']};")
+    v.addWidget(et, 0, Qt.AlignLeft)
+    return w
+
+
 class NachrichtBlase(QFrame):
     """Eine Nachricht: Timo rechts (orange), KI/Spiel/Planer links (cyan/magenta/violett), System schmal in der Mitte.
 
@@ -423,9 +440,14 @@ class NachrichtBlase(QFrame):
                 bz = QHBoxLayout()
                 bz.setSpacing(6)
             kante = BILD_KANTE_KOMPAKT if kompakt else BILD_KANTE_SEITE
-            for rel in bilder[:4]:
+            vorbilder = m.get("vorbilder") or []
+            for rel in bilder[:6 if vorbilder else 4]:
                 p = kern.wert("chat.bild_pfad", projekt, rel, standard=None)
-                if p is not None:
+                if p is None:
+                    continue
+                if rel in vorbilder:                     # BW1: Vorbild von Timo – kleiner, mit Etikett „Vorbild“
+                    bz.addWidget(_vorbild_kachel(Path(p), max(72, kante // 2)))
+                else:
                     bz.addWidget(_Bild(Path(p), kante if not system else 110))
             bz.addStretch(1)
             v.addLayout(bz)

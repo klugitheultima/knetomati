@@ -13,7 +13,7 @@ Drei Stufen:
 2. **Dateisystem:** Nach dem Ablegen sind die Datendateien schreibgeschützt (``chmod a-w``): alle GLBs im Versionsordner,
    ``teile.json``, ``materialzuordnung.json`` und alles unter ``vorschau/``, ``beilagen/``, ``teile/``, ``texturen/``.
    Beschreibbar bleiben, was die App später legitim ändert: ``manifest.json`` (Status, Abnahme, Anmerkung),
-   ``markierungen.json`` (Wünsche), ``wunschbilder/``, ``markierungen/``, ``bericht.md`` und alles Unbekannte.
+   ``markierungen.json`` (Wünsche), ``wunschbilder/`` (auch Vorbild-Bilder ``vorbild_*``, BW1), ``markierungen/``, ``bericht.md`` und alles Unbekannte.
    ``_datei.schreiben``/``kopieren`` respektieren den Schutz (sie ersetzen sonst per ``os.replace`` auch
    schreibgeschützte Dateien).
 3. **Prüfung:** ``pruefen`` meldet leere Versionen mit Manifest, fehlende oder geänderte Dateien (Prüfsummen aus

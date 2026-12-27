@@ -13,6 +13,7 @@ from app.ui.bausteine import h2, h3, karte, knopf, label, textfeld, zeile
 from app.ui.deko import STILE, Flaeche, alpha, organisch
 from app.ui.dialoge import NeuerAuftragDialog, _Dialog
 from app.ui.jobanzeige import AKTIV
+from app.ui import ki_fortschritt
 from app.ui.panel_stil import BildFeld, Hinweiskarte
 from app.ui import anhaenge as anhang_ui
 from app.ui import faul
@@ -421,6 +422,10 @@ class _BearbeitenDialog(_Dialog):
         self.fuss("Speichern", self.accept)
 
 
+def _ohne_bearbeitung(liste: list[dict]) -> list[dict]:
+    return [{k: v for k, v in a.items() if k != "bearbeitung"} for a in liste]
+
+
 class AuftraegeAnsicht(QWidget):
     ergebnis_ansehen = Signal(str, str)     # bereich, modell
     gehe_abnahme = ergebnis_ansehen         # alter Name
@@ -524,6 +529,8 @@ class AuftraegeAnsicht(QWidget):
         self._wacht = QTimer(self)                       # Änderungen von außen (KI/MCP schreibt auftrag.json) sparsam nachladen
         self._wacht.setInterval(3000)
         self._wacht.timeout.connect(self._pruefe_aussen)
+        self._ki_stand = ki_fortschritt.stand()          # PG1: Fortschritt der KI-Sitzungen je Karte, ohne Neuaufbau
+        self._ki_stand.neu.connect(self._ki_neu)
         self.neu()
 
     def meldungs_zeile(self):
@@ -545,8 +552,34 @@ class AuftraegeAnsicht(QWidget):
             return None
 
     def _pruefe_aussen(self):
-        if self.isVisible() and self._fingerabdruck() != self._stand:
-            self.neu()
+        if not self.isVisible():
+            return
+        fa = self._fingerabdruck()
+        if fa == self._stand:
+            return
+        k = self.kontext
+        if self._stand is not None and k.projekt:
+            # PG1: Hat die KI nur ihren Fortschritt gemeldet (Feld „bearbeitung“), bleiben die Karten stehen –
+            # nur die Balken ziehen nach. Alles andere baut die Tafel neu.
+            neu_liste = kern.wert("auftraege.liste", k.projekt, standard=None)
+            if neu_liste is not None and _ohne_bearbeitung(neu_liste) == _ohne_bearbeitung(self._auftraege) and \
+                    all(getattr(self._karten.get(a["id"]), "_ki", None) is not None or not a.get("bearbeitung")
+                        for a in neu_liste):
+                self._stand, self._auftraege = fa, neu_liste
+                self._ki_stand.aktualisieren()
+                return
+        self.neu()
+
+    def _ki_neu(self, _daten=None):
+        """PG1: Balken, Schritt und „seit …“ der KI auf den Karten nachziehen (Takt des gemeinsamen Stands)."""
+        p = self.kontext.projekt
+        for aid, c in list(self._karten.items()):
+            w = getattr(c, "_ki", None)
+            if w is not None:
+                try:
+                    w.setze(self._ki_stand.zum_auftrag(p, aid))
+                except RuntimeError:              # Karte gerade gelöscht
+                    pass
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -581,6 +614,7 @@ class AuftraegeAnsicht(QWidget):
 
     def neu(self, *_):
         k = self.kontext
+        self._ki_stand.aktualisieren()                   # frische KI-Fortschritte für die Karten
         self.titel.setText(f"Aufträge – {k.projekt_name()}" if k.projekt else "Aufträge")
         self._stand = self._fingerabdruck()
         self._auftraege = kern.wert("auftraege.liste", k.projekt, standard=[]) if k.projekt else []
@@ -690,6 +724,12 @@ class AuftraegeAnsicht(QWidget):
                     v.addWidget(bar)
                     f._fortschritt = (fl, bar)
                     break
+        if st in ("eingang", "zurueck", "freigegeben", "in_arbeit"):
+            # PG1: Fortschritt der KI-Sitzung (MCP auftrag_bearbeitung) – Balken, Schritt „3/6“, wer, seit wann
+            ki = ki_fortschritt.KiFortschritt()
+            ki.setze(self._ki_stand.zum_auftrag(self.kontext.projekt, a["id"]))
+            v.addWidget(ki)
+            f._ki = ki
         for w in f.findChildren(QWidget):
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)      # Maus-Ereignisse gehören der Karte
         if a.get("weg") == "skript":
