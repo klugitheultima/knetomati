@@ -891,6 +891,9 @@ class AbnahmeAnsicht(QWidget):
         l = QVBoxLayout(inhalt)
         l.setContentsMargins(0, 0, 8, 6)
         l.setSpacing(10)
+        from app.ui.runden_leiste import RundenFertigKarte   # RS1: alles entschieden + Runde offen: großer Fertig-Knopf
+        self.fertig_karte = RundenFertigKarte(kontext)
+        l.addWidget(self.fertig_karte)
         self.leer = _LeerZustand(lambda: kontext.gehe_zu.emit("auftraege"), lambda: kontext.gehe_zu.emit("werkstatt"))
         l.addWidget(self.leer)
         self.warte_titel = h3("Wartet auf dich")
@@ -992,6 +995,7 @@ class AbnahmeAnsicht(QWidget):
         self.fortschritt.setVisible(bool(gesamt))
         self.b_alle.setVisible(bool(self._wartend))
         self.leer.setVisible(not self._wartend)
+        self.fertig_karte.setze_alles(not self._wartend)
         self.leer.setze(nummer, gesamt, offene_auftraege(k.projekt) if not self._wartend else None)
         for i, v in enumerate(self._wartend, 1):
             c = EntscheidKachel(v, kachel_daten(k, v), i, len(self._wartend))

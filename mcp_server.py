@@ -253,7 +253,9 @@ TOOLS = [
      "abgenommen, verworfen) und Wünsche über alle Modelle – Text, Kategorie, Markierung mit Bild, Modell, Version, Auftrag –, "
      "dazu erkannte Querbezüge (andere Modelle, die Timo im Text nennt, auch „wie beim Kleinwagen“) und die letzten "
      "Chat-Nachrichten dieser Modelle (bezugs_chats). laeuft=true: Runde noch offen, warten. Danach den Plan zur Runde als "
-     "chat_schreiben(antwort_auf=[abschluss_nachricht]) schreiben.",
+     "chat_schreiben(antwort_auf=[abschluss_nachricht]) schreiben und auf Timos „✓ passt, los“ warten: plan.darf_starten "
+     "sagt, ob du bauen darfst (bestätigt, oder 10 min nach dem Plan ohne Rückmeldung; bei Rückfrage im Plan erst nach "
+     "seiner Antwort), plan.frist bis wann du wartest.",
      _schema({"projekt": _S, "runde": {"type": "integer", "description": "Rundennummer (Standard: die letzte)"},
               "bilder": {"type": "boolean", "description": "Bilder der Wünsche mitschicken (Standard ja, höchstens 8)"}},
              ["projekt"]), True),
@@ -675,6 +677,9 @@ def _chat(name: str, a: dict) -> dict:
         rl = _runden_laufend(liste)
         if rl:
             out = dict(out, runde_laeuft=True, runden=rl, runden_hinweis=_RUNDE_HINWEIS)
+        pl = _plaene_offen(liste)
+        if pl:
+            out = dict(out, plaene=pl, plaene_hinweis=_PLAN_HINWEIS)
         teile = [{"type": "text", "text": json.dumps(out or {"hinweis": "Nichts offen."}, ensure_ascii=False, indent=2)}]
         if a.get("bilder", True):
             _bilder_anhaengen(teile, alle_msgs)
@@ -706,6 +711,10 @@ def _chat(name: str, a: dict) -> dict:
         if rl:
             erg["runden"] = rl
             erg["runden_hinweis"] = _RUNDE_HINWEIS
+        pl = _plaene_offen([projekt] if projekt else [p for p in chat.chats() if p])
+        if pl:
+            erg["plaene"] = pl
+            erg["plaene_hinweis"] = _PLAN_HINWEIS
         return _text(erg)
     return _fehler(f"Unbekanntes Werkzeug: {name}")
 
@@ -714,13 +723,43 @@ _RUNDE_HINWEIS = ("Timo bewertet gerade (Bewertungsrunde läuft). Noch nicht bau
                   "abgeschlossen“ kommt (Knopf oder 5 min Pause); dann runde_lesen(projekt).")
 
 
+_PLAN_HINWEIS = ("Plan zur Runde (RS1): erst bauen, wenn darf_starten=true – nach Timos „✓ passt, los“ oder ohne Rückmeldung "
+                 "ab frist (10 min nach dem Plan). Bis dahin weiter chat_warten. Bei Rückfrage im Plan (status rueckfrage) "
+                 "auf seine Antwort warten.")
+
+
 def _runden_pruefen(projekt: str | None) -> None:
-    """RU1: abgelaufene Bewertungsrunden abschließen (schreibt die Abschlussnachricht, die die KI weckt)."""
+    """RU1: abgelaufene Bewertungsrunden abschließen (schreibt die Abschlussnachricht, die die KI weckt). RS1: dazu
+    abgelaufene Plan-Fristen („⏱ Plan zur Runde n: keine Rückmeldung – KI startet“, weckt die KI ebenso)."""
     try:
         from core.dienste import runden
         runden.ablauf_pruefen(projekt or None)
+        runden.plan_ablauf_pruefen(projekt or None)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _plaene_offen(liste) -> dict:
+    """RS1: {projekt: plan_status} der jüngsten Pläne, auf die die KI noch wartet oder die gerade freigegeben wurden
+    (Frist eben um bzw. eben bestätigt/beantwortet) – ältere, längst erledigte Pläne nicht."""
+    import time
+    from core.dienste import runden
+    out = {}
+    jetzt = time.time()
+    for p in liste or []:
+        if not p:
+            continue
+        try:
+            st = runden.plan_status(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if st.get("plan") is None:
+            continue
+        frisch = jetzt - runden._sek(st.get("plan_zeit")) <= runden.PLAN_FRIST_S + runden.PLAN_MELDUNG_BIS_S
+        if st["status"] in ("wartet", "rueckfrage") or frisch:
+            out[p] = {k: st.get(k) for k in ("runde", "plan", "status", "darf_starten", "auto_start", "frist", "rest_s",
+                                             "hinweis")}
+    return out
 
 
 def _runden_laufend(liste) -> dict:

@@ -268,3 +268,18 @@ def test_uebernahme_beim_start(ws):
         f.close()
         f.deleteLater()
         warte(sek=0.2)
+
+
+def test_enter_sendet_umschalt_enter_neue_zeile(fenster):
+    """Timo 27.12.: Im Chat sendet Enter, Umschalt+Enter macht eine neue Zeile."""
+    from PySide6.QtTest import QTest
+    from app.ui.chat import ChatEingabe
+    e = ChatEingabe()
+    gesendet = []
+    e.senden.connect(lambda t, b: gesendet.append(t))
+    e.feld.setPlainText("erste")
+    e.feld.moveCursor(e.feld.textCursor().MoveOperation.End)
+    QTest.keyClick(e.feld, Qt.Key_Return, Qt.ShiftModifier)
+    assert not gesendet and "\n" in e.feld.toPlainText()
+    QTest.keyClick(e.feld, Qt.Key_Return)
+    assert gesendet and gesendet[-1].startswith("erste")

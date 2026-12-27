@@ -20,6 +20,13 @@ Systemnachricht „🏁 Runde n abgeschlossen: …“ in den Chat (``runde_ende:
 Abgelaufene Runden schließt, wer gerade vorbeikommt: die App (Runden-Leiste, alle paar Sekunden) und der
 MCP-Server (``chat_offen``, ``chat_warten``, ``runde_lesen``). Der Chat-Schlüssel ``runde:<n>:ende`` verhindert
 doppelte Abschlussnachrichten.
+
+RS1 – Plan bestätigen mit Frist: Nach dem Plan wartet die KI auf Timos „✓ passt, los“ (``plan_ok``), höchstens
+``PLAN_FRIST_S`` (10 min) ab dem (letzten) Plan; danach darf sie trotzdem starten. Enthält der Plan eine Rückfrage
+(``frage: true``), gibt es keine Frist – sie wartet auf Timos Antwort. ``plan_status`` sagt es (App-Hinweis „📋 Plan zur
+Runde n wartet auf dich“, MCP ``runde_lesen``/``chat_offen``/``chat_warten``). Ist die Frist um, schreibt, wer gerade
+vorbeikommt (``plan_ablauf_pruefen``), einmal „⏱ Plan zur Runde n: keine Rückmeldung – KI startet“ (Schlüssel
+``runde:<n>:plan_frist``) – nur kurz nach Fristende, ältere Pläne bekommen die Meldung nicht nachträglich.
 """
 from __future__ import annotations
 
@@ -40,6 +47,8 @@ except ImportError:                    # pragma: no cover
 
 DATEI = "runden.jsonl"
 PAUSE_S = 300                          # so lange ohne neues Urteil/Lebenszeichen: Runde endet von selbst
+PLAN_FRIST_S = 600                     # RS1: so lange nach dem Plan auf „✓ passt, los“ warten, dann startet die KI trotzdem
+PLAN_MELDUNG_BIS_S = 3600              # RS1: ⏱-Meldung nur bis so lange nach Fristende (alte Pläne nicht nachträglich)
 URTEILE = {                            # Code -> (Zeichen, Text in der Liste, Gruppe für die Zählung)
     "zurueck": ("↩", "an die KI zurück", "rueckgabe"),
     "neu_kneten": ("🔁", "neu geknetet", "rueckgabe"),
@@ -314,7 +323,8 @@ def abschluss_text(r: dict, grund: str, wuensche: list[dict]) -> str:
         if mo:
             zeilen.append(f"• {mo} – {n} {'Wunsch' if n == 1 else 'Wünsche'}")
     if any(u.get("urteil") == "zurueck" for u in r["urteile"]) or any(m.get("braucht_antwort") for m in wuensche):
-        zeilen.append("KI: erst runde_lesen, dann den Plan zur Runde als Antwort auf diese Nachricht schreiben.")
+        zeilen.append("KI: erst runde_lesen, dann den Plan zur Runde als Antwort auf diese Nachricht schreiben; danach auf "
+                      f"„✓ passt, los“ warten (höchstens {PLAN_FRIST_S // 60} min, runde_lesen → plan.darf_starten).")
     return "\n".join(zeilen)
 
 
@@ -483,9 +493,17 @@ def lesen(projekt: str, runde: int | None = None, chat_grenze: int = 8) -> dict:
         out["hinweis"] = (f"Die Runde läuft noch (endet spätestens in {st.get('rest_s', 0)} s oder wenn Timo „Runde fertig“ "
                           "drückt). Warte mit chat_warten auf die Abschlussnachricht, bevor du baust.")
     elif out["abschluss_nachricht"]:
-        out["hinweis"] = ("Schreib zuerst den Plan zur Runde: chat_schreiben(antwort_auf=[abschluss_nachricht]) mit je "
-                          "Modell, was du änderst, und einem Abschnitt „Querbezüge“. Bei Unklarem frage=true. Danach bauen; "
-                          "Worker-Briefe bekommen die Wünsche der Modelle, auf die Timo sich bezieht, mit.")
+        ps = plan_status(projekt, nr)
+        out["plan"] = ps
+        if ps["status"] == "kein_plan":
+            out["hinweis"] = ("Schreib zuerst den Plan zur Runde: chat_schreiben(antwort_auf=[abschluss_nachricht]) mit je "
+                              "Modell, was du änderst, und einem Abschnitt „Querbezüge“. Bei Unklarem frage=true. Danach auf "
+                              f"Timos „✓ passt, los“ warten (chat_warten), höchstens {PLAN_FRIST_S // 60} min – dann darfst du "
+                              "trotzdem starten (plan.darf_starten). Worker-Briefe bekommen die Wünsche der Modelle, auf die "
+                              "Timo sich bezieht, mit.")
+        else:
+            out["hinweis"] = ps["hinweis"] + (" Worker-Briefe bekommen die Wünsche der Modelle, auf die Timo sich bezieht, mit."
+                                              if ps["darf_starten"] else "")
     return out
 
 
@@ -503,3 +521,91 @@ def plan_bestaetigen(projekt: str, plan: dict) -> dict | None:
         return None
     return chat.schreiben(projekt, "timo", "✓ passt, los", name="Timo", antwort_auf=[plan["id"]], braucht_antwort=False,
                           schluessel=f"runde:{nr}:plan_ok", extra={"plan_ok": nr, "runde_modelle": plan.get("runde_modelle") or []})
+
+
+# ---------------------------------------------------------------------------------------------- RS1: Plan-Frist
+def _iso(t: float) -> str:
+    from datetime import datetime
+    return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+
+
+def plan_status(projekt: str, nr: int | None = None, jetzt: float | None = None, msgs: list[dict] | None = None) -> dict:
+    """Stand des Plans zur Runde ``nr`` (Standard: der jüngste Plan des Projekts) – für App-Hinweis und KI.
+
+    {"runde", "plan": ID|None, "plan_zeit", "status": kein_plan|wartet|rueckfrage|bestaetigt|geantwortet|frist_um,
+     "bestaetigt", "frage_offen", "frist": ISO|None, "rest_s", "auto_start", "darf_starten", "hinweis"}.
+    Maßgeblich ist der letzte Plan der Runde (ein überarbeiteter Plan startet die Frist neu). ``auto_start``: Frist um,
+    ohne „passt, los“ und ohne offene Rückfrage – die KI startet trotzdem. Antwortet Timo mit Text auf den Plan
+    (statt „passt, los“), gilt das als Rückmeldung: die KI berücksichtigt sie und darf starten."""
+    from core.dienste import chat
+    msgs = chat.alle(projekt) if msgs is None else msgs
+    t = jetzt if jetzt is not None else time.time()
+    plaene = [m for m in msgs if m.get("von") == "ki" and m.get("plan_runde")]
+    if nr is None:
+        nr = plaene[-1]["plan_runde"] if plaene else None
+    plaene = [m for m in plaene if m.get("plan_runde") == nr]
+    out = {"runde": nr, "plan": None, "plan_zeit": None, "status": "kein_plan", "bestaetigt": False, "frage_offen": False,
+           "frist": None, "rest_s": None, "auto_start": False, "darf_starten": False, "frist_min": PLAN_FRIST_S // 60}
+    bestaetigt = nr is not None and any(m.get("plan_ok") == nr and m.get("von") == "timo" for m in msgs)
+    out["bestaetigt"] = bestaetigt
+    if not plaene:
+        out["hinweis"] = "Noch kein Plan zu dieser Runde – erst den Plan schreiben (Antwort auf die Abschlussnachricht)."
+        if bestaetigt:
+            out.update(status="bestaetigt", darf_starten=True, hinweis="Timo hat bestätigt – du darfst starten.")
+        return out
+    plan = plaene[-1]
+    ids = {p["id"] for p in plaene}
+    antwort = any(m.get("von") == "timo" and not m.get("plan_ok") and ids & set(m.get("antwort_auf") or []) for m in msgs)
+    start = _sek(plan.get("zeit"))
+    frist = start + PLAN_FRIST_S
+    out.update(plan=plan["id"], plan_zeit=plan.get("zeit"))
+    if bestaetigt:
+        out.update(status="bestaetigt", darf_starten=True, hinweis="Timo hat den Plan mit „✓ passt, los“ bestätigt – du darfst starten.")
+    elif antwort:
+        out.update(status="geantwortet", darf_starten=True,
+                   hinweis="Timo hat auf den Plan geantwortet: seine Antwort berücksichtigen (bei größeren Änderungen einen "
+                           "neuen Plan als Antwort auf die Abschlussnachricht schreiben), sonst starten.")
+    elif plan.get("frage"):
+        out.update(status="rueckfrage", frage_offen=True,
+                   hinweis="Dein Plan enthält eine Rückfrage: warte auf Timos Antwort (chat_warten), keine Frist.")
+    else:
+        rest = frist - t
+        out.update(frist=_iso(frist), rest_s=max(0, int(rest)))
+        if rest > 0:
+            out.update(status="wartet",
+                       hinweis=f"Plan steht – warte auf Timos „✓ passt, los“ (chat_warten). Ohne Rückmeldung darfst du ab "
+                               f"{out['frist']} (in {max(1, round(rest / 60))} min) trotzdem starten.")
+        else:
+            out.update(status="frist_um", auto_start=True, darf_starten=True,
+                       hinweis=f"Keine Rückmeldung von Timo innerhalb von {PLAN_FRIST_S // 60} min – du darfst starten.")
+    return out
+
+
+def plan_ablauf_pruefen(projekt: str | None = None, jetzt: float | None = None) -> list[dict]:
+    """Frist um und keine Rückmeldung: einmal „⏱ Plan zur Runde n: keine Rückmeldung – KI startet“ in den Chat schreiben
+    (ein Projekt oder alle; nur der jüngste Plan, nur bis ``PLAN_MELDUNG_BIS_S`` nach Fristende). Rückgabe: geschriebene
+    Nachrichten."""
+    from core.dienste import chat
+    if projekt:
+        liste = [projekt]
+    else:
+        from core.dienste import projekte
+        liste = [p["id"] for p in projekte.liste()]
+    t = jetzt if jetzt is not None else time.time()
+    out = []
+    for p in liste:
+        def tun(p=p):
+            msgs = chat.alle(p)
+            st = plan_status(p, None, t, msgs)
+            if st["status"] != "frist_um" or t - (_sek(st["plan_zeit"]) + PLAN_FRIST_S) > PLAN_MELDUNG_BIS_S:
+                return None
+            nr = st["runde"]
+            plan = next(m for m in msgs if m.get("id") == st["plan"])
+            return chat.schreiben(p, "system", f"⏱ Plan zur Runde {nr}: keine Rückmeldung – KI startet", art="status",
+                                  status="plan_frist", braucht_antwort=False, schluessel=f"runde:{nr}:plan_frist",
+                                  gelesen=False, antwort_auf=[plan["id"]],
+                                  extra={"plan_frist": nr, "runde_modelle": plan.get("runde_modelle") or []})
+        m = _still(tun)
+        if m:
+            out.append(m)
+    return out

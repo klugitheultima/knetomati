@@ -494,6 +494,24 @@ class Ansicht3DSeite(QWidget):
         self.stapel_3d = QStackedWidget()
         self.stapel_3d.addWidget(self.ansicht)
         self.stapel_3d.addWidget(self.eingabe_ansicht)
+        # RS1: alles entschieden + Runde offen: mitten im Bild der große Knopf „🏁 Fertig – an die KI geben“ (statt der Bühne –
+        # über dem WebGL-Feld liegen keine Kind-Widgets zuverlässig). „Modell wieder zeigen“ blendet ihn für die Runde aus.
+        from app.ui.runden_leiste import RundenFertigKarte
+        self._fertig_weg: int | None = None                         # Runde, deren Karte Timo weggeklickt hat
+        self.fertig_karte = RundenFertigKarte(kontext, anzeigen=self._fertig_karte_anzeigen, zurueck=self._fertig_karte_weg)
+        self.fertig_seite = QWidget()
+        self.fertig_seite.setObjectName("fertig_seite")
+        self.fertig_seite.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)   # Bühne nicht höher zwingen (AU4/LA1)
+        fs = QVBoxLayout(self.fertig_seite)
+        fs.setContentsMargins(16, 16, 16, 16)
+        fs.addStretch(1)
+        fz = QHBoxLayout()                                          # ohne Ausrichtungs-Flags: umbrechende Texte bekommen ihre Höhe
+        fz.addStretch(1)
+        fz.addWidget(self.fertig_karte, 3)
+        fz.addStretch(1)
+        fs.addLayout(fz)
+        fs.addStretch(2)
+        self.stapel_3d.addWidget(self.fertig_seite)
         # Ego-Hinweis über der Bühne (nur in der Ego-Kamera): Tasten, Fokus-Tipp, „Dach ausblenden“, Beenden
         self.ego_hinweis = QFrame()
         self.ego_hinweis.setObjectName("ego_hinweis")
@@ -1802,6 +1820,9 @@ class Ansicht3DSeite(QWidget):
         hinweis = self._wl_hinweis if self._wl_hinweis and self._wl_hinweis[1] == (k.bereich, k.modell, k.version) else None
         self.wl_zurueck = self.wl_vor = self.wl_uebersicht = self.wl_hinweis = None
         self.wl_chips = []
+        # RS1: „Alles entschieden“ gerade für das gezeigte Modell erreicht → großer Fertig-Knopf (wenn eine Runde offen ist)
+        if hasattr(self, "fertig_karte"):
+            self.fertig_karte.setze_alles(not liste and bool(hinweis) and hinweis[0].startswith("Alles entschieden"))
         if not liste and hinweis is None:
             self.warteleiste.hide()
             return
@@ -1886,6 +1907,24 @@ class Ansicht3DSeite(QWidget):
             for b, lang, kurz in teile:
                 if b is not None:
                     b.setText(kurz if kurz_an else lang)
+
+    def _fertig_karte_anzeigen(self, soll: bool, nr: int | None):
+        """RS1: Karte „🏁 Fertig – an die KI geben“ statt der Bühne zeigen (nicht über Eingabebild/Vergleich hinweg)."""
+        if not hasattr(self, "fertig_seite"):
+            return
+        jetzt = self.stapel_3d.currentWidget()
+        if soll and nr != self._fertig_weg and getattr(self, "_vgl_version", None) is None and jetzt is not self.eingabe_ansicht:
+            if jetzt is not self.fertig_seite:
+                self.stapel_3d.setCurrentWidget(self.fertig_seite)
+        elif jetzt is self.fertig_seite:
+            self.stapel_3d.setCurrentWidget(self.ansicht)
+
+    def _fertig_karte_weg(self):
+        self._fertig_weg = self.fertig_karte.runde
+        self._fertig_karte_anzeigen(False, None)
+
+    def fertig_karte_sichtbar(self) -> bool:
+        return self.stapel_3d.currentWidget() is self.fertig_seite
 
     def _wl_waehle(self, v: dict):
         self._wl_hinweis = None

@@ -459,6 +459,9 @@ class Hauptfenster(QMainWindow):
         for w in (self.pille_gpu, self.pille_mcp, self.nacht, self.b_feedback, self.b_hilfe, self.erkl):
             h.addWidget(w)
         senkrecht.addWidget(kopf)
+        from app.ui.runden_leiste import PlanHinweis       # RS1: „📋 Plan zur Runde n wartet auf dich“ über allen Ansichten
+        self.plan_hinweis = PlanHinweis(self, self.kontext)
+        senkrecht.addWidget(self.plan_hinweis)
         # Die Kopfleiste darf das Fenster nicht aufspannen: sie passt ihren Inhalt selbst an die Breite an (_kopf_anpassen)
         kopf.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._kopf = kopf

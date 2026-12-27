@@ -13,7 +13,7 @@ Speicherung (kein Qt, keine Datenbank):
 
 Nachricht: ``{nr, id, zeit, von: timo|ki|spiel|system|planer, name, text, bilder: [rel. Pfade], bezug: {projekt, bereich,
 modell, version, auftrag, markierung}, art: nachricht|wunsch|status|notiz, antwort_auf: [ids], frage, braucht_antwort,
-arten, pose, status, schluessel, runde, runde_ende, runde_modelle, plan_runde, plan_ok}`` (Rundenfelder: RU1,
+arten, pose, status, schluessel, runde, runde_ende, runde_modelle, plan_runde, plan_ok, plan_frist}`` (Rundenfelder: RU1,
 core/dienste/runden.py). ``nr`` zählt je Datei hoch und ist der Lesezeiger für ``seit``.
 ``schluessel`` macht automatische Einträge (Statuswechsel, Übernahme des Auftragsverlaufs) eindeutig – derselbe
 Schlüssel wird nie zweimal geschrieben.
@@ -50,7 +50,7 @@ DATEI = "chat.jsonl"
 BILDER = "chat_bilder"
 GELESEN = "chat_gelesen.json"
 KI_GELESEN = "chat_ki_gelesen.json"
-RUNDEN_FELDER = ("runde", "runde_ende", "runde_modelle", "plan_ok")   # RU1: Bewertungsrunden (core/dienste/runden.py)
+RUNDEN_FELDER = ("runde", "runde_ende", "runde_modelle", "plan_ok", "plan_frist")   # RU1/RS1: Bewertungsrunden (core/dienste/runden.py)
 ABHOLEN_HINWEIS_S = 120             # so lange ohne Abholung: Hinweis „Noch nicht abgeholt – läuft die Modellbau-Session?“
 BILD_KANTE = 768                       # Bilder werden auf höchstens so viele Pixel verkleinert abgelegt
 BILD_ENDUNGEN = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}

@@ -475,14 +475,14 @@ class NachrichtBlase(QFrame):
 
 
     def _plan_knopf(self, fuss):
-        """RU1: „✓ passt, los“ unter dem Plan zur Runde (optional – die KI darf auch ohne Bestätigung starten)."""
+        """RU1: „✓ passt, los“ unter dem Plan zur Runde (RS1: ohne Bestätigung startet die KI 10 min nach dem Plan)."""
         if kern.wert("runden.plan_bestaetigt", self.projekt, self.m["plan_runde"], standard=False):
             ok = label("✓ von dir bestätigt", "klein")
             ok.setObjectName("chat_plan_ok")
             fuss.addWidget(ok)
             return
         b = knopf("✓ passt, los", "primaer", self._plan_bestaetigen,
-                  ("Plan bestätigen", "Sagt der KI: Der Plan passt, leg los. Optional – sie darf auch ohne Bestätigung starten."))
+                  ("Plan bestätigen", "Sagt der KI: Der Plan passt, leg los. Ohne Rückmeldung startet sie 10 Minuten nach dem Plan von selbst."))
         b.setObjectName("chat_plan_los")
         fuss.addWidget(b)
         self.b_plan_ok = b
@@ -492,6 +492,9 @@ class NachrichtBlase(QFrame):
         if ok and self.b_plan_ok is not None:
             self.b_plan_ok.setText("✓ bestätigt")
             self.b_plan_ok.setEnabled(False)
+        if ok:
+            from app.ui.runden_leiste import alle_neu    # RS1: Plan-Hinweis oben verschwindet sofort
+            alle_neu()
 
     def _mehr(self):
         auf = self.text.text() == self._kurz
@@ -641,6 +644,30 @@ class ChatVerlauf(QScrollArea):
         else:
             QTimer.singleShot(0, lambda: sb.setValue(max(0, sb.maximum() - self._halten)) if self._halten is not None else None)
 
+    def zu_nachricht(self, mid: str) -> bool:
+        """RS1: zur Nachricht ``mid`` scrollen (ältere werden bei Bedarf dazugebaut). Rückgabe: gefunden?"""
+        if not self._args:
+            return False
+        msgs = self._args[0]
+        ids = [m.get("id") for m in msgs]
+        if mid not in ids:
+            return False
+        noetig = len(msgs) - ids.index(mid)
+        if noetig > len([b for b in self.blasen]):
+            self.anzahl = max(self.anzahl, noetig + 2)
+            self.zeige(*self._args)
+        b = next((x for x in self.blasen if x.m.get("id") == mid), None)
+        if b is None:
+            return False
+
+        def hin():
+            self._unten = False
+            self._halten = None
+            self.ensureWidgetVisible(b, 0, 60)
+        QTimer.singleShot(0, hin)
+        QTimer.singleShot(150, hin)                       # nach dem Nachladen von Bildern noch einmal
+        return True
+
     def _zeile_weg(self, pos: int):
         it = self.lay.takeAt(pos)
         if it is None:
@@ -683,7 +710,7 @@ class ChatVerlauf(QScrollArea):
 
 # ---------------------------------------------------------------------------------------------- Eingabe
 class ChatEingabe(QWidget):
-    """Textfeld mit 🎤 (DiktatKnopf: Senden während des Diktats wartet auf die Übertragung), 📎 Bild, Senden (Strg+Enter)."""
+    """Textfeld mit 🎤 (DiktatKnopf: Senden während des Diktats wartet auf die Übertragung), 📎 Bild, Senden (Enter; Umschalt+Enter = neue Zeile)."""
 
     senden = Signal(str, list)           # Text, Bildpfade
 
@@ -709,7 +736,7 @@ class ChatEingabe(QWidget):
         self.anhang_lay.setContentsMargins(6, 0, 0, 0)
         self.anhang_zeile.hide()
         v.addWidget(self.anhang_zeile)
-        self.feld = textfeld(hoehe=64 if kompakt else 76, platzhalter="Nachricht an die KI … (Strg+Enter sendet, 🎤 diktieren)")
+        self.feld = textfeld(hoehe=64 if kompakt else 76, platzhalter="Nachricht an die KI … (Enter sendet, 🎤 diktieren)")
         self.feld.setObjectName("chat_feld")
         h = QHBoxLayout()
         h.setSpacing(6)
@@ -720,18 +747,18 @@ class ChatEingabe(QWidget):
                                                                   "(oder hierher ziehen)."))
         self.b_bild.setFixedWidth(36)
         self.b_senden = knopf("Senden", "primaer", tip=("Senden", "Schickt die Nachricht in den Werkstatt-Chat. Läuft gerade "
-                                                           "ein Diktat, wird erst fertig übertragen.", "Strg+Enter"))
+                                                           "ein Diktat, wird erst fertig übertragen. Umschalt+Enter macht eine neue Zeile.", "Enter"))
         self.b_senden.setObjectName("chat_senden")
         self.b_senden.clicked.connect(wache(self.feld, self._los, lambda: self.b_senden, leer_ok=True))
         knoepfe.addWidget(self.b_senden)
         knoepfe.addWidget(self.b_bild, 0, Qt.AlignRight)
         h.addLayout(knoepfe)
         v.addLayout(h)
-        self.feld.installEventFilter(self)            # Strg+Enter im Feld sendet (wie bei den Wünschen, UI9)
+        self.feld.installEventFilter(self)            # Enter sendet (Timo 27.12.), Umschalt+Enter = neue Zeile
 
     def eventFilter(self, obj, e):
         if obj is self.feld and e.type() == QEvent.KeyPress and e.key() in (Qt.Key_Return, Qt.Key_Enter) \
-                and e.modifiers() & Qt.ControlModifier:
+                and not e.modifiers() & Qt.ShiftModifier:
             self.b_senden.click()
             return True
         return super().eventFilter(obj, e)
@@ -1017,6 +1044,20 @@ class ChatAnsicht(QWidget):
         self.modellwahl.setCurrentIndex(i)
         self.filter.setze(1)
         self._filter_gewaehlt()
+
+    def zeige_nachricht(self, projekt: str | None, mid: str) -> bool:
+        """RS1 („Plan ansehen“): Chat des Projekts, Filter „Alle“, an die Nachricht ``mid`` scrollen."""
+        self._quellen_fuellen(projekt_zuerst=True)
+        i = self.quelle.findData(projekt or "")
+        if i >= 0:
+            self.quelle.setCurrentIndex(i)
+        self.panel.projekt = self.quelle.currentData() or None
+        self._modelle_fuellen()
+        self.filter.setze(0)
+        self.panel.modus = "alle"
+        self.modellwahl.hide()
+        self.panel.neu_laden(erzwingen=True)
+        return self.panel.verlauf.zu_nachricht(mid)
 
     def zeige_offen(self):
         self.filter.setze(2)
