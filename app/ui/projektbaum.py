@@ -84,6 +84,8 @@ class Projektbaum(QWidget):
         self.baum.itemDoubleClicked.connect(self._doppelklick)
         self.baum.setContextMenuPolicy(Qt.CustomContextMenu)
         self.baum.customContextMenuRequested.connect(self._menue)
+        from app.ui import chat_kontext                 # CH1: Modelle in den schwebenden Chat ziehen
+        chat_kontext.ziehbar(self.baum, self._chat_chips)
         self._auf: set = set()      # aufgeklappte Projekte
         self._zu: set = set()       # bewusst zugeklappte Projekte/Bereiche
         self.baum.itemExpanded.connect(lambda it: self._auf_zu(it, True))
@@ -107,6 +109,19 @@ class Projektbaum(QWidget):
         if app is not None:
             app.applicationStateChanged.connect(self._app_zustand)
         self.neu()
+
+    @staticmethod
+    def _chat_chips(it) -> list[dict]:
+        """CH1: Kontext-Chip eines Modell-Eintrags (für den schwebenden Chat); andere Einträge sind nicht ziehbar."""
+        d = it.data(0, ROLLE)
+        if not d or d[0] != "modell":
+            return []
+        c = {"art": "version" if d[3] is not None else "modell", "bereich": d[1], "modell": d[2], "titel": d[2]}
+        if d[3] is not None:
+            c["version"] = d[3]
+        if d[4]:
+            c["projekt"] = d[4]
+        return [c]
 
     def _app_zustand(self, zustand):
         if zustand == Qt.ApplicationActive:          # zurück ins Fenster: sofort nachsehen

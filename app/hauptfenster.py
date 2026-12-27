@@ -373,6 +373,7 @@ class Hauptfenster(QMainWindow):
         self._fusszeile()
         if merker.wert("welt", "3d") == "ton":          # AU1: zuletzt gewählte Welt
             self.welt_setzen("ton")
+        QTimer.singleShot(0, self.schwebechat.start)    # CH1: offen/minimiert wie zuletzt
         from app import nachtbetrieb
         self.nachtbetrieb = nachtbetrieb.einrichten(self, autostart)
         scr = QApplication.primaryScreen()
@@ -586,6 +587,10 @@ class Hauptfenster(QMainWindow):
         self.ablage_ebene = AblageEbene(w)
         self.konfetti = Konfetti(w)
         self.tour = None
+        from app.ui.chat_schwebend import SchwebeChat       # CH1: schwebender Chat auf jeder Seite (unten rechts)
+        self.schwebechat = SchwebeChat(self, self.kontext, w)
+        self.schwebechat.offen_geaendert.connect(lambda _an: self._chat_leiste_folgen())
+        self.stapel.currentChanged.connect(lambda _i: QTimer.singleShot(0, self.schwebechat.neu_ordnen))
 
     def _kuerzel(self):
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: self.befehle_oeffnen())
@@ -666,6 +671,8 @@ class Hauptfenster(QMainWindow):
             self.b_baum.setChecked(sichtbar)
         self._kopf_anpassen(w - 24)
         self._fuss_anordnen()
+        if hasattr(self, "schwebechat"):
+            QTimer.singleShot(0, self.schwebechat.neu_ordnen)
 
     # Stufen der Kopfleiste von „alles“ bis „nur Symbole“; es wird die kleinste Stufe gewählt, bei der alles hineinpasst
     KOPF_STUFEN = 5
@@ -876,11 +883,20 @@ class Hauptfenster(QMainWindow):
         self.navleiste.gehe_zu(self.nav[key])
         self._baum_fuer_seite(key)
         if hasattr(self, "chat_leiste"):
-            self.chat_leiste.setVisible(key in LEISTE_SEITEN or key in TON_LEISTE)
-            self.chat_leiste.aktualisieren()
+            self._chat_leiste_folgen(key)
         if key in WELTEN[self.welt]:
             self._welt_seite[self.welt] = key
         protokoll.log(f"Ansicht: {key}")
+
+    def _chat_leiste_folgen(self, key: str | None = None):
+        """Chat-Leiste rechts nur auf ihren Seiten – und nicht, solange der schwebende Chat offen ist (CH1: sie tritt
+        dann zurück, sonst stünde derselbe Chat zweimal da)."""
+        key = key or self.aktuelle_ansicht()
+        schwebt = hasattr(self, "schwebechat") and self.schwebechat.ist_offen()
+        self.chat_leiste.setVisible((key in LEISTE_SEITEN or key in TON_LEISTE) and not schwebt)
+        self.chat_leiste.aktualisieren()
+        if hasattr(self, "schwebechat"):
+            QTimer.singleShot(0, self.schwebechat.neu_ordnen)
 
     # ---------- Zwei Welten (AU1): „🧊 3D kneten“ / „🔊 Ton kneten“ ----------
     @staticmethod
@@ -1092,6 +1108,8 @@ class Hauptfenster(QMainWindow):
             self.pille_mcp.setze(("KI: " + st["kurz"]) if st["verbunden"] else "KI: keine verbunden", "ok" if st["verbunden"] else "dim")
             self.pille_mcp.setToolTip(st["text"] + "\nKlick: Einstellungen → KI-Verbindung")
         self.chat_leiste.hoer_zeigen()                # UI13: hört eine KI zu? (auch eingeklappt als Punkt)
+        if hasattr(self, "schwebechat"):              # CH1: Hör-Punkt am runden Knopf; Knopf weicht neuen Knöpfen aus
+            self.schwebechat.knopf_hoeren(self.chat_leiste.hoer_stufe)
         sig.append(("minute", int(time.time() // 60)))   # Hinweis „noch nicht abgeholt“ nach 2 min ohne neue Datei
         if self.chat_leiste.isVisible():          # in „Entscheiden“ wechselt die Auswahl ohne Signal: mit vergleichen
             sig.append(("ziel", self.chat_ziel()))
@@ -1103,6 +1121,8 @@ class Hauptfenster(QMainWindow):
         self.seiten["chat"].aktualisieren()
         if self.chat_leiste.isVisible():
             self.chat_leiste.aktualisieren()
+        if hasattr(self, "schwebechat"):
+            self.schwebechat.aktualisieren(self.chat_ungelesen())
 
     def chat_ziel(self) -> tuple | None:
         """(Bereich, Modell, Version) für die Chat-Leiste: in „Entscheiden“ die gewählte Kachel, sonst die Auswahl."""

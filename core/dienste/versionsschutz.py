@@ -13,13 +13,14 @@ Drei Stufen:
 2. **Dateisystem:** Nach dem Ablegen sind die Datendateien schreibgeschützt (``chmod a-w``): alle GLBs im Versionsordner,
    ``teile.json``, ``materialzuordnung.json`` und alles unter ``vorschau/``, ``beilagen/``, ``teile/``, ``texturen/``.
    Beschreibbar bleiben, was die App später legitim ändert: ``manifest.json`` (Status, Abnahme, Anmerkung),
-   ``markierungen.json`` (Wünsche), ``wunschbilder/`` (auch Vorbild-Bilder ``vorbild_*``, BW1), ``markierungen/``, ``bericht.md`` und alles Unbekannte.
+   ``markierungen.json`` (Wünsche), ``wunschbilder/`` (auch Vorbild-Bilder ``vorbild_*``, BW1), ``markierungen/``, ``bericht.md``,
+   ``aenderungen.json`` + ``aenderungen/`` (Änderungsbericht, AE1 – geschrieben per ``nachtrag``) und alles Unbekannte.
    ``_datei.schreiben``/``kopieren`` respektieren den Schutz (sie ersetzen sonst per ``os.replace`` auch
    schreibgeschützte Dateien).
 3. **Prüfung:** ``pruefen`` meldet leere Versionen mit Manifest, fehlende oder geänderte Dateien (Prüfsummen aus
    ``manifest.dateien``) und Versionen, deren Inhalt bis auf die Wünsche verschwunden ist (Prüfliste „Version vollständig“).
 
-Nachträge (Beilage ergänzen, Grundriss speichern, Draufsicht) laufen über ``nachtrag``: Schutz kurz aufheben, schreiben,
+Nachträge (Beilage ergänzen, Grundriss speichern, Draufsicht, Änderungsbericht AE1) laufen über ``nachtrag``: Schutz kurz aufheben, schreiben,
 wieder schützen, Prüfsumme im Manifest nachziehen und den Nachtrag vermerken. Abgenommene Versionen sind eingefroren
 (siehe ``lieferung``): dort verweigert ``nachtrag`` – Änderungen gehören in eine neue Version.
 

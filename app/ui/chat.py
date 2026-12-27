@@ -5,6 +5,8 @@
 * ``ChatLeiste``: ausklappbare Leiste rechts in Werkstatt, 3D-Ansicht und Entscheiden, gefiltert auf das aktuelle Modell.
   Sie liegt NEBEN der Seite (verdeckt nichts); zugeklappt ist sie nur ein schmaler Streifen.
 
+Der schwebende Chat auf jeder Seite (CH1) steht in app/ui/chat_schwebend.py und nutzt ``ChatPanel`` im Modus „gespraech“.
+
 Daten: core/dienste/chat.py (JSONL je Projekt, Sperre gegen gleichzeitiges Schreiben von App und MCP).
 """
 from __future__ import annotations
@@ -337,6 +339,7 @@ class NachrichtBlase(QFrame):
 
     schild_geklickt = Signal(dict)       # bezug
     antworten = Signal(dict)             # Nachricht
+    umsetzen = Signal(dict)              # CH1: „🛠 so umsetzen“ unter einer Antwort im Frage-Gespräch
 
     def __init__(self, m: dict, projekt: str | None, neu: bool, kompakt: bool, offen_frage: bool = False,
                  zustell: str = ""):
@@ -368,6 +371,14 @@ class NachrichtBlase(QFrame):
             b.setToolTip(f"🧊 {schild}: Modell in der 3D-Ansicht öffnen")
             b.clicked.connect(lambda: self.schild_geklickt.emit(dict(m.get("bezug") or {})))
             kopf.addWidget(b)
+            if m.get("status") == "abnahme" and (m.get("bezug") or {}).get("version") is not None:
+                ae = _KurzKnopf("📝 Was ist neu")             # AE1: Statuszeile „liegt zur Abnahme“ → Änderungsbericht
+                ae.setObjectName("chat_schild")
+                ae.setProperty("ae", True)
+                ae.setCursor(Qt.PointingHandCursor)
+                ae.setToolTip(f"📝 Was ist neu in {schild}: Änderungsbericht in der 3D-Ansicht öffnen")
+                ae.clicked.connect(lambda: self.schild_geklickt.emit(dict(m.get("bezug") or {}, zeige="aenderungen")))
+                kopf.addWidget(ae)
         if m.get("arten"):
             from app.ui.aenderung_chips import kurztext
             k = _KurzLabel(kurztext(m["arten"]), "klein")
@@ -383,6 +394,17 @@ class NachrichtBlase(QFrame):
             q = label("❓ Rückfrage" + (" – offen" if offen_frage else ""), "klein")
             q.setObjectName("chat_frage")
             kopf.addWidget(q)
+        if von == "timo" and m.get("an") == "planer":    # CH1: Gespräch mit dem Planer
+            an = label("an 🛠 Planer", "klein")
+            an.setObjectName("chat_an")
+            an.setToolTip("Diese Nachricht ging an den Planer (Programmfragen), nicht an die Modellbau-KI.")
+            kopf.addWidget(an)
+        if von == "timo" and m.get("gespraech_art"):
+            ga = label("❓ Frage" if m["gespraech_art"] == "frage" else "🛠 umsetzen", "klein")
+            ga.setObjectName("chat_gespraech_art")
+            ga.setToolTip("❓ Frage/Diskussion: nur antworten, nichts bauen." if m["gespraech_art"] == "frage"
+                          else "🛠 So umsetzen: jetzt darf gebaut bzw. geändert werden.")
+            kopf.addWidget(ga)
         kopf.addStretch(1)
         if kopf.count() > (0 if kompakt else 1):
             v.addLayout(kopf)
@@ -431,6 +453,27 @@ class NachrichtBlase(QFrame):
         if m.get("pose"):
             pz = label(f"◐ in: {m['pose'].get('name', '?')}", "klein")     # CL1: „in: Gehen @ 0,8 s“
             v.addWidget(pz)
+        if m.get("anhaenge"):                            # CH1: Kontext-Chips (hineingezogen / „Aktuelles anhängen“)
+            from app.ui.chat_kontext import chip_text
+            from app.ui.deko import FlowLayout
+            az = FlowLayout(abstand=4)
+            for c in m["anhaenge"]:
+                b = _KurzKnopf(chip_text(c))
+                b.setObjectName("chat_schild")
+                b.setProperty("anhang", True)
+                if c.get("modell"):
+                    b.setCursor(Qt.PointingHandCursor)
+                    b.setToolTip(f"{chip_text(c)}: in der 3D-Ansicht öffnen")
+                    bz_ = {k: c[k] for k in ("projekt", "bereich", "modell", "version", "markierung") if c.get(k) not in (None, "")}
+                    b.clicked.connect(lambda _=False, bz_=bz_: self.schild_geklickt.emit(dict(bz_)))
+                elif c.get("pfad"):
+                    b.setCursor(Qt.PointingHandCursor)
+                    b.setToolTip(f"{c['pfad']}\nKlick: öffnen")
+                    b.clicked.connect(lambda _=False, pf=c["pfad"]: QDesktopServices.openUrl(QUrl.fromLocalFile(pf)))
+                else:
+                    b.setToolTip(chip_text(c))
+                az.addWidget(b)
+            v.addLayout(az)
         bilder = m.get("bilder") or []
         if bilder:
             if kompakt:                                  # PF2: Bilder brechen in der schmalen Leiste in die nächste Zeile um
@@ -452,11 +495,18 @@ class NachrichtBlase(QFrame):
             bz.addStretch(1)
             v.addLayout(bz)
         self.b_plan_ok = None
-        if von in ("ki", "spiel"):
+        self.b_umsetzen = None
+        if von in ("ki", "spiel") or (von == "planer" and m.get("an") == "planer"):
             fuss = QHBoxLayout()
             fuss.addStretch(1)
             if m.get("plan_runde") and projekt:
                 self._plan_knopf(fuss)
+            if m.get("_umsetzbar"):                      # CH1: aus der Frage wird ein Wunsch/Auftrag
+                self.b_umsetzen = knopf("🛠 so umsetzen", "primaer", lambda: self.umsetzen.emit(dict(m)),
+                                        ("So umsetzen", "Macht aus dem Besprochenen einen Wunsch: Die KI (bzw. der Planer) "
+                                                        "darf jetzt bauen bzw. ändern – so wie in dieser Antwort beschrieben."))
+                self.b_umsetzen.setObjectName("chat_umsetzen")
+                fuss.addWidget(self.b_umsetzen)
             b = knopf("↩ Antworten", "werkzeug", lambda: self.antworten.emit(dict(m)),
                       ("Antworten", "Deine nächste Nachricht beantwortet diese – die KI sieht, worauf du dich beziehst."))
             b.setObjectName("chat_antworten")
@@ -469,11 +519,16 @@ class NachrichtBlase(QFrame):
     def _zustellung(self, v, zustell: str):
         """UI13: Zustellstatus klein unter Timos Nachricht – gesendet → von KI abgeholt → beantwortet. Nach ca. 2 Minuten
         ohne Abholung ein dezenter Hinweis, dass wohl keine Modellbau-Session zuhört."""
-        text, tip = {
+        planer = self.m.get("an") == "planer"
+        text, tip = ({
+            "gesendet": ("✓ gesendet", "Liegt im Chat. Der Planer wurde (noch) nicht benachrichtigt."),
+            "abgeholt": ("✓✓ an Planer gemeldet", "Der eingestellte Benachrichtigungsbefehl ist gelaufen."),
+            "beantwortet": ("↩ beantwortet", "Der Planer hat auf diese Nachricht geantwortet."),
+        } if planer else {
             "gesendet": ("✓ gesendet", "Liegt im Chat. Noch hat keine KI sie abgeholt."),
             "abgeholt": ("✓✓ von KI abgeholt", "Die KI hat die Nachricht bekommen (chat_offen/chat_lesen/chat_warten)."),
             "beantwortet": ("↩ beantwortet", "Die KI hat auf diese Nachricht geantwortet."),
-        }.get(zustell, (zustell, ""))
+        }).get(zustell, (zustell, ""))
         z = QHBoxLayout()
         z.setSpacing(6)
         if self.m.get("von") == "timo":                  # Timo rechts: Status rechtsbündig; Planer links: linksbündig
@@ -486,7 +541,7 @@ class NachrichtBlase(QFrame):
             z.addStretch(1)
         v.addLayout(z)
         self.zustell_text = lz
-        if zustell == "gesendet" and alter_s(self.m.get("zeit", "")) >= ABHOLEN_HINWEIS_S:
+        if zustell == "gesendet" and not planer and alter_s(self.m.get("zeit", "")) >= ABHOLEN_HINWEIS_S:
             h = label("⏳ Noch nicht abgeholt – läuft die Modellbau-Session?", "klein", wort=True)
             h.setObjectName("chat_abholhinweis")
             h.setToolTip("Seit über zwei Minuten hat keine KI diese Nachricht abgeholt. Läuft die Modellbau-Session in Claude "
@@ -604,7 +659,7 @@ class ChatVerlauf(QScrollArea):
             i = m.get("id")
             z = zustell.get(i, "")
             schl.append((i, not kern.wert("chat.ist_gelesen", m, stand, standard=True), i in offen_ids, z,
-                         z == "gesendet" and alter_s(m.get("zeit", "")) >= ABHOLEN_HINWEIS_S))
+                         z == "gesendet" and alter_s(m.get("zeit", "")) >= ABHOLEN_HINWEIS_S, bool(m.get("_umsetzbar"))))
         alt = getattr(self, "_zeilen", None) or []
         grund = (projekt, lese)
         s = p = L = -1
@@ -740,6 +795,7 @@ class ChatEingabe(QWidget):
         super().__init__()
         self.setAcceptDrops(True)
         self._bilder: list[str] = []
+        self.hat_anhaenge = None                      # CH1: () -> bool – Kontext-Chips zählen wie ein Anhang
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
@@ -787,7 +843,7 @@ class ChatEingabe(QWidget):
 
     def _los(self):
         text = self.feld.toPlainText().strip()
-        if not text and not self._bilder:
+        if not text and not self._bilder and not (self.hat_anhaenge and self.hat_anhaenge()):
             return
         self.senden.emit(text, list(self._bilder))
 
@@ -828,10 +884,14 @@ class ChatEingabe(QWidget):
 class ChatPanel(QWidget):
     """Gemeinsamer Kern von Chat-Seite und Chat-Leiste.
 
-    ``modus``: „alle“, „modell“ (``self.ziel`` = (bereich, modell, version)) oder „offen“ (offene Rückfragen an Timo).
-    ``projekt``: Projekt-ID oder None (allgemeiner Chat)."""
+    ``modus``: „alle“, „modell“ (``self.ziel`` = (bereich, modell, version)), „offen“ (offene Rückfragen an Timo) oder
+    „gespraech“ (CH1, schwebender Chat: nur der Faden ``self.gespraech``).
+    ``projekt``: Projekt-ID oder None (allgemeiner Chat).
+    CH1: ``an`` (modellbau|planer), ``gespraech_art`` (frage|umsetzen) und ``anhaenge_fn`` (liefert die Kontext-Chips)
+    gehen beim Senden mit, wenn gesetzt."""
 
     gelesen = Signal()
+    gesendet = Signal(dict)              # CH1: Nachricht wurde geschrieben
 
     def __init__(self, fenster, kontext, kompakt=False):
         super().__init__()
@@ -841,6 +901,10 @@ class ChatPanel(QWidget):
         self.ziel: tuple | None = None
         self._antwort: dict | None = None
         self._sig = None
+        self.an: str | None = None                       # CH1: Gesprächspartner (None: Feld weglassen = Modellbau-KI)
+        self.gespraech: str | None = None
+        self.gespraech_art: str | None = None
+        self.anhaenge_fn = None                          # () -> list[dict]
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(6)
@@ -861,14 +925,18 @@ class ChatPanel(QWidget):
     def filt(self) -> dict | None:
         if self.modus == "modell" and self.ziel:
             return {"modell": self.ziel[1]}
+        if self.modus == "gespraech" and self.gespraech:
+            return {"gespraech": self.gespraech}
         return None
 
     def nachrichten(self) -> list[dict]:
         if self.modus == "keins":                         # Chat-Leiste ohne gewähltes Modell: der ganze Chat steht auf der Seite „Chat“
             return []
+        if self.modus == "gespraech" and not self.gespraech:
+            return []
         if self.modus == "offen":
             return kern.wert("chat.offen", self.projekt, standard={}).get("fragen_an_timo", [])
-        return kern.wert("chat.lesen", self.projekt, None, self.filt(), standard=[]) or []
+        return umsetzbar_markieren(kern.wert("chat.lesen", self.projekt, None, self.filt(), standard=[]) or [])
 
     def neu_laden(self, erzwingen=False):
         """Verlauf neu aufbauen – nur wenn sich etwas geändert hat (oder ``erzwingen``)."""
@@ -894,6 +962,9 @@ class ChatPanel(QWidget):
             leer = "Keine offenen Rückfragen an dich. 🎉"
         elif self.modus == "modell" and self.ziel:
             leer = f"Zu „{self.ziel[1]}“ gibt es noch keine Nachrichten. Nach „Nachbessern“ stehen deine Wünsche hier – und später die Antworten."
+        elif self.modus == "gespraech":
+            leer = ("Neues Gespräch. Frag einfach los – oder zieh ein Modell, einen Auftrag, ein Rezept oder ein Bild hier "
+                    "hinein bzw. nimm „📎 Aktuelles anhängen“.")
         else:
             leer = "Noch keine Nachrichten. Hier erscheinen Wünsche, Statuswechsel der Aufträge und Antworten der KI."
         self.verlauf.zeige(msgs, self.projekt, stand, offen_ids, leer, self._verbinden, zustell)
@@ -913,11 +984,15 @@ class ChatPanel(QWidget):
     def _verbinden(self, b: NachrichtBlase):
         b.schild_geklickt.connect(self._schild)
         b.antworten.connect(self.antworten_auf)
+        b.umsetzen.connect(self.so_umsetzen)
 
     def _schild(self, bezug: dict):
         oeffnen = getattr(self.fenster, "chat_modell_oeffnen", None)
         if oeffnen:
-            oeffnen(bezug)
+            oeffnen({k: v for k, v in bezug.items() if k != "zeige"})
+            s3 = (getattr(self.fenster, "seiten", None) or {}).get("ansicht")
+            if bezug.get("zeige") == "aenderungen" and s3 is not None and hasattr(s3, "aenderungen_zeigen"):
+                s3.aenderungen_zeigen()                    # AE1: Link „📝 Was ist neu“ der Statuszeile
 
     def antworten_auf(self, m: dict | None):
         self._antwort = m
@@ -928,13 +1003,13 @@ class ChatPanel(QWidget):
         self.eingabe.antwort_zeile.setVisible(bool(m))
 
     # ---------- Senden
-    def _bezug(self) -> dict | None:
+    def _bezug(self, anhaenge: list | None = None) -> dict | None:
         if self._antwort and self._antwort.get("bezug"):
             return {k: v for k, v in self._antwort["bezug"].items() if k != "projekt"}
         if self.modus == "modell" and self.ziel:
             b, mo, ver = self.ziel
             return {"bereich": b, "modell": mo, "version": ver}
-        return None
+        return bezug_aus_chips(anhaenge or [], self.projekt)
 
     def _antwort_ids(self) -> list[str]:
         if self._antwort:
@@ -943,19 +1018,96 @@ class ChatPanel(QWidget):
         offen = kern.wert("chat.offen", self.projekt, self.filt(), standard={}).get("fragen_an_timo", [])
         return [offen[0]["id"]] if len(offen) == 1 and self.modus in ("modell", "offen") else []
 
+    def _gespraech_felder(self) -> dict:
+        """CH1: Gesprächsfelder für das Senden (nur, was gesetzt ist)."""
+        out = {}
+        if self.an:
+            out["an"] = self.an
+        if self.gespraech:
+            out["gespraech"] = self.gespraech
+        if self.gespraech_art:
+            out["gespraech_art"] = self.gespraech_art
+        return out
+
     def _senden(self, text: str, bilder: list):
-        ok, w = kern.rufe("chat.schreiben", self.projekt, "timo", text, name="Timo", bilder=bilder, bezug=self._bezug(),
-                          antwort_auf=self._antwort_ids() or None)
+        anhaenge = list(self.anhaenge_fn() or []) if self.anhaenge_fn else []
+        bilder = list(bilder) + [c["pfad"] for c in anhaenge if c.get("art") == "bild" and c.get("pfad")
+                                 and c["pfad"] not in bilder]
+        if not text and anhaenge:
+            text = "📎 " + ", ".join(_chip_kurz(c) for c in anhaenge)
+        ok, w = kern.rufe("chat.schreiben", self.projekt, "timo", text, name="Timo", bilder=bilder,
+                          bezug=self._bezug(anhaenge), antwort_auf=self._antwort_ids() or None,
+                          anhaenge=anhaenge or None, **self._gespraech_felder())
         if not ok:
             self.kontext.meldung.emit(f"Nachricht nicht gesendet: {w}")
             return
         self.eingabe.leeren()
         self.antworten_auf(None)
         self.neu_laden(erzwingen=True)
+        self.gesendet.emit(dict(w or {}))
+
+    def so_umsetzen(self, m: dict):
+        """CH1: „🛠 so umsetzen“ – aus der Frage/Diskussion wird ein Wunsch an denselben Gesprächspartner (im selben
+        Gespräch, mit Bezug und Anhängen der Antwort). Danach gilt das Gespräch als „umsetzen“."""
+        felder = {k: m[k] for k in ("an", "gespraech") if m.get(k)}
+        bezug = {k: v for k, v in (m.get("bezug") or {}).items() if k != "projekt"} or None
+        wer = "der Planer" if m.get("an") == "planer" else "die KI"
+        ok, w = kern.rufe("chat.schreiben", self.projekt, "timo", f"🛠 So umsetzen, wie {wer} es eben beschrieben hat.",
+                          name="Timo", bezug=bezug, art="wunsch", antwort_auf=[m["id"]], gespraech_art="umsetzen",
+                          anhaenge=m.get("anhaenge") or None, **felder)
+        if not ok:
+            self.kontext.meldung.emit(f"Nicht gesendet: {w}")
+            return
+        if self.gespraech and self.gespraech == m.get("gespraech"):
+            self.gespraech_art = "umsetzen"
+        self.neu_laden(erzwingen=True)
+        self.gesendet.emit(dict(w or {}))
 
     def showEvent(self, e):
         super().showEvent(e)
         QTimer.singleShot(0, lambda: self.als_gelesen())
+
+
+def umsetzbar_markieren(msgs: list[dict]) -> list[dict]:
+    """CH1: Antworten (KI bzw. Planer) in einem „❓ Frage“-Gespräch bekommen den Knopf „🛠 so umsetzen“ – nur die jüngste
+    je Gespräch und nur, solange danach kein „so umsetzen“ von Timo kam. Markiert über das Feld ``_umsetzbar``."""
+    letzte: dict[str, dict] = {}
+    for m in msgs:
+        g = m.get("gespraech")
+        if not g:
+            continue
+        if m.get("von") == "timo" and m.get("gespraech_art") == "umsetzen":
+            letzte.pop(g, None)
+            letzte[g] = None
+        elif (m.get("von") in ("ki", "spiel") or (m.get("von") == "planer" and m.get("an") == "planer")) \
+                and m.get("gespraech_art") == "frage":
+            letzte[g] = m
+    ziel = {id(m) for m in letzte.values() if m is not None}
+    for m in msgs:
+        if id(m) in ziel:
+            m["_umsetzbar"] = True
+    return msgs
+
+
+def _chip_kurz(c: dict) -> str:
+    from app.ui.chat_kontext import chip_text
+    return chip_text(c)
+
+
+def bezug_aus_chips(chips: list[dict], projekt: str | None) -> dict | None:
+    """CH1: Bezug der Nachricht aus den Kontext-Chips: das erste Modell (mit Version/Markierung) und der erste Auftrag –
+    nur aus demselben Projekt wie der Chat."""
+    b = {}
+    for c in chips:
+        if c.get("projekt") and projekt and c["projekt"] != projekt:
+            continue
+        if c.get("modell") and "modell" not in b:
+            for k in ("bereich", "modell", "version", "markierung"):
+                if c.get(k) not in (None, ""):
+                    b[k] = c[k]
+        if c.get("auftrag") and "auftrag" not in b:
+            b["auftrag"] = c["auftrag"]
+    return b or None
 
 
 # ---------------------------------------------------------------------------------------------- Seite „Chat“

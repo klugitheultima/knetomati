@@ -66,6 +66,18 @@ Einstellungen setzt 900) oder `chat_warten` mit kurzem `timeout` aufrufen. Ein a
 Sitzung liegt in `doku/modellbau_session_beispiel.md`; die App zeigt den Startauftrag aus einer frei wählbaren Datei
 (Standard `<werkstatt>/../planung/modellbau_session.md`, oder Umgebungsvariable `KNETOMATI_STARTAUFTRAG`).
 
+### Gespräche aus dem schwebenden Chat (CH1)
+Timo kann auf jeder Seite über den schwebenden Chat fragen oder diskutieren. Solche Nachrichten tragen zusätzliche Felder:
+`gespraech` (Faden-ID), `gespraech_art` (`frage` | `umsetzen`), `anhaenge` (Kontext, den Timo hineingezogen hat:
+Modell/Version, Auftrag, Rezept, Bild, Datei, Wunsch, Seite) und gegebenenfalls `an`.
+
+* `gespraech_art = frage` (❓ Frage/Diskussion): **nur antworten, nichts bauen**. `chat_offen`/`chat_warten` liefern dann
+  `frage_hinweis`. Gebaut wird erst nach einer Nachricht mit `gespraech_art = umsetzen` im selben Gespräch (Timos Knopf
+  „🛠 so umsetzen“, `art: wunsch`, `antwort_auf` = deine Antwort).
+* Antworten mit `antwort_auf` landen automatisch im Gespräch der beantworteten Nachricht.
+* `an = planer`: Fragen an den Planer (Programmentwicklung). `chat_offen` und `chat_warten` liefern sie nie, `chat_lesen`
+  zeigt sie zur Information. Wie der Planer geweckt wird und antwortet: `doku/PLANER_BENACHRICHTIGUNG.md`.
+
 ### Bewertungsrunden (RU1)
 Timo geht in „Entscheiden“ (oder in 3D) mehrere Modelle nacheinander durch und bezieht sich dabei auf andere („Scheiben
 wie beim Kleinwagen“). Alles, was er in einem Rutsch entscheidet, ist eine **Runde** (`projekte/<id>/runden.jsonl`,

@@ -36,6 +36,8 @@ chat_warten runde_laeuft=true, nicht mit dem Bauen anfangen, sondern warten, bis
 runde_lesen(projekt) → Plan zur Runde mit chat_schreiben(antwort_auf=[Abschlussnachricht]) (je Modell + „Querbezüge“) → bauen.
 Rezeptbuch: Vor jedem neuen Modell rezepte_suchen(text, art) → rezept_holen(id, projekt) (Vorlage-Code, Tipps, Vorbilder).
 Beim Ablegen landen die Erzeuger-Skripte als Bauplan in versionen/vN/erzeuger/ (bauplan_ablegen, bauplan_lesen).
+Vor jeder Meldung „liegt zur Abnahme“: aenderungen_ablegen(projekt, bereich, modell, kurz, wuensche) – jeder Wunsch zur
+Vorversion mit Status (umgesetzt|teilweise|nicht umgesetzt|Rückfrage) und Erklärung in Klartext ohne Fachbegriffe.
 Gelungene, abgenommene Bauweisen: rezept_vorbild bzw. rezept_anlegen (Vorschlag, Timo gibt frei)."""
 
 _S = {"type": "string"}
@@ -151,6 +153,24 @@ TOOLS = [
     ("version_bewerten", "Prüfliste einer Version (Standard: neueste) gegen den Auftrag. Kein Abnehmen.",
      _schema({"projekt": _S, "bereich": _S, "modell": _S, "version": {"type": "integer"}, "auftrag": _S},
              ["projekt", "bereich", "modell"]), True),
+    ("aenderungen_ablegen", "Änderungsbericht „Was ist neu in vN“ (Pflicht vor der Meldung zur Abnahme): kurz (1–2 Sätze), "
+     "je Wunsch der Vorversion status umgesetzt|teilweise|nicht umgesetzt|Rückfrage und umsetzung – in Timos Sprache, ohne "
+     "Fachbegriffe, Dateinamen oder Code. Ohne kurz bzw. mit nur_vorlage=true: liefert nur die vorbelegten Wünsche "
+     "(wunsch_id, markierung, text) und einen vorhandenen Bericht. Ersetzt einen vorhandenen Bericht.",
+     _schema({"projekt": _S, "bereich": _S, "modell": _S,
+              "version": {"type": "integer", "description": "Version mit dem Bericht (Standard: neueste)"},
+              "kurz": {"type": "string", "description": "1–2 Sätze, was neu ist"},
+              "wuensche": {"type": "array", "items": {"type": "object", "properties": {
+                  "wunsch_id": _S, "markierung": {"type": "integer"},
+                  "status": {"type": "string", "enum": ["umgesetzt", "teilweise", "nicht umgesetzt", "Rückfrage"]},
+                  "umsetzung": {"type": "string", "description": "wie es gemacht wurde, Klartext"},
+                  "text": {"type": "string", "description": "nur für Wünsche, die nicht vorbelegt sind"},
+                  "bild": {"type": "string", "description": "optional: Pfad zu einem Vorher/Nachher-Bild"}}}},
+              "sonstiges": {"type": ["array", "string"], "items": _S, "description": "Änderungen, die Timo nicht gewünscht hat"},
+              "offen": {"type": ["array", "string"], "items": _S, "description": "was offen bleibt"},
+              "quell_version": {"type": "integer", "description": "Vorversion der Wünsche (Standard: nächstältere)"},
+              "nur_vorlage": {"type": "boolean"}},
+             ["projekt", "bereich", "modell"]), False),
     ("rundum_ansehen", "360°-Foto ansehen (Equirect 2:1, Doppel-Fischauge oder .insp): Format, Stitch-Parameter "
      "(Doppel-Fischauge wird automatisch entzerrt, Naht und Horizont geschätzt), Equirect-Vorschau, 8 Ansichten "
      "rundherum und Fassaden-Vorschläge (yaw/pitch/fov) als Bilder.",
@@ -239,7 +259,7 @@ TOOLS = [
               "grenze": {"type": "integer", "description": "nur die letzten n (Standard 50)"},
               "bilder": {"type": "boolean", "description": "Bilder der Nachrichten mitschicken (höchstens 6)"}}, []), True),
     ("chat_schreiben", "Nachricht in den Werkstatt-Chat schreiben (als KI). antwort_auf = IDs der Nachrichten, die damit beantwortet "
-     "sind (dann zählen sie in chat_offen nicht mehr); frage=true markiert eine Rückfrage an Timo. Bilder als Dateipfade "
+     "sind (dann zählen sie in chat_offen nicht mehr; die Antwort landet automatisch im selben Gespräch); frage=true markiert eine Rückfrage an Timo. Bilder als Dateipfade "
      "(werden verkleinert in den Chat kopiert).",
      _schema({"projekt": _PROJEKT_CHAT, "text": _S, "bezug": _BEZUG,
               "bilder": {"type": "array", "items": {"type": "string"}},
@@ -249,7 +269,10 @@ TOOLS = [
     ("chat_offen", "Was wartet: Timo-Nachrichten ohne Antwort (an_ki – z. B. Wünsche aus „Nachbessern“ mit Bild der Stelle, "
      "Kategorie und Pose; dazu Hinweise des Planers, von: planer, die ebenso per antwort_auf beantwortet werden) und eigene Rückfragen, die Timo noch nicht beantwortet hat (fragen_an_timo). Ohne projekt: alle "
      "Chats. Beantwortet ist ein Wunsch durch chat_schreiben(antwort_auf=[id]) oder markierung_erledigt. Vorbild-Bilder von "
-     "Timo (vorbilder_pfade, bilder_info[].vorbild=true) sind Gestaltungsvorgaben: daran orientieren, nie als Textur übernehmen.",
+     "Timo (vorbilder_pfade, bilder_info[].vorbild=true) sind Gestaltungsvorgaben: daran orientieren, nie als Textur übernehmen. "
+     "gespraech_art=frage (❓ Frage/Diskussion aus dem schwebenden Chat): nur antworten, nichts bauen – erst bei "
+     "gespraech_art=umsetzen („🛠 so umsetzen“). anhaenge = Kontext, den Timo hineingezogen hat (Modell, Version, Auftrag, "
+     "Rezept, Bild, Datei, Wunsch). Nachrichten an den Planer (an=planer) kommen hier nie.",
      _schema({"projekt": _PROJEKT_CHAT, "bilder": {"type": "boolean", "description": "Bilder mitschicken (Standard ja, höchstens 6)"}}, []), True),
     ("chat_warten", "Blockiert, bis im Chat etwas Neues steht (nicht von der KI selbst) oder der Timeout um ist – ohne "
      "Dauerabfrage. Rückgabe: neu (Nachrichten mit projekt), stand ({projekt: nr} für den nächsten Aufruf als seit), timeout.",
@@ -525,6 +548,22 @@ def call_tool(name: str, args: dict) -> dict:
             from core.dienste import vorbereitung
             return _text(vorbereitung.version_bewerten(a["projekt"], a["bereich"], a["modell"],
                                                        a.get("version"), a.get("auftrag")))
+        if name == "aenderungen_ablegen":   # AE1
+            from core.dienste import aenderungen
+            md = projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"])
+            vs = projekte.versionen_liste(md)
+            n = a.get("version", vs[-1] if vs else None)
+            if n is None:
+                raise ValueError("Das Modell hat noch keine Version")
+            vd = projekte.version_pfad(a["projekt"], a["bereich"], a["modell"], n)
+            if a.get("nur_vorlage") or not str(a.get("kurz") or "").strip():
+                q = a.get("quell_version") or aenderungen.quell_version(vd)
+                return _text({"version": n, "quell_version": q, "wuensche": aenderungen.wuensche_vorbelegen(vd, q),
+                              "bericht": aenderungen.lesen(vd),
+                              "hinweis": "Zum Ablegen kurz und je Wunsch status + umsetzung angeben (Klartext ohne Fachbegriffe)."})
+            erg = aenderungen.ablegen(vd, a["kurz"], a.get("wuensche"), a.get("sonstiges"), a.get("offen"),
+                                      quell=a.get("quell_version"), wer=_KI.get("name") or "ki")
+            return _text({"version": n, **erg})
         if name == "freilauf_pruefen":
             from core.dienste import freilauf
             md = projekte.modell_pfad(a["projekt"], a["bereich"], a["modell"])
@@ -688,6 +727,8 @@ def _chat(name: str, a: dict) -> dict:
                 out[p or ""] = {k: [chat.mit_pfaden(p, m) for m in v] for k, v in o.items()}
                 alle_msgs += out[p or ""]["an_ki"]
                 chat.ki_abgeholt_setzen(p, o["an_ki"])
+        if any(m.get("gespraech_art") == "frage" for m in alle_msgs):       # CH1: ❓ Frage/Diskussion – nur antworten
+            out = dict(out, frage_hinweis=chat.FRAGE_HINWEIS)
         rl = _runden_laufend(liste)
         if rl:
             out = dict(out, runde_laeuft=True, runden=rl, runden_hinweis=_RUNDE_HINWEIS)
@@ -711,7 +752,7 @@ def _chat(name: str, a: dict) -> dict:
                 puls()
             _runden_pruefen(projekt)
         try:
-            erg = chat.warten([projekt] if projekt else None, timeout, seit, herzschlag=nebenbei)
+            erg = chat.warten([projekt] if projekt else None, timeout, seit, herzschlag=nebenbei)   # CH1: ohne Planer-Gespräche
         finally:
             if _ALS_SERVER:
                 ki_verbindung.melden(wartet=False)
@@ -720,6 +761,8 @@ def _chat(name: str, a: dict) -> dict:
             je.setdefault(m.get("projekt") or None, []).append(m)
         for p, ms in je.items():
             chat.ki_abgeholt_setzen(p, ms)
+        if any(m.get("gespraech_art") == "frage" for m in erg.get("neu") or []):
+            erg["frage_hinweis"] = chat.FRAGE_HINWEIS
         rl = _runden_laufend([projekt] if projekt else [p for p in chat.chats() if p])
         erg["runde_laeuft"] = bool(rl)
         if rl:

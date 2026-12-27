@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
 from app import kern
@@ -255,6 +255,37 @@ def md_aufbereiten(text: str) -> str:
     return "\n".join(out)
 
 
+
+
+def absender_text(absender) -> str:
+    """AE1: Absender für die Karte: „von Spiel-Session · Paket X, auf Timos Wunsch …“ – Hauptname zuerst, der Zusatz
+    in Klammern danach (die Karte kürzt am Ende mit „…“; der ganze Text steht im Tooltip der Karte)."""
+    t = " ".join(str(absender or "").split())
+    if t.lower() == "timo":
+        t = "Timo"
+    haupt, _, rest = t.partition(" (")
+    rest = rest.rstrip(")").strip()
+    return "von " + haupt.strip() + (f" · {rest}" if rest else "")
+
+
+class _GekuerztLabel(QLabel):
+    """Einzeiliges Label, das bei Platzmangel mit „…“ gekürzt gezeichnet wird und die Karte nie verbreitert."""
+
+    def __init__(self, text: str, rolle: str | None = None):
+        super().__init__(text)
+        if rolle:
+            self.setProperty("rolle", rolle)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(10)
+
+    def paintEvent(self, e):
+        if self.width() >= self.sizeHint().width():
+            return super().paintEvent(e)
+        p = QPainter(self)
+        r = self.contentsRect()
+        t = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width())
+        self.style().drawItemText(p, r, int(self.alignment()), self.palette(), self.isEnabled(), t, self.foregroundRole())
 
 
 class _Karte(QFrame):
@@ -734,15 +765,14 @@ class AuftraegeAnsicht(QWidget):
         if a.get("weg") == "skript":
             m.setToolTip(SKRIPT_TIPP)
         meta.addWidget(m)
-        absender = label(a.get("absender", ""), "klein")
-        absender.setToolTip(f"Absender: {a.get('absender', '')}")
-        absender.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)    # lange Absender dürfen die Karte nicht verbreitern
-        absender.setMinimumWidth(10)                                         # (sonst wird der Titel falsch umbrochen und abgeschnitten)
-        meta.addWidget(absender)
         if a.get("nacht"):
             meta.addWidget(label("🌙 Nacht", "klein"))
         meta.addStretch(1)
         v.addLayout(meta)
+        if str(a.get("absender") or "").strip():       # AE1: Absender in eigener Zeile, bei Platzmangel mit „…“ gekürzt
+            absender = _GekuerztLabel(absender_text(a.get("absender")), "klein")
+            absender.setObjectName("karte_absender")
+            v.addWidget(absender)
         if a.get("weg") == "skript" and st in ("eingang", "zurueck"):
             tun = label("Nicht kneten – Doppelklick, dann „Von KI bauen lassen“", "klein", wort=True)
             tun.setObjectName("karte_skript_hinweis")
@@ -771,8 +801,11 @@ class AuftraegeAnsicht(QWidget):
             f._ki = ki
         for w in f.findChildren(QWidget):
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)      # Maus-Ereignisse gehören der Karte
-        if a.get("weg") == "skript":
-            f.setToolTip(SKRIPT_TIPP)                                   # Kinder lassen die Maus durch: Tipp an der Karte
+        tipp = [SKRIPT_TIPP] if a.get("weg") == "skript" else []     # Kinder lassen die Maus durch: Tipp an der Karte
+        if str(a.get("absender") or "").strip():
+            tipp.append(f"Absender: {a['absender']}")
+        if tipp:
+            f.setToolTip("\n\n".join(tipp))
         f.geklickt.connect(lambda a=a: self._waehle(a))
         f.doppelt.connect(lambda a=a: self._oeffnen(a))
         f.menue.connect(lambda pos, a=a: self._menue(a, pos))

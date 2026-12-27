@@ -128,6 +128,10 @@ class RezepteAnsicht(QWidget):
         self.liste.setMinimumWidth(240)
         self.liste.setSpacing(3)
         self.liste.currentItemChanged.connect(self._auswahl)
+        from app.ui import chat_kontext                 # CH1: Rezepte in den schwebenden Chat ziehen
+        chat_kontext.ziehbar(self.liste, lambda it: [{"art": "rezept", "rezept": it.data(Qt.UserRole)[0],
+                                                       "titel": it.text().split("  ", 1)[-1].strip()}]
+                             if it.data(Qt.UserRole) else [])
         teiler.addWidget(self.liste)
         sc = QScrollArea()
         sc.setWidgetResizable(True)

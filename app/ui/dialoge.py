@@ -585,3 +585,31 @@ class BildWarnDialog(_Dialog):
     def _fertig(self, wahl: str):
         self.wahl = wahl
         self.accept()
+
+
+# ---------------------------------------------------------------------------
+class WunschAendernDialog(_Dialog):
+    """„✎ Ändern“ an einem Wunsch: großes, mehrzeiliges Feld mit dem ganzen Text (Timo 27.12.: das einzeilige
+    Eingabefeld zeigte nur einen Ausschnitt). Größe änderbar, 🎤 zum Diktieren, Strg+Enter übernimmt."""
+
+    def __init__(self, parent, nr, text: str, frage: str = "Was soll sich an dieser Stelle ändern?"):
+        super().__init__(parent, f"✎ Wunsch {nr} ändern", breite=640)
+        self.setSizeGripEnabled(True)
+        self.feld(frage)
+        self.text = textfeld(hoehe=220, platzhalter="Dein Wunsch … (🎤 zum Diktieren)")
+        self.text.setPlainText(text or "")
+        self.text.setMinimumHeight(180)
+        self.l.addWidget(mit_mikro(self.text), 1)
+        self.fuss("Übernehmen", self._ok, diktat=self.text, leer_ok=False)
+        self.resize(680, 420)
+        self.text.setFocus()
+        c = self.text.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        self.text.setTextCursor(c)
+
+    def _ok(self):
+        if self.text.toPlainText().strip():
+            self.accept()
+
+    def wert(self) -> str:
+        return self.text.toPlainText().strip()

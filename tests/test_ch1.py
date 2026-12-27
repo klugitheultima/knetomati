@@ -275,3 +275,335 @@ def test_keine_pfade_oder_adressen():
 
 
 from tests.test_gui import fenster, ws  # noqa: E402,F401
+
+
+# ================================================================ CH1 (27.12.): schwebender Chat, Gespräche, Planer als Partner
+def _planer_skript(tmp_path, stdin=False):
+    """Kleines Ersatzprogramm für den Weckbefehl: schreibt Argumente (und stdin) in eine Datei."""
+    aus = tmp_path / "geweckt.json"
+    skript = tmp_path / "wecken.py"
+    skript.write_text(
+        "import json, sys\n"
+        f"daten = sys.stdin.read() if {stdin!r} else ''\n"
+        f"json.dump({{'argv': sys.argv[1:], 'stdin': daten}}, open({str(aus)!r}, 'w'))\n", encoding="utf-8")
+    return skript, aus
+
+
+def _einstellen(befehl, **mehr):
+    from core import pfade
+    (pfade.daten()).mkdir(parents=True, exist_ok=True)
+    (pfade.daten() / chat.PLANER_EINSTELLUNG).write_text(json.dumps(dict(befehl=befehl, **mehr)), encoding="utf-8")
+
+
+def _bis(fn, sek=10.0):
+    ende = time.monotonic() + sek
+    while time.monotonic() < ende:
+        if fn():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_planer_gespraech_nicht_fuer_modellbau_und_antwort_an_timo():
+    p = _projekt()
+    g = chat.neue_gespraech_id()
+    f = chat.schreiben(p, "timo", "Wie exportiere ich alles?", name="Timo", an="planer", gespraech=g, gespraech_art="frage")
+    assert f["an"] == "planer" and f["braucht_antwort"] and chat.kanal(f) == "planer"
+    assert chat.offen(p)["an_ki"] == []                                     # nie an die Modellbau-KI
+    assert [m["id"] for m in chat.offen_planer(p)] == [f["id"]]
+    assert chat.zustellung(f, chat.ki_lesestand(p), chat.beantwortete_ids(p)) == "gesendet"
+    a = chat.planer_schreiben(p, "Über Projekt → Exportieren.", antwort_auf=[f["id"]])
+    assert a["gespraech"] == g and a["an"] == "planer" and a["gespraech_art"] == "frage" and not a.get("braucht_antwort")
+    assert chat.offen_planer(p) == [] and chat.offen(p)["an_ki"] == []
+    assert chat.zustellung(f, chat.ki_lesestand(p), chat.beantwortete_ids(p)) == "beantwortet"
+    assert chat.ungelesen(p) == 1 and not chat.ist_gelesen(a, chat.lesestand(p))      # Antwort ist für Timo neu
+    hinweis = chat.planer_schreiben(p, "Hinweis an die KI")                  # ohne Gespräch: wie bisher an die KI
+    assert chat.kanal(hinweis) == "modellbau" and [m["id"] for m in chat.offen(p)["an_ki"]] == [hinweis["id"]]
+    gs = chat.gespraeche(p)
+    assert gs[0]["id"] == g and gs[0]["an"] == "planer" and gs[0]["n"] == 2 and gs[0]["titel"].startswith("Wie exportiere")
+    assert chat.lesen(p, filt={"gespraech": g}) and len(chat.lesen(p, filt={"an": "planer"})) == 2
+    with pytest.raises(ValueError):
+        chat.schreiben(p, "timo", "x", an="jemand")
+    with pytest.raises(ValueError):
+        chat.schreiben(p, "timo", "x", gespraech_art="bauen")
+
+
+def test_ki_antwort_landet_im_gespraech_und_anhaenge():
+    p = _projekt()
+    g = chat.neue_gespraech_id()
+    f = chat.schreiben(p, "timo", "Warum so dick?", gespraech=g, gespraech_art="frage",
+                       anhaenge=[{"art": "version", "modell": "kiste", "version": "v2", "geheim": "weg"},
+                                 {"art": "unbekannt", "titel": "weg"}, {"art": "seite", "seite": "werkstatt"}])
+    assert f["anhaenge"] == [{"art": "version", "modell": "kiste", "version": 2}, {"art": "seite", "seite": "werkstatt"}]
+    k = chat.schreiben(p, "ki", "Weil das Bild es so zeigt.", antwort_auf=[f["id"]])
+    assert k["gespraech"] == g and k["gespraech_art"] == "frage" and "an" not in k
+    assert chat.offen(p)["an_ki"] == []
+
+
+def test_warten_und_mcp_ohne_planer_gespraech():
+    p = _projekt()
+    st = chat.warten([p], timeout=0.05, schlaf=0.02)
+    chat.schreiben(p, "timo", "An den Planer", an="planer")
+    erg = chat.warten([p], timeout=0.3, seit=st["stand"], schlaf=0.02)
+    assert erg["timeout"] and erg["neu"] == []                               # weckt die Modellbau-KI nicht
+    g = chat.neue_gespraech_id()
+    f = chat.schreiben(p, "timo", "Nur eine Frage", gespraech=g, gespraech_art="frage")
+    erg = _daten(_rpc("chat_warten", projekt=p, timeout=5, seit=st["stand"]))
+    assert [m["id"] for m in erg["neu"]] == [f["id"]] and "frage_hinweis" in erg
+    o = _daten(_rpc("chat_offen", projekt=p, bilder=False))
+    assert [m["id"] for m in o[p]["an_ki"]] == [f["id"]] and o["frage_hinweis"] == chat.FRAGE_HINWEIS
+    lr = _daten(_rpc("chat_lesen", projekt=p))                                # lesen zeigt alles …
+    assert any(m.get("an") == "planer" for m in lr["nachrichten"])
+    planer = next(m for m in chat.lesen(p) if m.get("an") == "planer")      # … „abgeholt“ gilt nur für die eigenen
+    assert chat.zustellung(planer, chat.ki_lesestand(p), set()) == "gesendet"
+
+
+def test_planer_benachrichtigung_befehl_ohne_shell(tmp_path):
+    p = _projekt()
+    assert not chat.planer_wird_benachrichtigt()
+    chat.schreiben(p, "timo", "ohne Einstellung", an="planer")
+    from core import pfade
+    assert not (pfade.daten() / chat.PLANER_POST).exists()                  # ohne Einstellung passiert nichts
+    skript, aus = _planer_skript(tmp_path)
+    falle = tmp_path / "falle"
+    _einstellen([sys.executable, str(skript), "{datei}", "{id}", "{projekt}", "{gespraech}"])
+    assert chat.planer_wird_benachrichtigt()
+    text = f'Hallo $(touch {falle}) `touch {falle}`; "Anführung" {{datei}}'
+    g = chat.neue_gespraech_id()
+    m = chat.schreiben(p, "timo", text, an="planer", gespraech=g)
+    assert _bis(lambda: aus.exists())
+    argv = json.loads(aus.read_text())["argv"]
+    assert argv[1:] == [m["id"], p, g] and not falle.exists()
+    post = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    assert post["text"] == text and post["id"] == m["id"] and post["antworten_mit"][-1] == m["id"]
+    assert _bis(lambda: chat.zustellung(m, chat.ki_lesestand(p), set()) == "abgeholt")   # „an Planer gemeldet“
+    assert chat.ki_lesestand(p)["bis_nr"] == 0                               # Lesezeiger der KI bleibt
+    # stdin statt Argument; Nachrichten an die KI wecken den Planer nicht
+    aus.unlink()
+    skript, aus = _planer_skript(tmp_path, stdin=True)
+    _einstellen([sys.executable, str(skript)], eingabe="stdin")
+    chat.schreiben(p, "timo", "An die KI")
+    time.sleep(0.3)
+    assert not aus.exists()
+    chat.schreiben(p, "timo", "Über stdin", an="planer")
+    assert _bis(lambda: aus.exists() and json.loads(aus.read_text())["stdin"])
+    assert json.loads(json.loads(aus.read_text())["stdin"])["text"] == "Über stdin"
+    _einstellen("kein Shell-String")                                          # ungültig: wie nicht eingerichtet
+    assert not chat.planer_wird_benachrichtigt()
+
+
+def test_planer_cli_antwort_findet_chat_und_gespraech(werkstatt_tmp):
+    p = _projekt()
+    g = chat.neue_gespraech_id()
+    f = chat.schreiben(p, "timo", "Frage an den Planer", an="planer", gespraech=g)
+    env = dict(os.environ, KNETOMATI_WERKSTATT=str(werkstatt_tmp))
+    r = subprocess.run([sys.executable, "-m", "core.dienste.chat", "planer-offen"], cwd=PROG, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and [m["id"] for m in json.loads(r.stdout)] == [f["id"]]
+    assert chat.main(["planer", "-", "Antwort vom Planer", "--antwort-auf", f["id"]]) == 0   # „-“: Chat wird gefunden
+    a = chat.lesen(p)[-1]
+    assert a["von"] == "planer" and a["gespraech"] == g and a["an"] == "planer" and a["antwort_auf"] == [f["id"]]
+    assert chat.offen_planer(p) == [] and chat.lesen(None) == []
+    assert chat.main(["planer", p, "Noch was", "--gespraech", g]) == 0
+    assert chat.lesen(p)[-1]["an"] == "planer" and chat.lesen(p)[-1]["gespraech"] == g
+
+
+def test_kontext_chips_aus_mime_und_bezug(tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl
+    from app.ui import chat_kontext as ck
+    from app.ui.chat import bezug_aus_chips
+    from tests.test_gui import png
+    bild = tmp_path / "muster.png"
+    png(bild)
+    datei = tmp_path / "notiz.txt"
+    datei.write_text("x")
+    md = ck.mime_fuer([{"art": "rezept", "rezept": "r1", "titel": "Kiste"}])
+    md.setData(ck.MIME_AUFTRAG, b"a-1\nfreigegeben")
+    md.setUrls([QUrl.fromLocalFile(str(bild)), QUrl.fromLocalFile(str(datei))])
+    assert ck.kann(md) and not ck.kann(QMimeData())
+    chips = ck.chips_aus_mime(md, None)
+    assert [c["art"] for c in chips] == ["rezept", "auftrag", "bild", "datei"] and chips[1]["auftrag"] == "a-1"
+    assert ck.chip_text({"art": "version", "modell": "kiste", "version": 2}) == "🧊 kiste v2"
+    b = bezug_aus_chips([{"art": "version", "projekt": "anderes", "modell": "x"},
+                         {"art": "version", "projekt": "p", "bereich": "b", "modell": "kiste", "version": 2},
+                         {"art": "auftrag", "auftrag": "a-1"}], "p")
+    assert b == {"bereich": "b", "modell": "kiste", "version": 2, "auftrag": "a-1"}
+
+
+def test_umsetzbar_nur_juengste_antwort_bis_umsetzen():
+    from app.ui.chat import umsetzbar_markieren
+    ms = [{"id": "1", "von": "timo", "gespraech": "g", "gespraech_art": "frage"},
+          {"id": "2", "von": "ki", "gespraech": "g", "gespraech_art": "frage"},
+          {"id": "3", "von": "ki", "gespraech": "g", "gespraech_art": "frage"},
+          {"id": "4", "von": "planer", "an": "planer", "gespraech": "h", "gespraech_art": "frage"},
+          {"id": "5", "von": "ki", "gespraech_art": "frage"}]
+    assert [m["id"] for m in umsetzbar_markieren(ms) if m.get("_umsetzbar")] == ["3", "4"]
+    ms = [dict(m, _umsetzbar=False) for m in ms] + [{"id": "6", "von": "timo", "gespraech": "g", "gespraech_art": "umsetzen"}]
+    assert [m["id"] for m in umsetzbar_markieren(ms) if m.get("_umsetzbar")] == ["4"]
+
+
+# ---------------------------------------------------------------- schwebender Chat (Oberfläche)
+def _rechteck(w, bezug):
+    from PySide6.QtCore import QPoint, QRect
+    return QRect(w.mapTo(bezug, QPoint(0, 0)), w.size())
+
+
+def test_schwebechat_minimiert_offen_ort_und_leiste(fenster, ws):
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtWidgets import QAbstractButton
+    from app import merker
+    from app.ui import chat_schwebend as cs
+    from tests.test_gui import modell_mit_version, warte
+    pid, b, m, n, vd = modell_mit_version(ws)
+    f = fenster
+    f.kontext.setze_projekt(pid)
+    f.kontext.waehle(b, m, n)
+    f.zeige("werkstatt")
+    sc = f.schwebechat
+    w = f.centralWidget()
+    assert warte(lambda: sc.knopf.isVisible(), 3) and not sc.ist_offen()
+    feste = [_rechteck(x, w) for x in (f.navleiste, f._kopf, f.fuss)]
+    seite = _rechteck(f.stapel, w)
+    warte(sek=0.3)
+    k = _rechteck(sc.knopf, w)
+    assert seite.contains(k) and not any(k.intersects(r) for r in feste)
+    for x in f.stapel.currentWidget().findChildren(QAbstractButton):            # kein Knopf der Seite darunter
+        if x.isVisible():
+            assert not k.intersects(_rechteck(x, w)), x.text()
+    assert f.chat_leiste.isVisible()
+    sc.knopf.click()
+    assert warte(lambda: sc.isVisible(), 2) and not f.chat_leiste.isVisible()   # die Leiste tritt zurück
+    warte(sek=0.3)
+    seite = _rechteck(f.stapel, w)                                             # ohne Leiste breiter
+    r = _rechteck(sc, w)
+    assert seite.contains(r) and r.top() >= seite.top() + cs.FREI_OBEN - 1
+    assert not any(r.intersects(x) for x in feste)
+    assert merker.wert(cs.MERKER)["offen"] is True
+    # verschieben und Größe ändern: bleibt im Bereich, wird gemerkt
+    sc.verschieben(QPoint(-500, -500))
+    assert sc.geometry().topLeft() == sc.bereich().topLeft()
+    sc.groesse_aendern(5000, 5000, QRect(sc.geometry()))
+    assert sc.bereich().contains(sc.geometry())
+    sc.platzieren()
+    sc.groesse_aendern(cs.MIN_B + 40, cs.MIN_H + 20, QRect(sc.geometry()))
+    sc.verschieben(QPoint(sc.bereich().left() + 30, sc.bereich().top() + 20))
+    sc.merken()
+    alt = QRect(sc.geometry())
+    sc.platzieren()
+    assert sc.geometry() == alt and merker.wert(cs.MERKER)["breite"] == cs.MIN_B + 40
+    # Esc minimiert
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    sc.panel.eingabe.feld.setFocus()
+    QTest.keyClick(sc.panel.eingabe.feld, Qt.Key_Escape)
+    assert warte(lambda: not sc.isVisible(), 2) and sc.knopf.isVisible() and f.chat_leiste.isVisible()
+    assert merker.wert(cs.MERKER)["offen"] is False
+    # 1184 × 800: Fenster bleibt im Seitenbereich
+    f.resize(1184, 800)
+    sc.oeffnen(True)
+    warte(sek=0.3)
+    seite = _rechteck(f.stapel, w)
+    assert seite.contains(_rechteck(sc, w))
+    # Seite „Chat“: dort ist die Seite selbst der Chat – Fenster und Knopf treten zurück, der Zustand bleibt
+    f.zeige("chat")
+    assert warte(lambda: not sc.isVisible() and not sc.knopf.isVisible(), 2) and sc.ist_offen()
+    f.zeige("auftraege")
+    assert warte(lambda: sc.isVisible(), 2)
+    sc.oeffnen(False)
+
+
+def test_schwebechat_frage_antwort_umsetzen_und_planer(fenster, ws):
+    from tests.test_gui import modell_mit_version, warte
+    pid, b, m, n, vd = modell_mit_version(ws)
+    f = fenster
+    f.kontext.setze_projekt(pid)
+    f.kontext.waehle(b, m, n)
+    f.zeige("werkstatt")
+    sc = f.schwebechat
+    sc.oeffnen(True)
+    warte(sek=0.2)
+    sc.aktuelles_anhaengen()                                                   # Werkstatt: das gezeigte Modell
+    assert sc._chips and sc._chips[0]["modell"] == m and sc._chips[0]["version"] == n
+    sc.panel.eingabe.feld.setPlainText("Geht das schlanker?")
+    sc.panel.eingabe.b_senden.click()
+    assert warte(lambda: chat.lesen(pid, filt={"gespraech": sc.panel.gespraech}), 3)
+    t = chat.lesen(pid, filt={"gespraech": sc.panel.gespraech})[-1]
+    assert t["gespraech_art"] == "frage" and "an" not in t and t["bezug"]["modell"] == m
+    assert t["anhaenge"][0]["modell"] == m and sc._chips == []
+    assert [x["id"] for x in chat.offen(pid)["an_ki"]] == [t["id"]]
+    k = chat.schreiben(pid, "ki", "Ja, Klinge auf 8 mm.", name="KI", antwort_auf=[t["id"]])
+    f._chat_sig = None
+    f.chat_pruefen()
+    assert warte(lambda: any(bl.b_umsetzen is not None for bl in sc.panel.verlauf.blasen), 3)
+    blase = next(bl for bl in sc.panel.verlauf.blasen if bl.b_umsetzen is not None)
+    assert blase.m["id"] == k["id"]
+    blase.b_umsetzen.click()
+    u = chat.lesen(pid)[-1]
+    assert u["von"] == "timo" and u["art"] == "wunsch" and u["gespraech_art"] == "umsetzen" and u["antwort_auf"] == [k["id"]]
+    assert u["gespraech"] == t["gespraech"] and sc.panel.gespraech_art == "umsetzen" and sc.art.index() == 1
+    assert warte(lambda: all(bl.b_umsetzen is None for bl in sc.panel.verlauf.blasen), 3)
+    # Partner wechseln: Gespräch hat Nachrichten → neues Gespräch mit dem Planer
+    erstes = sc.panel.gespraech
+    sc.partner.knoepfe[1].click()
+    assert sc.panel.gespraech != erstes and sc.panel.an == "planer"
+    assert "nicht automatisch benachrichtigt" in sc.hinweis.text()
+    sc.panel.eingabe.feld.setPlainText("Warum ruckelt die 3D-Ansicht?")
+    sc.panel.eingabe.b_senden.click()
+    assert warte(lambda: chat.offen_planer(pid), 3)
+    assert chat.offen_planer(pid)[0]["gespraech"] == sc.panel.gespraech
+    assert [x["id"] for x in chat.offen(pid)["an_ki"]] == [u["id"]]           # Planer-Frage nicht für die KI
+    # Gesprächsauswahl: beide Fäden, Wechsel zurück stellt Partner und Art wieder her
+    ids = [sc.gespraeche.itemData(i) for i in range(sc.gespraeche.count())]
+    assert erstes in ids and sc.panel.gespraech in ids
+    sc.gespraeche.setCurrentIndex(ids.index(erstes))
+    sc._gespraech_gewaehlt()
+    assert sc.panel.gespraech == erstes and sc.panel.an is None and sc.partner.index() == 0
+    # Neues Gespräch: leer, Art wieder „Frage“
+    sc.b_neu.click()
+    assert sc.panel.gespraech not in ids and sc.panel.gespraech_art == "frage" and sc.art.index() == 0
+    assert sc.gespraeche.currentText().startswith("✨")
+
+
+def test_schwebechat_ablegen_und_projektbaum_ziehbar(fenster, ws, tmp_path):
+    from PySide6.QtCore import QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+    from app.ui import chat_kontext as ck
+    from tests.test_gui import modell_mit_version, png, warte
+    pid, b, m, n, vd = modell_mit_version(ws)
+    f = fenster
+    f.kontext.setze_projekt(pid)
+    sc = f.schwebechat
+    sc.oeffnen(True)
+    warte(sek=0.2)
+    bild = tmp_path / "vorlage.png"
+    png(bild)
+    md = ck.mime_fuer([{"art": "modell", "projekt": pid, "bereich": b, "modell": m}])
+    md.setUrls([QUrl.fromLocalFile(str(bild))])
+    ev = QDropEvent(QPointF(20, 20), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    sc.dropEvent(ev)
+    assert [c["art"] for c in sc._chips] == ["modell", "bild"]
+    assert any(ch.objectName() == "schwebechat_chip" for ch in sc.chipzeile.findChildren(type(sc.b_aktuell)))
+    sc.panel.eingabe.b_senden.click()                                          # nur Anhänge, ohne Text
+    assert warte(lambda: chat.lesen(pid, filt={"gespraech": sc.panel.gespraech}), 3)
+    t = chat.lesen(pid, filt={"gespraech": sc.panel.gespraech})[-1]
+    assert t["bilder"] and t["text"].startswith("📎") and t["bezug"]["modell"] == m
+    # Projektbaum: Modell-Einträge liefern Chips, Projekte/Bereiche nicht
+    baum = f.baum
+    from app.ui.projektbaum import ROLLE
+    from PySide6.QtWidgets import QTreeWidgetItemIterator
+    it = QTreeWidgetItemIterator(baum.baum)
+    arten = {}
+    while it.value():
+        d = it.value().data(0, ROLLE)
+        arten[d[0]] = baum._chat_chips(it.value())
+        it += 1
+    assert arten["projekt"] == [] and arten["bereich"] == []
+    assert arten["modell"][0]["modell"] == m and arten["modell"][0]["projekt"] == pid
+
+
+def test_neue_dateien_ohne_pfade_oder_adressen():
+    for datei in ("app/ui/chat_schwebend.py", "app/ui/chat_kontext.py", "doku/PLANER_BENACHRICHTIGUNG.md"):
+        text = (PROG / datei).read_text(encoding="utf-8")
+        for verboten in ("/" + "home/", "/" + "media/"):
+            assert verboten not in text, datei
+        assert not re.search(r"[\w.]+@[\w-]+\.(de|com|org|net)\b", text), datei

@@ -23,6 +23,21 @@ Schlüssel wird nie zweimal geschrieben.
 wie Timos Nachrichten in ``offen()["an_ki"]``, bis eine KI-Nachricht sie per ``antwort_auf`` beantwortet, und haben
 denselben Zustellstatus. Schreiben darf so nur lokaler Python-Code (``planer_schreiben`` bzw.
 ``python -m core.dienste.chat planer <projekt> "<text>"``) – das MCP-Werkzeug ``chat_schreiben`` erlaubt es nicht.
+
+Gespräche und Gesprächspartner (CH1, schwebender Chat):
+
+* ``an``: ``"modellbau"`` (Standard, Feld fehlt) oder ``"planer"`` – an wen sich ein Gespräch richtet. ``offen()["an_ki"]``,
+  ``chat_offen`` und ``chat_warten`` der Modellbau-KI sehen nur ``an=modellbau``. Nachrichten von Timo mit ``an=planer``
+  stoßen den lokal eingestellten Benachrichtigungsbefehl an (``planer_benachrichtigen``, Einstellung
+  ``daten/planer_benachrichtigung.json``, nicht im Repo; Doku: programm/doku/PLANER_BENACHRICHTIGUNG.md). Antworten des
+  Planers in so einem Gespräch (``von=planer, an=planer``) richten sich an Timo: sie zählen für ihn als neu und brauchen
+  keine Antwort der KI.
+* ``gespraech``: ID eines Gesprächsfadens; ``gespraech_art``: ``"frage"`` (❓ Frage/Diskussion – nur antworten, nichts
+  bauen) oder ``"umsetzen"`` (🛠 so umsetzen). Antworten mit ``antwort_auf`` übernehmen ``gespraech``, ``an`` und
+  ``gespraech_art`` der beantworteten Nachricht, wenn sie selbst keine angeben – so landen Antworten von KI und Planer
+  im richtigen Gespräch.
+* ``anhaenge``: Kontext-Chips (hineingezogen oder „📎 Aktuelles anhängen“): ``[{art: modell|version|auftrag|rezept|bild|
+  datei|wunsch|seite, titel, projekt, bereich, modell, version, auftrag, rezept, markierung, pfad, seite}]``.
 """
 from __future__ import annotations
 
@@ -47,6 +62,15 @@ except ImportError:                    # pragma: no cover
 VON = ("timo", "ki", "spiel", "system", "planer")
 AN_KI = ("timo", "planer")             # Absender, deren Nachrichten auf eine Antwort der KI warten (Zustellstatus, offen)
 ARTEN = ("nachricht", "wunsch", "status", "notiz")
+AN = ("modellbau", "planer")           # CH1: Gesprächspartner (Feld ``an``; fehlt = modellbau)
+GESPRAECH_ARTEN = ("frage", "umsetzen")
+ANHANG_ARTEN = ("modell", "version", "auftrag", "rezept", "bild", "datei", "wunsch", "seite")
+ANHANG_FELDER = ("art", "titel", "projekt", "bereich", "modell", "version", "auftrag", "rezept", "markierung", "pfad", "seite")
+FRAGE_HINWEIS = ("❓ Frage/Diskussion: Timo fragt oder will etwas besprechen. Nur antworten (chat_schreiben mit "
+                 "antwort_auf), nichts bauen und keine Aufträge ändern – gebaut wird erst, wenn im selben Gespräch eine "
+                 "Nachricht mit gespraech_art=umsetzen („🛠 so umsetzen“) kommt.")
+PLANER_EINSTELLUNG = "planer_benachrichtigung.json"   # in daten/ (Werkstatt, nicht im Repo)
+PLANER_POST = "planer_post"                          # daten/planer_post/<id>.json: Nachricht für den Planer
 DATEI = "chat.jsonl"
 BILDER = "chat_bilder"
 GELESEN = "chat_gelesen.json"
@@ -68,6 +92,18 @@ STATUS_TEXT = {
 # Notizen, die das Programm selbst schreibt (kein Inhalt von Timo/KI): stehen nur klein unter dem Statuswechsel
 _FLOSKELN = ("in der oberfläche", "in der werkstatt", "in der 3d-ansicht", "automatisch abgeholt", "schnellstart",
              "schnellauftrag", "über mcp freigegeben", "fertig", "farben neu zuordnen", "änderungswünsche")
+
+
+def kanal(m: dict) -> str:
+    """Gesprächspartner einer Nachricht: „planer“ oder „modellbau“ (Feld fehlt = modellbau)."""
+    return "planer" if (m or {}).get("an") == "planer" else "modellbau"
+
+
+def von_timo_seite(m: dict) -> bool:
+    """Nachricht „von Timos Seite“ an einen Gesprächspartner (mit Zustellstatus, zählt nie als neu für Timo): Timo selbst
+    und Hinweise des Planers an die Modellbau-KI. Antworten des Planers im Planer-Gespräch richten sich dagegen an Timo."""
+    von = (m or {}).get("von")
+    return von == "timo" or (von == "planer" and kanal(m) == "modellbau")
 
 
 # ---------------------------------------------------------------------------------------------- Pfade
@@ -216,10 +252,24 @@ def _normal_bezug(projekt: str | None, bezug: dict | None) -> dict:
     return b
 
 
+def _normal_anhaenge(anhaenge) -> list[dict]:
+    """Kontext-Chips säubern: nur bekannte Felder, höchstens 12 (CH1)."""
+    out = []
+    for a in anhaenge or []:
+        if not isinstance(a, dict) or a.get("art") not in ANHANG_ARTEN:
+            continue
+        c = {k: (_nummer(a[k]) if k in ("version", "markierung") else str(a[k]))
+             for k in ANHANG_FELDER if a.get(k) not in (None, "")}
+        if c not in out:
+            out.append(c)
+    return out[:12]
+
+
 def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilder=None, vorbilder=None, bezug: dict | None = None,
               art: str = "nachricht", antwort_auf=None, frage: bool = False, braucht_antwort: bool | None = None,
               arten=None, pose: dict | None = None, status: str | None = None, schluessel: str | None = None,
-              zeit: str | None = None, gelesen: bool = False, extra: dict | None = None) -> dict | None:
+              zeit: str | None = None, gelesen: bool = False, extra: dict | None = None, an: str | None = None,
+              gespraech: str | None = None, gespraech_art: str | None = None, anhaenge=None) -> dict | None:
     """Eine Nachricht anhängen. Rückgabe: die Nachricht – oder None, wenn ``schluessel`` schon vorkommt.
 
     ``bilder``: Pfade zu Bilddateien; sie werden verkleinert nach ``chat_bilder/`` kopiert (fehlende werden ausgelassen).
@@ -228,6 +278,9 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
     ``braucht_antwort`` (Standard: Nachrichten von Timo und vom Planer ja, sonst nein): zählt für ``offen()`` als unbeantwortet an die KI.
     ``gelesen``: gleich als gelesen eintragen (z. B. Übernahme alter Verläufe).
     ``extra``: Rundenfelder (RU1, core/dienste/runden.py): runde, runde_ende, runde_modelle, plan_ok.
+    CH1: ``an`` (modellbau|planer), ``gespraech`` (Faden-ID), ``gespraech_art`` (frage|umsetzen), ``anhaenge``
+    (Kontext-Chips). Mit ``antwort_auf`` und ohne eigene Angabe werden ``an``/``gespraech``/``gespraech_art`` von der
+    beantworteten Nachricht übernommen. Eine Nachricht von Timo an den Planer stößt danach dessen Benachrichtigung an.
     Timos Nachrichten bekommen automatisch ``runde``, solange eine Bewertungsrunde läuft (gestartet wird sie von
     „Nachbessern“ bzw. einem Urteil in der App, nicht von einer Chat-Nachricht);
     antwortet die KI auf eine Rundennachricht (``antwort_auf``), wird ihre Nachricht der „Plan zur Runde“ (``plan_runde``)."""
@@ -235,6 +288,10 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
         raise ValueError(f"Unbekannter Absender: {von} (erlaubt: {', '.join(VON)})")
     if art not in ARTEN:
         raise ValueError(f"Unbekannte Art: {art}")
+    if an not in (None, "") and an not in AN:
+        raise ValueError(f"Unbekannter Gesprächspartner: {an} (erlaubt: {', '.join(AN)})")
+    if gespraech_art not in (None, "") and gespraech_art not in GESPRAECH_ARTEN:
+        raise ValueError(f"Unbekannte Gesprächsart: {gespraech_art}")
     text = str(text or "").strip()
     if not text and not bilder and not vorbilder:
         raise ValueError("Leere Nachricht")
@@ -248,10 +305,20 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
         m["antwort_auf"] = [str(x) for x in ([antwort_auf] if isinstance(antwort_auf, str) else antwort_auf)]
     if frage:
         m["frage"] = True
+    braucht_offen = braucht_antwort is None          # Standard hängt evtl. vom Gespräch ab (Planer-Antwort an Timo)
     if braucht_antwort is None:
         braucht_antwort = von in AN_KI
     if braucht_antwort:
         m["braucht_antwort"] = True
+    if an:
+        m["an"] = an
+    if gespraech:
+        m["gespraech"] = str(gespraech)
+    if gespraech_art:
+        m["gespraech_art"] = gespraech_art
+    ah = _normal_anhaenge(anhaenge)
+    if ah:
+        m["anhaenge"] = ah
     if arten:
         from core.dienste.auftraege import arten_normal
         if arten_normal(arten):
@@ -275,6 +342,14 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
         vorhanden = alle(projekt)
         if schluessel and any(x.get("schluessel") == schluessel for x in vorhanden):
             return None
+        if m.get("antwort_auf"):                   # CH1: Antwort landet im Gespräch der beantworteten Nachricht
+            ziel = next((x for x in reversed(vorhanden) if x.get("id") in m["antwort_auf"]), None)
+            if ziel is not None:
+                for k in ("an", "gespraech", "gespraech_art"):
+                    if k not in m and ziel.get(k):
+                        m[k] = ziel[k]
+        if von == "planer" and kanal(m) == "planer" and braucht_offen:
+            m.pop("braucht_antwort", None)         # Planer antwortet Timo: keine Antwort der KI nötig
         if von == "ki" and m.get("antwort_auf"):
             ziel = next((x for x in vorhanden if x.get("id") in m["antwort_auf"] and x.get("runde_ende")), None)
             if ziel is not None:                   # Antwort auf „Runde abgeschlossen“: der Plan zur Runde
@@ -312,6 +387,8 @@ def schreiben(projekt: str | None, von: str, text: str, *, name: str = "", bilde
             os.fsync(f.fileno())
         if gelesen:
             _gelesen_eintragen(ordner, [mid])
+    if von == "timo" and kanal(m) == "planer" and zeit is None:
+        _still(lambda: planer_benachrichtigen(projekt, m))
     return dict(m, bilder_pfade=[str(ordner / r) for r in rel]) if rel else m
 
 
@@ -335,7 +412,7 @@ def _gelesen_eintragen(ordner: Path, ids: list[str] | None = None, bis_nr: int |
         n = int(m.get("nr") or 0)
         if n <= bis:
             continue
-        if m["id"] in neu or m.get("von") in AN_KI:
+        if m["id"] in neu or von_timo_seite(m):
             bis = n
         else:
             break
@@ -357,8 +434,9 @@ def _cache_fuer(ordner: Path) -> list[dict]:
 
 
 def ist_gelesen(m: dict, stand: dict) -> bool:
-    """Für Timo: eigene Nachrichten und die des Planers (gehen an die KI, kein „neu“-Zähler) gelten als gelesen."""
-    return m.get("von") in AN_KI or int(m.get("nr") or 0) <= stand["bis_nr"] or m.get("id") in stand["ids"]
+    """Für Timo: eigene Nachrichten und Hinweise des Planers an die KI (kein „neu“-Zähler) gelten als gelesen. Antworten
+    des Planers im Planer-Gespräch (CH1) sind dagegen für Timo und zählen als neu."""
+    return von_timo_seite(m) or int(m.get("nr") or 0) <= stand["bis_nr"] or m.get("id") in stand["ids"]
 
 
 def lesestand(projekt: str | None = None) -> dict:
@@ -386,10 +464,13 @@ def ki_lesestand(projekt: str | None = None) -> dict:
         return {"bis_nr": 0, "zeit": "", "ids": {}}
 
 
-def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
+def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict], an: str = "modellbau") -> None:
     """Der MCP-Server hat ``msgs`` an die KI ausgeliefert: Nachrichten von Timo (und vom Planer) darunter gelten als
-    „von KI abgeholt“."""
+    „von KI abgeholt“. CH1: ``an="planer"`` – die Planer-Benachrichtigung lief: Timos Nachricht an den Planer gilt als
+    „an Planer gemeldet“ (der Lesezeiger ``bis_nr`` der KI bleibt dabei unberührt)."""
     msgs = [m for m in msgs or [] if isinstance(m, dict) and m.get("id")]
+    if an == "planer":
+        msgs = [m for m in msgs if kanal(m) == "planer"]
     if not msgs:
         return
     ordner = chat_dir(projekt)
@@ -397,9 +478,10 @@ def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
     with _sperre(ordner):
         s = ki_lesestand(projekt)
         for m in msgs:
-            if m.get("von") in AN_KI:
+            if von_timo_seite(m) and kanal(m) == an:
                 s["ids"].setdefault(str(m["id"]), jetzt)
-        s["bis_nr"] = max(s["bis_nr"], max(int(m.get("nr") or 0) for m in msgs))
+        if an == "modellbau":
+            s["bis_nr"] = max(s["bis_nr"], max(int(m.get("nr") or 0) for m in msgs))
         s["zeit"] = jetzt
         if len(s["ids"]) > 2000:                      # klein halten: die ältesten fallen weg (bis_nr bleibt)
             s["ids"] = dict(sorted(s["ids"].items(), key=lambda kv: kv[1])[-2000:])
@@ -411,7 +493,7 @@ def ki_abgeholt_setzen(projekt: str | None, msgs: list[dict]) -> None:
 def zustellung(m: dict, ki_stand: dict, beantwortet: set) -> str:
     """Zustellstatus einer Nachricht von Timo oder vom Planer: „beantwortet“ (KI-Nachricht mit antwort_auf), „abgeholt“
     (an die KI ausgeliefert) oder „gesendet“. Andere Absender: „“."""
-    if m.get("von") not in AN_KI:
+    if not von_timo_seite(m):
         return ""
     if m.get("id") in beantwortet:
         return "beantwortet"
@@ -421,10 +503,11 @@ def zustellung(m: dict, ki_stand: dict, beantwortet: set) -> str:
 
 
 def beantwortete_ids(projekt: str | None = None) -> set:
-    """IDs, auf die eine KI- oder Spiel-Nachricht mit ``antwort_auf`` antwortet."""
+    """IDs, auf die eine KI- oder Spiel-Nachricht (CH1: oder eine Antwort des Planers im Planer-Gespräch) mit
+    ``antwort_auf`` antwortet."""
     out = set()
     for m in alle(projekt):
-        if m.get("von") in ("ki", "spiel"):
+        if m.get("von") in ("ki", "spiel") or (m.get("von") == "planer" and kanal(m) == "planer"):
             a = m.get("antwort_auf") or []
             out.update([a] if isinstance(a, str) else a)
     return out
@@ -438,7 +521,7 @@ def ungelesen(projekt: str | None = None, filt: dict | None = None) -> int:
 
 # ---------------------------------------------------------------------------------------------- Abfragen
 def passt(m: dict, filt: dict | None) -> bool:
-    """Filter: {modell, bereich, auftrag, von, art}. Leere Werte zählen nicht."""
+    """Filter: {modell, bereich, auftrag, von, art, gespraech, an}. Leere Werte zählen nicht."""
     if not filt:
         return True
     b = m.get("bezug") or {}
@@ -452,6 +535,10 @@ def passt(m: dict, filt: dict | None) -> bool:
         if m.get("von") not in vs:
             return False
     if filt.get("art") and m.get("art") != filt["art"]:
+        return False
+    if filt.get("gespraech") and m.get("gespraech") != filt["gespraech"]:
+        return False
+    if filt.get("an") and kanal(m) != filt["an"]:
         return False
     return True
 
@@ -483,7 +570,8 @@ def _zeitwert(z) -> float:
 
 
 def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
-    """{"an_ki": Timo- und Planer-Nachrichten ohne Antwort (dazu RU1: „Runde abgeschlossen“ mit Rückgaben an die KI),
+    """{"an_ki": Timo- und Planer-Nachrichten an die Modellbau-KI ohne Antwort (dazu RU1: „Runde abgeschlossen“ mit
+    Rückgaben an die KI; CH1: Nachrichten an den Planer, ``an=planer``, nie),
     "fragen_an_timo": Rückfragen der KI ohne Antwort von Timo}.
 
     Beantwortet ist eine Timo-Nachricht, wenn eine spätere KI-Nachricht sie in ``antwort_auf`` nennt oder ihre
@@ -492,10 +580,57 @@ def offen(projekt: str | None = None, filt: dict | None = None) -> dict:
     ms = lesen(projekt, filt=filt)
     beantwortet_ki = {x for m in ms if m.get("von") == "ki" for x in m.get("antwort_auf") or []}
     beantwortet_timo = {x for m in ms if m.get("von") == "timo" for x in m.get("antwort_auf") or []}
-    an_ki = [m for m in ms if (m.get("von") in AN_KI or m.get("runde_ende")) and m.get("braucht_antwort")
-             and m["id"] not in beantwortet_ki and not _markierung_erledigt(projekt, m)]
+    an_ki = [m for m in ms if (von_timo_seite(m) or m.get("runde_ende")) and m.get("braucht_antwort")
+             and kanal(m) == "modellbau" and m["id"] not in beantwortet_ki and not _markierung_erledigt(projekt, m)]
     fragen = [m for m in ms if m.get("von") == "ki" and m.get("frage") and m["id"] not in beantwortet_timo]
     return {"an_ki": an_ki, "fragen_an_timo": fragen}
+
+
+def offen_planer(projekt: str | None = None) -> list[dict]:
+    """CH1: Nachrichten von Timo an den Planer, auf die der Planer noch nicht (per ``antwort_auf``) geantwortet hat."""
+    ms = lesen(projekt)
+    beantwortet = {x for m in ms if m.get("von") == "planer" and kanal(m) == "planer" for x in m.get("antwort_auf") or []}
+    return [m for m in ms if m.get("von") == "timo" and kanal(m) == "planer" and m.get("braucht_antwort")
+            and m["id"] not in beantwortet]
+
+
+def finde_nachricht(mid: str, projekt: str | None = "") -> tuple[str | None, dict] | None:
+    """(Projekt, Nachricht) zur ID – zuerst im angegebenen Chat, dann in allen. None, wenn es sie nicht gibt."""
+    reihe = [projekt or None] if projekt != "" else []
+    reihe += [p for p in chats() if p not in reihe]
+    for p in reihe:
+        try:
+            m = next((x for x in alle(p) if x.get("id") == mid), None)
+        except (FileNotFoundError, OSError):
+            m = None
+        if m is not None:
+            return p, m
+    return None
+
+
+def gespraeche(projekt: str | None = None) -> list[dict]:
+    """CH1: Gesprächsfäden eines Chats, neueste zuerst: {id, an, art (letzte gespraech_art von Timo), titel (erste
+    Nachricht von Timo), n, zeit (letzte Nachricht)}."""
+    out: dict[str, dict] = {}
+    for m in lesen(projekt):
+        g = m.get("gespraech")
+        if not g:
+            continue
+        e = out.setdefault(g, {"id": g, "an": kanal(m), "art": m.get("gespraech_art") or "frage", "titel": "", "n": 0,
+                               "zeit": ""})
+        e["n"] += 1
+        e["zeit"] = m.get("zeit", "") or e["zeit"]
+        if m.get("von") == "timo":
+            if not e["titel"]:
+                e["titel"] = (m.get("text") or "").strip().split("\n")[0][:60]
+            if m.get("gespraech_art"):
+                e["art"] = m["gespraech_art"]
+            e["an"] = kanal(m)
+    return sorted(out.values(), key=lambda e: _zeitwert(e["zeit"]), reverse=True)
+
+
+def neue_gespraech_id() -> str:
+    return "g" + _neue_id()
 
 
 def _markierung_erledigt(projekt: str | None, m: dict) -> bool:
@@ -537,7 +672,7 @@ def mit_pfaden(projekt: str | None, m: dict) -> dict:
 
 
 def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | None = None, nicht_von=("ki",),
-           schlaf: float = 0.5, herzschlag=None, pruefen=None, pruefen_s: float = 10.0) -> dict:
+           schlaf: float = 0.5, herzschlag=None, pruefen=None, pruefen_s: float = 10.0, an: str | None = "modellbau") -> dict:
     """Blockiert, bis in einem der Chats eine neue Nachricht (nicht von ``nicht_von``) steht, höchstens ``timeout`` s.
 
     Kein Dauerlesen: geprüft wird alle ``schlaf`` s nur Größe/Zeitstempel der Dateien (os.stat); gelesen wird erst,
@@ -545,6 +680,8 @@ def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | No
     ``herzschlag``: Funktion, die währenddessen etwa alle 20 s aufgerufen wird (KI bleibt „verbunden“).
     ``pruefen``: Funktion, die etwa alle ``pruefen_s`` s läuft (RU1: abgelaufene Bewertungsrunden abschließen – die
     Abschlussnachricht weckt dann dieses Warten).
+    ``an`` (CH1): nur Nachrichten dieses Gesprächspartners wecken – Standard ``"modellbau"`` (das Warten der Modellbau-KI:
+    alles außer dem Planer-Gespräch); None = alle.
     Rückgabe {"neu": [Nachrichten mit projekt], "stand": {projekt: nr}, "timeout": bool}."""
     liste = list(projekte_) if projekte_ else chats()
     schl = lambda p: p or ""  # noqa: E731
@@ -573,7 +710,7 @@ def warten(projekte_: list | None = None, timeout: float = 50.0, seit: dict | No
             neu = []
             for p in liste:
                 for m in lesen(p, seit=stand[schl(p)], sortiert=False):
-                    if m.get("von") not in (nicht_von or ()):
+                    if m.get("von") not in (nicht_von or ()) and (not an or kanal(m) == an):
                         neu.append(mit_pfaden(p, m))
             if neu:
                 for p in liste:
@@ -840,16 +977,115 @@ def schild(m: dict) -> str:
 
 # ---------------------------------------------------------------------------------------------- Planer (CH1)
 def planer_schreiben(projekt: str | None, text: str, bezug: dict | None = None, *, bilder=None, antwort_auf=None,
-                     braucht_antwort: bool = True) -> dict:
-    """Hinweis des Planers (Entwicklungs-Session) an die Modellbau-KI: weckt ``chat_warten`` und steht in
-    ``chat_offen``, bis die KI ihn per ``antwort_auf`` beantwortet. ``projekt`` None/"" = allgemeiner Chat."""
+                     braucht_antwort: bool | None = None, gespraech: str | None = None, an: str | None = None) -> dict:
+    """Nachricht des Planers (Entwicklungs-Session). Ohne Gesprächsbezug ein Hinweis an die Modellbau-KI: weckt
+    ``chat_warten`` und steht in ``chat_offen``, bis die KI ihn per ``antwort_auf`` beantwortet. CH1: Mit
+    ``antwort_auf`` auf eine Nachricht von Timo an den Planer (oder ``gespraech`` eines Planer-Gesprächs) ist es die
+    Antwort an Timo – sie steht in diesem Gespräch und braucht keine Antwort der KI. ``projekt`` None/"" = allgemein."""
+    if gespraech and not an:
+        an = next((g["an"] for g in gespraeche(projekt or None) if g["id"] == gespraech), None)
     return schreiben(projekt or None, "planer", text, name="Planer", bilder=bilder, bezug=bezug,
-                     antwort_auf=antwort_auf, braucht_antwort=braucht_antwort)
+                     antwort_auf=antwort_auf, braucht_antwort=braucht_antwort, gespraech=gespraech, an=an)
+
+
+# ---------------------------------------------------------------------------------------------- Planer benachrichtigen (CH1)
+def planer_einstellung() -> dict | None:
+    """Lokaler Benachrichtigungsbefehl (``daten/planer_benachrichtigung.json``, nicht im Repo):
+    ``{"befehl": [Programm, Argument, …], "eingabe": "datei"|"stdin", "timeout_s": 60, "arbeitsordner": Pfad}``.
+    None, wenn nichts (Gültiges) eingetragen ist."""
+    try:
+        e = json.loads((pfade.daten() / PLANER_EINSTELLUNG).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(e, dict):
+        return None
+    befehl = e.get("befehl")
+    if not isinstance(befehl, list) or not befehl or not all(isinstance(x, str) and x for x in befehl):
+        return None
+    return e
+
+
+def planer_wird_benachrichtigt() -> bool:
+    return planer_einstellung() is not None
+
+
+def _planer_post(projekt: str | None, m: dict) -> Path:
+    """Die Nachricht als JSON-Datei für den Planer (Text nie in einer Kommandozeile)."""
+    ordner = pfade.daten() / PLANER_POST
+    ordner.mkdir(parents=True, exist_ok=True)
+    antwort = ["python", "-m", "core.dienste.chat", "planer", projekt or "-", "<Antworttext>", "--antwort-auf", m["id"]]
+    daten = {"id": m["id"], "nr": m.get("nr"), "projekt": projekt or "", "zeit": m.get("zeit"), "text": m.get("text", ""),
+             "gespraech": m.get("gespraech", ""), "gespraech_art": m.get("gespraech_art", ""), "bezug": m.get("bezug") or {},
+             "anhaenge": m.get("anhaenge") or [],
+             "bilder_pfade": [str(bild_pfad(projekt, b)) for b in m.get("bilder") or []],
+             "antworten_mit": antwort,
+             "hinweis": "Antwort im Ordner programm/ mit dem Befehl aus antworten_mit (Text als ein Argument)."}
+    ziel = ordner / f"{m['id']}.json"
+    tmp = ziel.with_suffix(".tmp")
+    tmp.write_text(json.dumps(daten, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, ziel)
+    return ziel
+
+
+def planer_benachrichtigen(projekt: str | None, m: dict, *, warten_s: float | None = None):
+    """Neue Nachricht von Timo an den Planer: den eingestellten Befehl im Hintergrund ausführen.
+
+    Der Befehl ist eine Argumentliste (keine Shell). Platzhalter in den Argumenten: ``{datei}`` (JSON-Datei mit der
+    Nachricht), ``{id}``, ``{projekt}`` (leer = allgemein), ``{gespraech}`` – nie der Nachrichtentext selbst. Den Text
+    gibt es nur über die Datei bzw. (``"eingabe": "stdin"``) als JSON auf stdin. Dazu Umgebungsvariablen
+    KNETOMATI_PLANER_DATEI / _ID / _PROJEKT / _GESPRAECH. Läuft der Befehl mit Rückgabe 0, gilt die Nachricht als
+    „an Planer gemeldet“. Ohne Einstellung: nichts (Rückgabe None). Sonst der Hintergrund-Thread
+    (``warten_s``: so lange auf ihn warten, für Tests)."""
+    e = planer_einstellung()
+    if e is None or not m or not m.get("id"):
+        return None
+    datei = _planer_post(projekt, m)
+    werte = {"{datei}": str(datei), "{id}": str(m["id"]), "{projekt}": projekt or "", "{gespraech}": m.get("gespraech", "")}
+
+    def ersetzen(arg: str) -> str:
+        for k, v in werte.items():
+            arg = arg.replace(k, v)
+        return arg
+
+    args = [ersetzen(a) for a in e["befehl"]]
+    stdin = e.get("eingabe") == "stdin"
+    try:
+        timeout = max(1.0, min(float(e.get("timeout_s") or 60), 3600.0))
+    except (TypeError, ValueError):
+        timeout = 60.0
+    umgebung = dict(os.environ, KNETOMATI_PLANER_DATEI=str(datei), KNETOMATI_PLANER_ID=str(m["id"]),
+                    KNETOMATI_PLANER_PROJEKT=projekt or "", KNETOMATI_PLANER_GESPRAECH=m.get("gespraech", ""))
+    ordner = e.get("arbeitsordner") or None
+
+    def lauf():
+        import subprocess
+        try:
+            r = subprocess.run(args, input=datei.read_bytes() if stdin else None,
+                               stdin=None if stdin else subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=timeout, env=umgebung, cwd=ordner, shell=False,
+                               start_new_session=True)
+        except (OSError, subprocess.SubprocessError, ValueError) as f:
+            print(f"Planer-Benachrichtigung: {type(f).__name__}: {f}", file=sys.stderr, flush=True)
+            return
+        if r.returncode == 0:
+            _still(lambda: ki_abgeholt_setzen(projekt, [m], an="planer"))
+        else:
+            fehler = (r.stderr or b"").decode("utf-8", "replace").strip()[-300:]
+            print(f"Planer-Benachrichtigung: Rückgabe {r.returncode} {fehler}", file=sys.stderr, flush=True)
+
+    import threading
+    t = threading.Thread(target=lauf, name="planer-benachrichtigung", daemon=True)
+    t.start()
+    if warten_s:
+        t.join(warten_s)
+    return t
 
 
 def main(argv=None) -> int:
     """``python -m core.dienste.chat planer <projekt|-> "<text>" [--bild PFAD …] [--modell M] [--bereich B]
-    [--auftrag A] [--antwort-auf ID …] [--ohne-antwort]`` – „-“ als Projekt: allgemeiner Chat."""
+    [--auftrag A] [--antwort-auf ID …] [--gespraech G] [--ohne-antwort]`` – „-“ als Projekt: allgemeiner Chat.
+    Mit ``--antwort-auf`` wird der Chat der beantworteten Nachricht genommen, auch wenn ``projekt`` nicht passt.
+    ``python -m core.dienste.chat planer-offen [<projekt|->]``: Nachrichten von Timo an den Planer ohne Antwort."""
     import argparse
     ap = argparse.ArgumentParser(prog="python -m core.dienste.chat", description="Werkstatt-Chat von der Kommandozeile")
     unter = ap.add_subparsers(dest="befehl", required=True)
@@ -860,18 +1096,33 @@ def main(argv=None) -> int:
     pl.add_argument("--modell")
     pl.add_argument("--bereich")
     pl.add_argument("--auftrag")
-    pl.add_argument("--antwort-auf", action="append", default=[])
+    pl.add_argument("--antwort-auf", action="append", default=[],
+                    help="ID der beantworteten Nachricht – die Antwort steht dann in deren Gespräch")
+    pl.add_argument("--gespraech", help="Gesprächs-ID (sonst aus --antwort-auf)")
     pl.add_argument("--ohne-antwort", action="store_true", help="nur zur Info (zählt nicht als offen)")
+    po = unter.add_parser("planer-offen", help="Nachrichten von Timo an den Planer ohne Antwort (JSON)")
+    po.add_argument("projekt", nargs="?", default=None, help="Projekt-ID oder „-“; ohne Angabe: alle Chats")
     a = ap.parse_args(argv)
+    if a.befehl == "planer-offen":
+        liste = [None if a.projekt in ("-", "") else a.projekt] if a.projekt is not None else chats()
+        out = [dict(mit_pfaden(p, m), projekt=p or "") for p in liste for m in offen_planer(p)]
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
     projekt = None if a.projekt in ("-", "") else a.projekt
+    for mid in a.antwort_auf:                         # CH1: Antwort gehört in den Chat der beantworteten Nachricht
+        f = finde_nachricht(mid, projekt)
+        if f is not None:
+            projekt = f[0]
+            break
     bezug = {k: getattr(a, k) for k in ("modell", "bereich", "auftrag") if getattr(a, k)} or None
     try:
         m = planer_schreiben(projekt, a.text, bezug, bilder=a.bild or None, antwort_auf=a.antwort_auf or None,
-                             braucht_antwort=not a.ohne_antwort)
+                             braucht_antwort=False if a.ohne_antwort else None, gespraech=a.gespraech)
     except (ValueError, FileNotFoundError) as e:
         print(f"Fehler: {e}", file=sys.stderr)
         return 1
-    print(json.dumps({"id": m["id"], "nr": m["nr"], "projekt": projekt}, ensure_ascii=False))
+    print(json.dumps({"id": m["id"], "nr": m["nr"], "projekt": projekt, "gespraech": m.get("gespraech"),
+                      "an": kanal(m)}, ensure_ascii=False))
     return 0
 
 

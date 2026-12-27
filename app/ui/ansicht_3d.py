@@ -672,6 +672,14 @@ class Ansicht3DSeite(QWidget):
                 from app.ui.pruefliste import PruefKachel
                 self.pruef_kachel = PruefKachel(lambda _=False: self.schublade_umschalten("pruefen"))
                 rl.addWidget(self.pruef_kachel)
+                # AE1: „📝 Was ist neu in vN“ – Änderungsbericht der gezeigten Version (eigene Schublade)
+                from app.ui.aenderungsbericht import knopf_text as _ae_text
+                self.b_was_neu = knopf(_ae_text(None), "werkzeug", klick=lambda: self.schublade_umschalten("neu"),
+                                       tip=("Was ist neu?", "Was die KI an dieser Version geändert hat – Wunsch für Wunsch "
+                                            "mit ✓ umgesetzt, ◐ teilweise oder ✗ nicht umgesetzt und wie es gemacht wurde."))
+                self.b_was_neu.setObjectName("b_was_neu")
+                self.b_was_neu.hide()
+                rl.addWidget(self.b_was_neu)
         rl.addStretch(1)
         self.entscheid_karte = rahmen("seiter", "v", 8, (12, 14, 12, 14))
         self.entscheid_karte.setObjectName("entscheiden")
@@ -743,6 +751,13 @@ class Ansicht3DSeite(QWidget):
         self.pruefliste.nicht_umgesetzt.connect(self._pruef_nicht_umgesetzt)
         mp.addWidget(self.pruefliste)
         mp.addStretch(1)
+        mn = self.schublade.seite("neu", "📝", "Was ist neu", "Was die KI an dieser Version gegenüber der vorigen geändert hat. "
+                                  "Klick auf einen Wunsch springt zur Stelle, die du markiert hattest.")
+        from app.ui.aenderungsbericht import AenderungsBericht
+        self.was_neu = AenderungsBericht(gross=True)
+        self.was_neu.gewaehlt.connect(self._was_neu_springe)
+        mn.addWidget(self.was_neu)
+        mn.addStretch(1)
         self.wuensche = QVBoxLayout()
         self.wuensche.setSpacing(8)
         m2.addLayout(self.wuensche)
@@ -1638,6 +1653,7 @@ class Ansicht3DSeite(QWidget):
             self.titel.setText("Kein Modell gewählt")
             self._fuelle_kv([("Wähle oben unter „Wartet auf dich“ oder über „☰ Alle Modelle“ ein Modell.", "")])
             self._fuelle_pruefung([])
+            self._was_neu_laden(None)
             self._material_zeigen(None, leer=True)
             self.ansicht.leeren()
             self._zustaende_laden(None)
@@ -1662,6 +1678,7 @@ class Ansicht3DSeite(QWidget):
             self.vergleich.setText("Noch kein 3D-Modell – das ist bei neuen Modellen normal. Nächster Schritt: links „Werkstatt“, "
                                    "dort ein Bild wählen und kneten oder den Auftrag freigeben.")   # alter Vergleichstext darf nicht stehen bleiben
             self._fuelle_pruefung([])
+            self._was_neu_laden(None)
             self._material_zeigen(None, leer=True)
             self.ansicht.leeren()
             self._zustaende_laden(None)
@@ -1710,6 +1727,7 @@ class Ansicht3DSeite(QWidget):
         self._fuelle_kv(zeilen)
         a = self._auftrag()
         self._fuelle_pruefung(kern.wert("versionen.pruefliste", k.projekt, a["id"] if a else None, vd, standard=[]))
+        self._was_neu_laden(vd)
         self._material_zeigen(a)
         self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
         self._anm_laden(vd)
@@ -2498,6 +2516,39 @@ class Ansicht3DSeite(QWidget):
         if not liste and self.schublade.ist_offen("pruefen"):
             self.schublade.schliessen()
 
+    # ---------- AE1: Was ist neu in vN ----------
+    def _was_neu_laden(self, vd):
+        from app.ui import aenderungsbericht as ae
+        daten = ae.bericht_daten(vd, self.kontext.projekt) if vd is not None else None
+        self._was_neu_daten = daten
+        self.was_neu.setze(daten)
+        zeigen = bool(daten) and (daten.get("quell_version") is not None or bool(daten.get("bericht")))
+        if daten:
+            self.b_was_neu.setText(ae.knopf_text(daten.get("version"))
+                                   + ("" if daten.get("bericht") else "  (kein Bericht)"))
+        self.b_was_neu.setVisible(zeigen)
+        if not zeigen and self.schublade.ist_offen("neu"):
+            self.schublade.schliessen()
+
+    def aenderungen_zeigen(self):
+        """Von außen (Chat-Statuszeile, Entscheiden): die Schublade „Was ist neu“ öffnen – nach dem Laden der Version."""
+        QTimer.singleShot(0, lambda: self.schublade_oeffnen("neu") if not self.b_was_neu.isHidden() else None)
+
+    def was_neu_daten(self) -> dict | None:
+        return getattr(self, "_was_neu_daten", None)
+
+    def _was_neu_springe(self, w: dict):
+        """Klick auf einen Wunsch im Bericht: Blickwinkel, Zustand und Stellung der Markierung der Vorversion, Ring ◎."""
+        if self.stapel_3d.currentWidget() is not self.ansicht:
+            self._eingabe_schliessen()
+        self._springe({"kamera": w.get("kamera"), "pose": w.get("pose"), "zustand": w.get("zustand"), "punkt": w.get("punkt")})
+        self.ansicht.zielpunkt(w.get("punkt") or None)
+        nr = f"v{w.get('version')} Nr. {w['markierung']}" if w.get("markierung") is not None else f"v{w.get('version')}"
+        if w.get("kamera") or w.get("punkt"):
+            self._meld(f"📍 Gesprungen zu deinem Wunsch {nr} – der Ring ◎ zeigt die Stelle.")
+        else:
+            self._meld(f"Wunsch {nr} gilt fürs ganze Modell (ohne Stelle) – sieh dir das Modell an.")
+
     def pruef_eintraege(self) -> list[dict]:
         return list(getattr(self, "_pruef", []))
 
@@ -2691,13 +2742,16 @@ class Ansicht3DSeite(QWidget):
             self._meld(text)
 
     def _wunsch_bearbeiten(self, m):
-        from PySide6.QtWidgets import QInputDialog
+        from app.ui.dialoge import WunschAendernDialog
         vd = self.kontext.version_dir()
         if vd is None:
             return
-        neu, ok = QInputDialog.getText(self, f"Wunsch {m.get('nr')} ändern", "Was soll sich an dieser Stelle ändern?",
-                                       text=m.get("text", ""))
-        if ok and neu.strip():
+        allg = entscheidung.ist_allgemein(m)
+        dlg = WunschAendernDialog(self, m.get("nr"), m.get("text", ""),
+                                  "Was soll sich am ganzen Modell ändern?" if allg else "Was soll sich an dieser Stelle ändern?")
+        ok = dlg.exec() == dlg.DialogCode.Accepted
+        neu = dlg.wert()
+        if ok and neu:
             kern.rufe("versionen.markierung_aendern", vd, m["nr"], text=neu.strip())
             self._zeige_wuensche(kern.wert("versionen.markierungen_lesen", vd, standard=[]))
 

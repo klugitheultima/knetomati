@@ -449,6 +449,15 @@ def pruefliste(projekt_id: str, auftrag_or_None, version_dir) -> list[dict]:
     if punkt_bp:
         out.append(punkt_bp)
 
+    # AE1: Änderungsbericht – jeder Wunsch zur Vorversion braucht einen Status (nur wenn es Wünsche oder einen Bericht gibt)
+    try:
+        from core.dienste import aenderungen
+        punkt_ae = aenderungen.pruefpunkt(vd)
+    except Exception as e:  # noqa: BLE001
+        punkt_ae = {"punkt": "Änderungsbericht", "ok": None, "text": f"nicht prüfbar: {e}"}
+    if punkt_ae:
+        out.append(punkt_ae)
+
     # Lizenz (weist nur hin, sperrt nie etwas)
     from core.dienste import lizenzen
     try:

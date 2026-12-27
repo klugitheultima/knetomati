@@ -555,6 +555,7 @@ class VorschauPanel(Flaeche):
     nachbessern = Signal()               # „Keine passt – nachbessern“
     verwerfen = Signal()                 # „Modell verwerfen“
     version_gewaehlt = Signal(object)    # Versionsnummer (int) oder "eingabe"
+    was_neu = Signal()                   # AE1: „📝 Was ist neu in vN“
 
     def __init__(self):
         super().__init__("karte")
@@ -632,6 +633,12 @@ class VorschauPanel(Flaeche):
         i.addLayout(nav)
         self.vergleich = label("", "klein", wort=True)       # „Was ist anders?“ gegenüber der vorigen Version
         i.addWidget(self.vergleich)
+        self.b_was_neu = knopf("📝 Was ist neu", "werkzeug", lambda: self.was_neu.emit(),
+                               ("Was ist neu?", "Was die KI an dieser Version geändert hat – Wunsch für Wunsch mit ✓ umgesetzt, "
+                                "◐ teilweise oder ✗ nicht umgesetzt und wie es gemacht wurde."))
+        self.b_was_neu.setObjectName("b_was_neu")
+        self.b_was_neu.hide()
+        i.addWidget(self.b_was_neu, 0, Qt.AlignLeft)
         self.zahlen = label("", None, wort=True)
         self.zahlen.setStyleSheet("color: #ffffff; font-weight: 600;")
         i.addWidget(self.zahlen)
@@ -738,6 +745,12 @@ class VorschauPanel(Flaeche):
         self.gross.titel = "EINGABE" if gezeigt == "eingabe" else "ERGEBNIS"
         self.gross.farbe = QColor(CYAN if gezeigt == "eingabe" else ORANGE)
         self.gross.update()
+
+    def setze_was_neu(self, n: int | None, sichtbar: bool, zahlen: str = ""):
+        """AE1: Knopf „📝 Was ist neu in vN“ (mit Kurzstand ✓/◐/✗, wenn es einen Bericht gibt)."""
+        from app.ui.aenderungsbericht import knopf_text
+        self.b_was_neu.setText(knopf_text(n) + (f"  ·  {zahlen}" if zahlen else ""))
+        self.b_was_neu.setVisible(sichtbar)
 
     def setze_bilder(self, bilder: list):
         self._bilder = list(bilder)
@@ -907,6 +920,7 @@ class AbnahmeAnsicht(QWidget):
         self.vorschau.nachbessern.connect(self._nachbessern)
         self.vorschau.verwerfen.connect(self._verwerfen)
         self.vorschau.pruefliste.gewaehlt.connect(self._pruef_oeffnen)
+        self.vorschau.was_neu.connect(self._was_neu_oeffnen)
         self.vorschau.pruefliste.abhaken.connect(self._pruef_abhaken)
         self.vorschau.pruefliste.nicht_umgesetzt.connect(lambda e: self._pruef_oeffnen(e, nachhaken=True))   # PL1
         self._gezeigt = None                                   # gerade groß gezeigte Version (int) oder "eingabe"
@@ -1136,6 +1150,27 @@ class AbnahmeAnsicht(QWidget):
             ziel = s3._pruef_nicht_umgesetzt if nachhaken and hasattr(s3, "_pruef_nicht_umgesetzt") else s3._pruef_springe
             QTimer.singleShot(0, lambda: ziel(e))
 
+    def _was_neu_oeffnen(self):
+        """AE1: Änderungsbericht der gezeigten Version in einem Fenster. Klick auf einen Wunsch: in 3D öffnen, zur Stelle."""
+        from app.ui.aenderungsbericht import BerichtDialog, bericht_daten
+        v = self._finde(*self._gewaehlt) if self._gewaehlt else None
+        md = self._modell_pfad(v) if v is not None else None
+        if md is None:
+            return
+        n = self._gezeigt if isinstance(self._gezeigt, int) else v["version"]
+        self._was_neu_dialog = BerichtDialog(self.window(), bericht_daten(md / "versionen" / f"v{n}", self.kontext.projekt))
+        self._was_neu_dialog.gewaehlt.connect(lambda w, v=v, n=n: self._was_neu_springe(v, n, w))
+        self._was_neu_dialog.open()
+
+    def _was_neu_springe(self, v: dict, n: int, w: dict):
+        k = self.kontext
+        k.waehle(v["bereich"], v["modell"], n)
+        k.gehe_zu.emit("ansicht")
+        s3 = getattr(self.fenster, "seiten", {}).get("ansicht") if hasattr(self, "fenster") else None
+        if s3 is not None and hasattr(s3, "_was_neu_springe"):
+            s3.aenderungen_zeigen()
+            QTimer.singleShot(0, lambda: s3._was_neu_springe(w))
+
     def _pruef_abhaken(self, e: dict, an: bool):
         if entscheidung.pruef_abhaken(e, an):
             v = self._finde(*self._gewaehlt) if self._gewaehlt else None
@@ -1195,6 +1230,12 @@ class AbnahmeAnsicht(QWidget):
             vd = md / "versionen" / f"v{n}"
             bilder = entscheidung.bilder_der_version(vd)
         self.vorschau.setze_versionen(nummern, self._gezeigt, abgenommen, eingabe is not None, vergleich)
+        if self._gezeigt == "eingabe":
+            self.vorschau.setze_was_neu(None, False)
+        else:                                            # AE1: Änderungsbericht der gezeigten Version
+            from app.ui.aenderungsbericht import zahlen_text
+            b = kern.wert("aenderungen.lesen", vd, standard=None)
+            self.vorschau.setze_was_neu(n, vorige is not None or bool(b), zahlen_text(b.get("wuensche") or []) if b else "")
         self.vorschau.setze_bilder(bilder)
         pos = [x["bereich"] + x["modell"] for x in self._wartend]
         if v in self._wartend or (v["bereich"] + v["modell"]) in pos:
